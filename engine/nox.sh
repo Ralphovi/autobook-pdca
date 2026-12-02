@@ -19,9 +19,9 @@
 # throwaway worktree; only an explicit isolation-off run touches ../autobook.
 #
 # NOTE ON THE APPLIER: `nox -s applier` is deliberately NOT reachable as a gate.
-# It needs the system python3-gnucash and, by Autobook's own rules, is run
-# against a restored copy of a book — never unattended, never by a driver. A gate
-# that could write to a book is not a gate.
+# It holds Autobook's GnuCash-era tests, kept only for the one-off conversion of a
+# GnuCash book (B1, proposal 0005 §14); a real book is opened only by a human,
+# attended — never by a driver. Ledger (Beancount) tests are part of `gate` itself.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

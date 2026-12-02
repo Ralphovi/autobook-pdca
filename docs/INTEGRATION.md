@@ -14,17 +14,24 @@
 > cited below.
 > Maintained by Act (append changes; don't silently rewrite).
 >
-> **Current stage.** Autobook is *design-stage*: proposal 0001 as amended by proposal
-> 0002, and the architecture description (`../autobook/docs/design/architecture/`,
-> ch.1–14), exist; no implementation does. The **execution order** is architecture
-> ch.9, and the tracker follows it as GitHub milestones `01 · 0 + D0` … `13 · 9`, one
-> issue per PDCA cycle. The first cycle is the package skeleton (Ralphovi/autobook#22).
-> Several rows below are honestly `[planned]` rather than filled with
+> **Current stage.** The design is **proposal 0005** (OFX statements into a Beancount v3
+> plain-text ledger), with proposals 0002 and 0004 applying as it lists, described in
+> `../autobook/docs/design/architecture/`. It replaces the earlier GnuCash design
+> (proposals 0001 and 0003); this instance was moved onto it by Ralphovi/autobook#112.
+> The **execution order** is architecture ch.9, and the tracker follows it as GitHub
+> milestones `01 · B0` … `16 · FX`, one issue per PDCA cycle. Four cycles ran on the
+> GnuCash design (#22–#25, build steps 2a–2d: skeleton, normaliser, kNN, backtest);
+> their bundles are frozen and cite proposal 0001 — read them as history, not as rules.
+> B0 (#3, the ledger spikes) is done by hand; the next cycle is #26 (2e, the ledger
+> reader). Several rows below are honestly `[planned]` rather than filled with
 > plausible-looking guesses; fill each when the cycle that needs it arrives.
 >
-> **Naming.** The **book process** is the only process that links libgnucash: the
-> **exporter** (read-only, from build step 2) and the **applier** (writes, from step
-> 5). The nox session and pytest marker for its tests keep the name `applier`.
+> **Naming.** The **ledger package** (`src/autobook/book/`) is the only code that
+> imports `beancount`: the **reader** (loads the ledger, never writes) and the **writer**
+> (appends to the owned file, reads back, asserts, undoes; build step 5). The GnuCash-era
+> **`applier`** nox session and pytest marker remain only for the one-off conversion of
+> a GnuCash book (B1, proposal 0005 §14) and go with it; nothing new is built there
+> except the conversion's export half.
 
 ## 1. Tracker integration
 - **System / URL:** GitHub Issues — https://github.com/Ralphovi/autobook/issues.
@@ -40,10 +47,15 @@
   merge at Check. Labels (`bug`, `enhancement`) carry the rest; no custom state
   machine. **Milestones** follow architecture ch.9's execution order; the planner
   takes an issue's `Depends on:` line as its prerequisites.
-- **Book-process and paperless tests run in Autobook's test environment.** When a
-  bundle's tests use the `applier` or `live_paperless` marker, C4-verify starts the
-  worktree's `testenv/` (GnuCash 5.14 bindings, PostgreSQL, paperless-ngx 3.3.0;
-  synthetic data only, no outbound network; one compose project per lane,
+- **Ledger tests need no container.** Reader and writer tests build synthetic ledgers
+  in temporary directories and run inside `nox -s gate` (C4-ci) and C4-verify on the
+  host. `tests/ledger/test_fava.py` starts with `pytest.importorskip("fava")`: Fava is a
+  test-only tool the nox test sessions install, so C4-verify on the host skips it
+  (reported as a skip, never as a run) and the gate runs it.
+- **GnuCash-era and paperless tests run in Autobook's test environment.** When a
+  bundle's tests use the `applier` (conversion) or `live_paperless` marker, C4-verify
+  starts the worktree's `testenv/` (GnuCash 5.14 bindings, PostgreSQL, paperless-ngx
+  3.3.0; synthetic data only, no outbound network; one compose project per lane,
   `autobook-pdca-l<lane>`) and runs them there for both legs, so those cycles get a
   real red→green. Without Docker or `testenv/` they do not run and the bundle is
   unverifiable. Stacks stay up between cycles for speed; `docker compose ls` lists
@@ -56,9 +68,10 @@
   (autobook-pdca#12; Ralphovi/autobook#51 and #52 passed every gate and failed GitHub's
   `testenv` workflow this way). Autobook's `AGENTS.md` lists the four places its tests
   run and how each gets the dependencies; a brief that adds one says how it reaches each.
-  **Real data never enters PDCA:** the backtest on the user's history, the D1/D2
-  validation runs and anything that opens a real book stay human-run, outside the
-  cycle (the `human-run` label marks the issues whose milestone closes on such a run).
+  **Real data never enters PDCA:** the backtest on the user's history, the D2
+  linkage run, the GnuCash conversion (B1, #102) and anything that opens a real ledger
+  or a real GnuCash book stay human-run, outside the cycle (the `human-run` label marks
+  the issues whose milestone closes on such a run).
 - **Per-release field updated on a fix:** none. Autobook is pre-release and has no
   version field to maintain; the closed-by-PR link records the fix. Revisit at the
   first tagged release.
@@ -100,17 +113,21 @@
   `-m "not applier"`. Wired as `C4-verify`, below.
 - **Verification runner (test suite):** `./engine/nox.sh gate` (delegates to
   `nox -s gate` in the target tree). Wired as `C4-ci`, below.
-- **Platform variants:** none. Linux-first by design (proposal 0001, *Platform
-  support*); macOS is unverified and Windows is deferred as a stated restriction.
+- **Platform variants:** none. Linux-first: the writer replaces the owned file with
+  `renameat2(RENAME_EXCHANGE)` and refuses where the exchange is unavailable (proposal
+  0005 §10.6). Beancount itself has wheels for Linux, macOS and Windows, so the reader
+  and pipeline are not Linux-bound.
 - **What counts as a successful repro:** pytest's exit code **and** at least one test
   actually run, read from its JUnit report: red with the production hunks reverted,
   green with them applied. A leg in which no test ran is unverifiable, never a pass;
   see §4.
 
-**Not reachable as a gate: `nox -s applier`.** It needs the system
-`python3-gnucash` and, by Autobook's own rules, runs against a *restored copy* of a
-book, never unattended. The driver must never be able to invoke a session that can
-write to a book. `engine/nox.sh` documents this at the point of delegation.
+**Not reachable as a gate: `nox -s applier`.** It holds the GnuCash-era tests, kept
+only for the conversion (B1) and run in the test environment's GnuCash image; a real
+GnuCash book is opened only by a human, attended. The driver never invokes a session
+that exists to open a book. `engine/nox.sh` documents this at the point of delegation.
+Ledger tests need no such exclusion: they are in `nox -s gate` and build their own
+synthetic ledgers.
 
 ## 4. Conformance ruleset (answers the validation-tooling matrix for this repo)
 For each tier: the **written ruleset** it consumes, its **home**, and the
@@ -124,7 +141,7 @@ T4-contribution gate; the T2 threat-model touch check is advisory.
 | Tier | Written ruleset | Home | Single-sourced command | Status |
 |---|---|---|---|---|
 | T1 structure | `ruff` config (`pyproject.toml [tool.ruff]`) | `../autobook` | `./engine/nox.sh gate` (fmt, lint) | [built — folded into C4-ci] |
-| T2 shape | `mypy --strict`; the `gnucash` import ban (`flake8-tidy-imports.banned-api`) | `../autobook` | `./engine/nox.sh gate` (types, lint) | [built — folded into C4-ci] |
+| T2 shape | `mypy --strict`; the import boundary (`flake8-tidy-imports.banned-api` for `gnucash` and `ofxstatement`, `tests/test_import_boundary.py` for `beancount`); the runtime-dependency licence check (`nox -s licences`, ADR-0007) | `../autobook` | `./engine/nox.sh gate` (types, lint, test, licences) | [built — folded into C4-ci] |
 | T2 threat model | `../autobook/.oss-scanner/threat_model.md` (Ralphovi/autobook#18) | this repo | `./engine/scripts/check-threat-model-touch.sh` | [built — advisory, `T2-threat-model`] |
 | T3 runtime | `pytest` suite | `../autobook` | `./engine/nox.sh gate` (test) | [built — folded into C4-ci] |
 | T4 contribution | `AGENTS.md` (Publishing defaults); `dco` + `require-issue` workflows | host CI | host-side; `./scripts/pdca contribcheck` for the bundle's own artifacts | [built — `T4-contribution`] |
@@ -164,21 +181,26 @@ self-reported difficulty field. `security-review` grades the patch against
 - **Vendor profiles:** family-specific behaviour is data in `pdca_harness.families`,
   overridable via `pdca.toml [families.<name>]`.
 - **Project-defined human-only items** (reviewer emits NEEDS-HUMAN by design):
-  - **Anything that writes to a book, or changes how something is written.** The
-    hard rules in Autobook's `AGENTS.md` (session mode, integer-cent money,
-    reconciled flag, account creation, exact split sums, engine-API assertions,
-    `session.save()` and read-back, proposal IDs in `num` only on created
-    transactions, never `create` on a scheduled-transaction occurrence) are not
-    review-negotiable, and a change touching them
-    needs a human even when every gate is green — their failure mode is a silently
-    wrong ledger, not a red test.
+  - **Anything that writes to the ledger, or changes how something is written.** The
+    hard rules in Autobook's `AGENTS.md` (owned file only, transactions only, no
+    `open`/`close`/`balance`/`pad`, integer-cent money with explicit amounts and an
+    exact zero sum, compare-before-replace by checked exchange, the writer lock, the
+    journal and pre-images, read-back and assertions, `autobook-id` only on created
+    entries, narrow undo, `match_existing` in the source account with per-account
+    claims) are not review-negotiable, and a change touching them needs a human even
+    when every gate is green — their failure mode is a silently wrong ledger, not a
+    red test.
+  - **Any change to a contract** (`corpus`, `coa`, `existing`, `apply-in`,
+    `apply-out`, and from S2 `positions`) or to the exact bytes of a written entry —
+    they are contracts with other tools and with Autobook's own undo.
   - **Any threshold or confidence-gate change.** These move on backtest evidence
     across the corpus, never on a single misclassification. A model cannot judge
     "is this evidence enough" from the diff.
   - **Anything altering what leaves the machine** — the redaction boundary, the
     model adapter, credential handling, or the content of a shareable rule pack.
-  - **Adding or changing a scope exclusion** (securities, cross-currency splits),
-    or reopening a row in proposal 0001's *Rejected alternatives* table.
+  - **Changing scope** — what is `out_of_scope`, the securities (S2) and
+    foreign-currency (FX) boundaries bound by proposal 0005 §18 and ADR-0006 — or
+    reopening a row in proposal 0005's *Alternatives considered* table.
   - **Any test fixture that could plausibly derive from real statement data**, a real
     document, a correspondent name or a paperless export.
   - **Anything that writes to paperless** (stamp, tag, custom field), and any change to
@@ -193,26 +215,29 @@ self-reported difficulty field. `security-review` grades the patch against
 ## 5. Upstream-isn't-ahead routine
 - **What "upstream" is:** not applicable in the fork sense —
   `contribution_model = "own-repo"`; Autobook is the target and has no upstream.
-- **Two genuine upstreams to check before building**, both from proposal 0001's
-  *Parallel track*:
-  - **GnuCash** (`https://github.com/Gnucash/gnucash`, Bugzilla at
-    `https://bugs.gnucash.org/`) — before implementing anything that looks like a
-    GnuCash feature, confirm GnuCash does not already ship it. The *defer to
-    GnuCash* design principle makes this a standing check, not a courtesy: if
-    GnuCash does it, the correct output is a handoff, not an implementation.
-    Bugzilla has required a login even to *view* bugs since Sept 2025 and is no
-    longer search-indexed; mailing list archives still are (`site:lists.gnucash.org`).
+- **Genuine upstreams to check before building:**
+  - **Beancount v3** (`https://github.com/beancount/beancount`, docs at
+    `https://beancount.github.io/docs/`) — before relying on loader, booking,
+    tolerance or hashing behaviour, confirm it in the v3 source or a B0 spike test
+    (`../autobook/tests/ledger/`), not in v2-era docs or examples. Autobook defers to
+    the ledger's own booking method and never chooses one (ADR-0006).
+  - **Fava** (`https://github.com/beancount/fava`) — a test-only tool here; check its
+    reload and write behaviour against `tests/ledger/test_fava.py` before a writer
+    change assumes anything about it (proposal 0005 §10.6).
   - **The ofxstatement plugins** (`Ralphovi/ofxstatement-{consorsbank,revolut,scalable}`)
-    — a parsing defect belongs there, not here. Normalisation belongs here, not
-    there. Whether they parse PDF statements is open until the D0 spikes (#3).
+    and the driver (a separate project) — a parsing or conversion defect belongs
+    there, not here: Autobook is handed OFX files and never imports `ofxstatement`.
+    Normalisation belongs here, not there.
   - **paperless-ngx 3.x** (`https://github.com/paperless-ngx/paperless-ngx`, REST API
     and permission model) — check the API and its docs before relying on a field or
     behaviour; duplicates are accepted by default, `/metadata/` follows the newest
     document version unless `?version=` is pinned, and document history records an
     actor (AI workflows as `System`).
-- **Search routine + tokenization gotchas:** search GnuCash by *feature name*
-  (assistant, matcher, scheduled transaction) rather than by symbol; the C++/Scheme
-  split means a symbol search misses whole subsystems.
+- **Search routine + tokenization gotchas:** Beancount v3 moved query, ingest and
+  the web UI out of the core (`beanquery`, `beangulp`, Fava), so a v2-era answer that
+  names `bean-query` or `beancount.ingest` is about a different package; search the
+  v3 tree and its tests by directive or option name (`balance`, `booking_method`,
+  `name_assets`).
 - **Merged-history check command:** `gh search issues --repo Ralphovi/autobook <terms>`
   and `git -C ../autobook log --oneline --grep=<term>`.
 
