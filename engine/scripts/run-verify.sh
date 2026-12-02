@@ -32,10 +32,10 @@
 # Autobook adds its repo config (pyproject.toml, noxfile.py, typos.toml, editor and
 # agent files) to that set: reverting it can't change what a test sees.
 #
-# Applier tests never run here, nor tests that need a live paperless-ngx
-# (`-m "not applier and not live_paperless"`). Applier tests mirror Autobook's own gate: they need
-# the system python3-gnucash and a restored copy of a book, never an unattended driver.
-# A bundle whose only test is an applier test therefore runs 0 tests: UNVERIFIABLE.
+# Applier (GnuCash-era conversion) tests and tests that need a live paperless-ngx never
+# run on the host (`-m "not applier and not live_paperless"`), mirroring Autobook's own
+# gate; they run in the test environment below, or not at all. Ledger (Beancount) tests
+# need neither and run on the host like any other test.
 # ---------------------------------------------------------------------------------
 # The published C4 contract, verbatim from the template skeleton (pdca-harness v0.59.0).
 # tests/test_verify_red_leg.py and tests/test_verify_base.py still assert this wording is
@@ -170,7 +170,7 @@ REPORT="$(mktemp)" REPORT2="$(mktemp)"
 trap 'rm -f "$REPORT" "$REPORT2"' EXIT
 RAN=0 FAILED=0 ERRORS=0 COLLECT=0
 
-# Book-process and paperless tests (autobook-pdca#7). They run in Autobook's throwaway
+# GnuCash-era (`applier`) and paperless tests (autobook-pdca#7). They run in Autobook's throwaway
 # test environment (the worktree's testenv/: GnuCash bindings, PostgreSQL, paperless-ngx;
 # synthetic data only, no outbound network) — and only when the bundle's tests use those
 # markers, so a pipeline-only cycle never starts Docker. One compose project per lane;

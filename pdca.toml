@@ -450,20 +450,36 @@ repo = "Ralphovi/autobook"
 
 # The design the issues implement (autobook-pdca#5). Each issue links its sections, but
 # the planner does not scan repos, so the documents themselves are copied into sources/:
-# both proposals (0002 governs the 0001 rows in its amendment table), the building blocks
-# and JSON contracts (ch.5), the runtime decision tree (ch.6), the crosscutting rules
-# (ch.8) and the execution order (ch.9).
+# proposal 0005 (the Beancount ledger design) and the two proposals that still apply
+# beside it, 0002 (bills from paperless) and 0004 (rules first), read against 0005 where
+# they say "0001"; the building blocks and JSON contracts (ch.5), the runtime decision
+# tree (ch.6), the crosscutting rules (ch.8), the execution order (ch.9) and the risk
+# register (ch.10, with the B0 editor and Fava results). Proposals 0001 and 0003 are the
+# replaced GnuCash design and are deliberately NOT sourced (Ralphovi/autobook#112): a
+# glob over draft/ would hand the planner both designs. Add a new proposal here by name.
 [[plan.source]]
 type = "file"
-path = "../autobook/docs/design/proposals/draft/*.md"
+path = "../autobook/docs/design/proposals/draft/0005-*.md"
+
+[[plan.source]]
+type = "file"
+path = "../autobook/docs/design/proposals/draft/0002-*.md"
+
+[[plan.source]]
+type = "file"
+path = "../autobook/docs/design/proposals/draft/0004-*.md"
 
 [[plan.source]]
 type = "file"
 path = "../autobook/docs/design/architecture/0[5689]-*.md"
 
-# Autobook's repo policy, which every brief must respect: the pipeline/book-process
-# boundary, the synthetic-data rule, and where the tests run and how each place gets the
-# dependencies (autobook-pdca#12 — a brief that added a dependency missed the test
+[[plan.source]]
+type = "file"
+path = "../autobook/docs/design/architecture/10-*.md"
+
+# Autobook's repo policy, which every brief must respect: the ledger-package boundary,
+# the hard rules for writing to a ledger, the synthetic-data rule, and where the tests
+# run and how each place gets the dependencies (autobook-pdca#12 — a brief that added a dependency missed the test
 # environment because the planner never saw that list). The reviewers already rate
 # against it through `rubric_file`; this gives the planner the same rules up front.
 [[plan.source]]
@@ -1103,21 +1119,23 @@ hint = "every gate read rebuilds .nox from scratch (the lane clean is `-x`); off
 level = "WARN"
 
 # ---------------------------------------------------------------------------
-# Autobook's applier — NOT a gate, and deliberately unreachable as one.
+# Autobook's GnuCash-era `applier` session — NOT a gate, and deliberately unreachable
+# as one.
 #
-# `nox -s applier` is the only session granted --system-site-packages, because
-# python3-gnucash lives in dist-packages and cannot be pip-installed. engine/nox.sh
-# refuses to expose it: it writes to a book, and by Autobook's rules runs against a
-# restored copy, attended, never by a driver. This row is a heads-up for the human's
-# own local runs (build order step 5), never a precondition of a PDCA cycle — hence
-# WARN and not required. It probes the SYSTEM python3, which is what that session sees.
+# Under proposal 0005 the ledger is Beancount and its tests run in `nox -s gate`. The
+# `applier` session survives only for the one-off conversion of a GnuCash book (B1,
+# proposal 0005 §14, human-run) and goes with it. engine/nox.sh refuses to expose it: a
+# real GnuCash book is opened only by a human, attended, never by a driver. This row is
+# a heads-up for the human's own conversion run, never a precondition of a PDCA cycle —
+# hence WARN and not required. It probes the SYSTEM python3, which is what a hand run of
+# the conversion's export half sees.
 # ---------------------------------------------------------------------------
 
 [[doctor.checks]]
-group = "autobook applier (never a PDCA gate)"
+group = "autobook GnuCash conversion (never a PDCA gate)"
 id = "python3-gnucash"
 cmd = "python3 -c 'from gnucash import SessionOpenMode'"
-hint = "optional: host GnuCash 5.x bindings (SessionOpenMode) are needed only to open a restored copy of a real book by hand. Book-process tests run in ../autobook/testenv/ and need nothing installed here. Pre-5.x bindings lack SessionOpenMode and must not be used"
+hint = "optional: host GnuCash 5.x bindings (SessionOpenMode) are needed only for the B1 conversion's export half, run by hand against a real book. The GnuCash-era tests run in ../autobook/testenv/ and ledger tests need no GnuCash at all. Pre-5.x bindings lack SessionOpenMode and must not be used"
 level = "WARN"
 
 # ---------------------------------------------------------------------------
