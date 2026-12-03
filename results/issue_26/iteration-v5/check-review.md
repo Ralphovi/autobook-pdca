@@ -1,0 +1,27 @@
+Issue #26 adds a read-only `autobook export` command that emits the ledger reader’s `coa` and `corpus` JSON for inspection and backtesting.
+
+| Item | Verdict | Basis |
+|------|---------|-------|
+| C1 Spec | NEEDS-HUMAN | Confirm prior-art coverage for all five changed paths — the brief records CLI path and packaging searches, while the supplied one-commit snapshot cannot establish the test or documentation history (`brief.md:37`). |
+| C2 Reproduction (red pre-fix) | PASS | With the patch stashed and its export tests retained, all 46 ran and failed at the missing console-script declaration (`tests/ledger/test_export.py:95`, `gate-logs/C4-verify.log:2401`). |
+| C3 Change | PASS | The registered command covers the scoped read-only export and documents its two contracts and provisional ledger-failure status (`pyproject.toml:35`, `src/autobook/cli.py:67`, `docs/design/architecture/05-building-block-view.md:1014`). |
+| C4 Verification (red→green) | PASS | Restoring the patch took the export suite from 46 failures to 46 passes and local `nox -s gate` passed with 511 tests. The frozen Docker run collected 523 tests (`gate-logs/C4-verify.log:2402`, `gate-logs/C4-ci.log:66`, `gate-logs/C4-testenv-collect.log:41`). |
+| C5 Causal adequacy | NEEDS-HUMAN [impl] | Keep stdout isolated when stderr starts closed — the installed command exits 0 with a plugin notice before the corpus, which backtest rejects (`src/autobook/cli.py:197`, `src/autobook/cli.py:202`, `src/autobook/pipeline/trial.py:453`). |
+| T1 Structure | PASS | The CLI reuses the reader and typed contract serializers, leaving ledger parsing and money semantics inside the tested ledger boundary (`src/autobook/cli.py:27`, `tests/test_import_boundary.py:46`). |
+| T2 Shape | PASS | The read-only CLI uses the established reader trust boundary and adds no dependency, ledger write, or data destination. The frozen path scanner reported no security-relevant path touched (`src/autobook/cli.py:103`, `pyproject.toml:33`, `gate-logs/T2-threat-model.log:10`). |
+| T3 Runtime | PASS | One ledger read supplies both documents, and the installed command’s single-corpus output fed backtest successfully with ordinary descriptors (`src/autobook/cli.py:103`, `tests/ledger/test_export.py:208`). |
+| T4 Contribution | N/A | The PR description and commit message are drafted after Check. The contribution gate defers their substantive audit to publish (`gate-logs/T4-contribution.log:10`). |
+| T5 Judgment | NEEDS-HUMAN [impl] | Preserve literal multiline diagnostics that quote a traceback — a plugin-returned error lost its example header and file line, leaving the operator with altered troubleshooting instructions (`src/autobook/cli.py:50`, `src/autobook/cli.py:147`, `tests/ledger/test_export.py:635`). |
+| Validation — fitness-to-purpose | NEEDS-HUMAN | Decide whether the line-oriented output, diagnostics, and provisional exit statuses fit the intended operator and driver workflows — the installed command’s help and synthetic export-to-backtest worked, and the two reproduced cases qualify that result (`docs/design/architecture/05-building-block-view.md:977`, `docs/design/architecture/05-building-block-view.md:1014`). |
+
+### Reproduced cases
+
+- Ran the installed `autobook export --ledger <synthetic-ledger> --source-account Aktiva:Girokonto --contract corpus` with a callback that writes `plugin notice\n` to descriptor 1 using `os.write`. With stderr open, stdout matched the quiet ledger’s corpus byte for byte and the notice went to stderr. With `2>&-`, stdout began with the notice and export still exited 0. `trial backtest` rejected the resulting corpus with exit 2. When descriptor 2 is free, the call that saves stdout can allocate descriptor 2 itself, so `dup2(2, 1)` then leaves descriptor 1 on the original output sink (`src/autobook/cli.py:197`, `src/autobook/cli.py:202`).
+- Used the existing synthetic plugin error pattern with a diagnostic containing `Expected log excerpt from the plugin manual:`, then a standalone `Traceback (most recent call last):`, a quoted `File "example.py", line 1, in example` frame, and the rest of the diagnostic. Export exited 2 with empty stdout and retained the outer `main.beancount:7` location. It removed the quoted header and file line and joined the prefix to the following text. The existing diagnostic test checks a standalone header without a following frame and a header with a frame after other text on the same line (`tests/ledger/test_export.py:638`, `src/autobook/book/reader.py:699`, `src/autobook/cli.py:147`).
+
+### Evidence limits
+
+- The independent reruns and installed smoke test used Python 3.14 and cached wheels. The Docker socket was inaccessible in this sandbox. The frozen log records the book image build step and successful collection, which is the Docker check this brief requires (`gate-logs/C4-testenv-collect.log:10`, `gate-logs/C4-testenv-collect.log:41`). The threat-model wrapper is instance-scoped, so the review used its captured result and inspected the changed paths (`gate-logs/T2-threat-model.log:2`, `gate-logs/T2-threat-model.log:10`).
+- Queried local history by all five changed paths and got only the synthetic base commit. GitHub returned no closed, unmerged PRs, and the remote path-history endpoints were inaccessible. The brief records path checks for the CLI and an entry-point history search for packaging. Complete merged history by affected path remains unconfirmed (`brief.md:37`).
+
+<!-- pdca:leaf-complete -->

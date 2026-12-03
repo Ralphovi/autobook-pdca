@@ -1,0 +1,24 @@
+# Adversarial review — issue 26 / autobook-export-command (round 6)
+
+Scope: this round's two fixes in `src/autobook/cli.py` (the copy of descriptor 1 kept at 3 or above, plus `/dev/null` when stderr is closed; plugin `OSError` no longer reported as a `--ledger` path error), and the export command as a whole. I ran the tests on a copy of the target in my scratch directory. The interpreter was a Python 3.14 venv that already had Beancount 3.2.3 and pytest 9.2.0, with `PYTHONPATH` set to the copy's `src`. I used the venv only to run the tests; every `path:line` below is cited from `$PDCA_TARGET`.
+
+## Finding
+
+- NEEDS-HUMAN [impl] — **With stderr closed, the same ledger that exports fine with stderr open fails with exit 2.** The cause is a plugin that writes through `sys.stdout`. At `src/autobook/cli.py:107` the load runs under `contextlib.redirect_stdout(sys.stderr)`. When Python starts with descriptor 2 closed (`2>&-`, the cron/supervisor case this round adds support for), `sys.stderr` is `None`. So `sys.stdout` is `None` for the whole load. A plugin's `sys.stdout.write(...)` or `sys.stdout.flush()` then raises `AttributeError`, and Beancount turns that into a load error. The `/dev/null` handling at `cli.py:240-248` fixes descriptor 1 only. It does not fix the Python stream. **Concrete case (reproduced):** I used the fixture ledger plus `plugin "probe_writer"`, whose `run` calls `sys.stdout.write('plugin progress\n'); sys.stdout.flush()`. `autobook export --ledger main.beancount --source-account Aktiva:Girokonto --contract corpus` gives rc=0 and the corpus, with the notice on stderr. The same command with `2>&-` gives rc=2 and empty stdout. Since stderr is closed, there is no message at all. This is caused by the diff: without the redirect, `sys.stdout` would be the descriptor-1 stream, which now points at `/dev/null`, and the write would succeed. It also falsifies the new ch.5 §5.5 text in `docs/design/architecture/05-building-block-view.md`: "points standard output … at the null device if standard error is closed … Whatever else is written to standard output, by the ledger's plugins … (through `sys.stdout`, …), goes there." The test `test_with_standard_error_closed_what_a_plugin_writes_stays_off_standard_output` (`tests/ledger/test_export.py:412`) uses only `os.write(1, …)`, so it misses this. Fix: when `sys.stderr` is `None`, redirect to an open `/dev/null` text stream (or to a text wrapper on the descriptor-1 copy that now points at `/dev/null`). Add a `sys.stdout.write` plugin to the closed-stderr subprocess test.
+
+## Refutation attempts that failed (the fix holds there)
+
+- **Red→green evidence.** The C4-verify red in `gate-logs/C4-verify.log` (51 of 51 failed) is against `main`, where no entry point exists. That alone says nothing about this round's per-fix tests, so I mutated each fix back to its round-5 form:
+  - `fcntl.fcntl(1, F_DUPFD_CLOEXEC, 3)` → `os.dup(1)` at `cli.py:226`: both `test_with_standard_error_closed_…` cases fail.
+  - Dropping the `/dev/null` branch at `cli.py:242-248`: the same two cases fail.
+  - `_not_a_file(exc)` → `isinstance(exc, OSError)` at `cli.py:115`: the cases `opens-a-missing-file-on-import`, `raises-not-a-file-on-import` and `raises-oserror-on-import` fail.
+  - With the patch unchanged, 51/51 pass.
+
+  The subprocess tests go through the `[project.scripts]` entry (`CONSOLE_SCRIPT`, `tests/ledger/test_export.py:41-47`), so they test the production path and not a copy of it.
+- **`_not_a_file` (`cli.py:135-148`).** It tells the reader's refusal apart by the innermost frame, which must be `reader._absolute`. That is sound: `src/autobook/book/reader.py:691-696` raises the error directly in that frame. An unreadable `--ledger` does not reach this branch: `reader.py:373-374` turns the `OSError` into a `RefusedLedgerError` (exit 2). A deleted working directory makes `os.path.abspath` raise inside `posixpath`, which still exits 2 under "cannot read the ledger". I found no input that reaches the bare-path branch wrongly.
+- **Descriptor edge cases.** stdout closed at start (`>&-`): `kept=None`, then exit 2 "cannot write". stdin and stderr both closed: `/dev/null` lands on 0, is `dup2`'d to 1 and closed, which is correct. EPIPE on the kept copy: `BrokenPipeError` is caught and exits 2, which is the partial-output case the human accepted. I found no route by which plugin output reaches the kept copy other than through the `sys.stdout`/stderr-closed case above.
+- **Leaving descriptor 1 on stderr for an in-process caller** (`cli.py:214-218`, `main` docstring): this is what the human asked for in round 4 and it is documented, so I don't raise it. `fcntl` restricts the command to POSIX, which fits `pyproject.toml:21` (`Operating System :: POSIX :: Linux`).
+
+I did not re-raise the traceback-stripping rule (`_TRACEBACK` / `_without_frames`): the human settled it in rounds 3–5.
+
+<!-- pdca:leaf-complete -->

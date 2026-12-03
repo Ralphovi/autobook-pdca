@@ -1,0 +1,1336 @@
+diff --git a/docs/design/architecture/05-building-block-view.md b/docs/design/architecture/05-building-block-view.md
+index 544cc72..351ebe5 100644
+--- a/docs/design/architecture/05-building-block-view.md
++++ b/docs/design/architecture/05-building-block-view.md
+@@ -24,6 +24,7 @@ All under `src/autobook/`, one module per building block. Each stub module sets
+ |------|-------|
+ | `contracts.py` | The versioned contracts (section 5.1). Standard library only. |
+ | `staging.py` | The staging store (section 5.1). Its own top-level block, because both the pipeline and the ledger package use it. Standard library only. |
++| `cli.py` | The `autobook` command (section 5.5), one for the whole program, declared as a console script in `pyproject.toml`. Of its commands `export` is built. It reaches the ledger only through `book.reader` and the contracts; never imports `beancount`. |
+ | `pipeline/` | `statement_source`, `admission`, `normaliser`, `correlator`, `bill_matcher`, `classifier`, `model_adapter`, `disposition`, `batch_gate`, `review_file`, `trial` (section 5.2). Never imports `beancount`. `pipeline/profiles/` is package data, not a block: the normaliser's shipped profiles. |
+ | `book/` | The **ledger package** (section 5.3): reader, writer, read-back, assertions, undo. The only package that may import `beancount`. The directory name is historical: it dates from the earlier design, which booked into a GnuCash book. |
+ 
+@@ -34,9 +35,9 @@ replaced by the components of section 5.3 when the ledger package is built
+ 
+ There is no launcher script: sequencing a run is the driver's job, and the
+ driver is a separate project (section 5.4). The `autobook` command (section 5.5)
+-has no module yet; the only command that exists today is
+-`python -m autobook.pipeline.trial backtest`. `import autobook` does not import
+-the subpackages.
++is `cli.py`; so far it has one command, `autobook export`, and the backtest runs
++as `python -m autobook.pipeline.trial backtest`. `import autobook` does not
++import the subpackages.
+ 
+ ## 5.1 One process and one store
+ 
+@@ -969,8 +970,62 @@ Exit codes (proposal 0005 §4.3):
+ 
+ The numbering is fixed when the first command that returns 3–7 lands.
+ 
+-Of these commands, only the backtest exists today, as `python -m
+-autobook.pipeline.trial backtest` (section 6.6).
++Of these commands, two exist today: `autobook export` (below) and the
++backtest, which still runs as `python -m autobook.pipeline.trial backtest`
++(section 6.6).
++
++### `autobook export`
++
++```
++autobook export --ledger <main file> --source-account <account>
++    [--source-account <account> …] [--contract coa|corpus] [--json]
++```
++
++It loads the ledger once through the reader (section 5.3) and writes nothing but
++standard output. The configuration file (proposal 0005 §4.5) does not exist yet,
++so its inputs are flags:
++
++- `--ledger` names the ledger's main file.
++- `--source-account`, at least one, is a source account as the ledger writes it
++  (`Aktiva:Girokonto`). It decides which transactions are `corpus` rows, and the
++  ledger must open it.
++- `--contract coa` or `--contract corpus` prints that contract only, so
++  `--contract corpus > corpus.json` is a `--corpus` input of the backtest.
++- `--json` is accepted, as by every command. The output is JSON either way.
++
++**Output.** One document per line, `coa` then `corpus`, each exactly the text
++`autobook.contracts` serialises (section 5.1), in UTF-8. The `existing` contract
++is not built; `export` gains it when the reader emits it. Every contract is built
++before any is written. Standard output is kept for them: before the ledger loads,
++`export` takes a copy of standard output to write them to, and points standard
++output at standard error for the rest of the process, or at the null device if
++standard error is closed (`2>&-`, as cron or a supervisor can start a command).
++Whatever else is written to standard output, by the ledger's plugins while it loads
++or as the process ends (through `sys.stdout`, to the file descriptor, through C's
++stdio, from an exit handler), goes there. A failure prints no contract and says why
++on standard error, without a traceback; with standard error closed, the exit code
++is all it gives. Load errors are listed as the reader reports them,
++`file:line: message`. A Python traceback, which Beancount puts in a load error
++for a plugin that fails or cannot be imported, is shown without its stack frames:
++every exception in it stays, with its chained causes, an exception group's
++sub-exceptions and a syntax error's file and line. Text that only mentions a
++traceback is shown as it is. Ctrl-C ends the run with a one-line message. Only a
++failure or an interrupt while the output is being written (a full disk, a closed
++pipe, Ctrl-C) can leave part of it behind.
++
++**Exit codes.**
++
++| Code | When |
++|------|------|
++| 0 | The contracts were printed |
++| 2 | Usage or configuration error: arguments missing or refused, `--ledger` is not a file, a `--source-account` the ledger does not open |
++| 2, **provisional** | The ledger loaded with errors, or the reader refused it; also any other failure to read it or to write the output |
++| 130 | Interrupted (Ctrl-C), the status a shell gives a command its interrupt ended |
++
++The provisional 2 does not say these are usage errors. Proposal 0005 §4.3 gives
++some of the reader's refusals code 4 (a ledger file changed during the run), but
++the reader does not yet separate those refusals from the others. They move to 4
++when the numbering is fixed.
+ 
+ **Saving the review file stays the only approval.** `decide` and `apply` take
+ the saved file; there is no other path from a command to staging decisions or
+diff --git a/docs/design/architecture/09-build-order-and-roadmap.md b/docs/design/architecture/09-build-order-and-roadmap.md
+index 9234204..7dda791 100644
+--- a/docs/design/architecture/09-build-order-and-roadmap.md
++++ b/docs/design/architecture/09-build-order-and-roadmap.md
+@@ -43,7 +43,7 @@ are the contracts between the ledger package and the rest (section 5.1).
+ |-------|---|-----------|------------------|--------|
+ | 1 | B0 | Spikes, recorded as tests (the licence was changed beforehand, [ADR-0005](../adr/0005-relicense-gpl-2-or-later.md)): a reader that emits `coa` and `corpus` from a synthetic ledger; content-hash stability; the root-name options check; what Fava and common editors do when the owned file is replaced under them; cost and price postings (exact weights, stable hashes, lots named through the ledger's booking) | The facts the write path rests on | done, apart from VS Code, which is checked by hand: the reader emits `coa` (version 2) and `corpus`; the content hash; the root-name options check; what Fava, vim and nano do when the owned file is replaced (ch.10); cost and price postings (`tests/ledger/test_cost_price.py`) |
+ | 2 | B1 | Conversion of the GnuCash book (proposal 0005 §14): a full export, a writer that turns it into ledger files, a reviewed decision file, mechanical verification (every transaction and posting compared by GUID, plus counts and balances) | The converted ledger equals the book. **Decision point: proposal 0005 is accepted or reworked.** | planned — human-run, attended |
+-| 3 | 2 + R1 | Corpus, rule mining, kNN, rolling-origin backtest harness. The `corpus` contract is unchanged, so this can run on a corpus from the GnuCash export and need not wait for B1 | **The premise**: mined rules decide the head at measured held-out precision, and history is dense and consistent enough for kNN (k-nearest-neighbour) to abstain reliably on the **residual** the rules leave, measured on novel memos. No writes, no LLM (large language model). **Decision point; proposal 0004 is accepted or reworked on this result.** | partly built. Implemented, with tests: the `corpus` contract (parse and serialise), the normaliser with its profiles, the kNN index with both gates, and the rolling-origin backtest with the token-Bayes control and the novel-stratum sweep, run as `python -m autobook.pipeline.trial backtest`. Not yet built: the reader that produces a corpus from a ledger, rule mining (R1), and the `autobook` command itself. The tests use synthetic corpora; no report on real history is recorded yet, so the decision is open |
++| 3 | 2 + R1 | Corpus, rule mining, kNN, rolling-origin backtest harness. The `corpus` contract is unchanged, so this can run on a corpus from the GnuCash export and need not wait for B1 | **The premise**: mined rules decide the head at measured held-out precision, and history is dense and consistent enough for kNN (k-nearest-neighbour) to abstain reliably on the **residual** the rules leave, measured on novel memos. No writes, no LLM (large language model). **Decision point; proposal 0004 is accepted or reworked on this result.** | partly built. Implemented, with tests: the `corpus` contract (parse and serialise), the normaliser with its profiles, the kNN index with both gates, and the rolling-origin backtest with the token-Bayes control and the novel-stratum sweep, run as `python -m autobook.pipeline.trial backtest`; the reader that produces a corpus from a ledger (B0); and `autobook export`, which prints it (section 5.5). Not yet built: rule mining (R1) and `autobook trial` (the backtest is not yet a command of `autobook`). The tests use synthetic corpora and ledgers; no report on real history is recorded yet, so the decision is open |
+ | 4 | D0 + D2 | Paperless spikes for bills, then the linkage backtest | **The second premise**: linked bills resolve a meaningful share of the residual. Read-only. **Decision point** for D3 and D4; **proposal 0002 is accepted or revised on this report.** | planned |
+ | 5 | 3 | OFX input, admission, staging, dedup | Statements become staged lines with stable keys; a bad statement is rejected whole | planned |
+ | 6 | 6 + R2 | Review file with its strict parser; rules file, rule engine and the candidate file for accepting mined rules. S1 waits for step 4 (order 7) | **The loop closes here**: real statements in, accepted rules first, proposals shown, decisions recorded. Until the writer exists, `autobook decide` records the saved review file's decisions to staging and nothing is written, so shadow mode is the default state | planned |
+diff --git a/pyproject.toml b/pyproject.toml
+index e18c77c..90f3732 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -32,6 +32,9 @@ classifiers = [
+ # needs, is a system package and is never declared here.
+ dependencies = ["beancount>=3.2,<4", "scikit-learn>=1.5"]
+ 
++[project.scripts]
++autobook = "autobook.cli:main"
++
+ [project.urls]
+ Homepage = "https://github.com/Ralphovi/autobook"
+ Issues = "https://github.com/Ralphovi/autobook/issues"
+diff --git a/src/autobook/cli.py b/src/autobook/cli.py
+new file mode 100644
+index 0000000..f15e4b9
+--- /dev/null
++++ b/src/autobook/cli.py
+@@ -0,0 +1,325 @@
++"""The ``autobook`` command (ch.5 section 5.5; proposal 0005 sections 4.2 and 4.3).
++
++Built so far: ``autobook export``, which prints the reader's ``coa`` and
++``corpus`` contracts and is read-only. It reaches the ledger only through
++:mod:`autobook.book.reader` and :mod:`autobook.contracts`.
++
++Standard output carries the contracts that were asked for, or nothing: every one
++is built before any is written; whatever else is written to standard output from
++the load on, by the ledger's plugins as it loads or later as the process ends, goes
++to standard error (or nowhere, if standard error is closed); and a failure is
++reported there too, without a traceback.
++"""
++
++from __future__ import annotations
++
++import argparse
++import contextlib
++import errno
++import fcntl
++import os
++import re
++import sys
++import textwrap
++import traceback
++from collections.abc import Iterator, Sequence
++from pathlib import Path
++from typing import BinaryIO, Final, TextIO
++
++from autobook.book import reader
++from autobook.contracts import COA_NAME, CORPUS_NAME, coa_to_json, corpus_to_json
++
++__all__ = ["main"]
++
++# "Usage or configuration error" (proposal 0005 section 4.3). A ledger that does not
++# load, or that the reader refuses, exits with it too, provisionally: the reader does
++# not yet tell apart the refusals section 4.3 gives code 4, and the numbering is
++# fixed when the first command that returns 3 to 7 lands.
++_EXIT_USAGE: Final = 2
++
++# Interrupted (Ctrl-C): 128 and the number of SIGINT, the status a shell gives a
++# command its interrupt ended.
++_EXIT_INTERRUPTED: Final = 130
++
++# In the order they are printed.
++_CONTRACTS: Final = (COA_NAME, CORPUS_NAME)
++
++# The header Python's traceback module starts a traceback with, an exception group's
++# included: a line of its own, after the group's margin, with a stack frame under it
++# (Python prints it only above one). The first one of a plugin that fails or cannot be
++# imported follows Beancount's own words on the error's first line
++# (loader.run_transformations). Text that only mentions a traceback is not one.
++_TRACEBACK: Final = re.compile(
++    r'(?:\A.*?Error (?:applying plugin|importing) ".*": |^)'
++    r"(?P<header>[ |+]*(?:Exception Group )?Traceback \(most recent call last\):)\n"
++    r'(?=[ |]*File ")',
++    re.MULTILINE,
++)
++
++# Where Python says a syntax error is, above the source line and its caret. A stack
++# frame's line goes on: `File "…", line N, in <function>`.
++_LOCATION: Final = re.compile(r'File ".*", line \d+')
++
++
++def _parser() -> argparse.ArgumentParser:
++    parser = argparse.ArgumentParser(
++        prog="autobook",
++        description="Books OFX bank statements into a Beancount ledger.",
++    )
++    commands = parser.add_subparsers(dest="command", required=True)
++    export = commands.add_parser(
++        "export",
++        help="print the reader's contracts as JSON, one document per line; read-only",
++    )
++    export.add_argument("--ledger", required=True, type=Path, help="the main ledger file")
++    export.add_argument(
++        "--source-account",
++        required=True,
++        action="append",
++        metavar="ACCOUNT",
++        help="a source account, as the ledger writes it; repeat for each one",
++    )
++    export.add_argument(
++        "--contract", choices=_CONTRACTS, help="print this contract only (default: all)"
++    )
++    export.add_argument(
++        "--json", action="store_true", help="accepted; the output is JSON either way"
++    )
++    return parser
++
++
++def _fail(message: str, code: int = _EXIT_USAGE) -> int:
++    # AttributeError: started with standard error closed, sys.stderr is None. OSError,
++    # ValueError: its file is gone, or it was closed. The exit code is still returned.
++    with contextlib.suppress(AttributeError, OSError, ValueError):
++        sys.stderr.write(f"error: {message}\n")
++    return code
++
++
++def _export(ledger: Path, source_accounts: Sequence[str], contract: str | None) -> int:
++    sources = {name: tuple(name.split(reader.SEPARATOR)) for name in source_accounts}
++    # Loading runs the ledger's plugins; standard output is for the contracts.
++    with _stdout_kept() as stdout:
++        # Unlike a log, this is output to the user who ran the command, so the
++        # reader's own words, with their paths and line numbers, are passed on; only
++        # the stack frames of a traceback are left out.
++        try:
++            with contextlib.redirect_stdout(sys.stderr):
++                reading = reader.read(ledger, tuple(sources.values()))
++            if reading.errors:
++                return _fail(_load_errors(reading.errors))
++            coa, corpus = reading.coa(), reading.corpus()
++        except (reader.RefusedLedgerError, reader.LedgerLoadError) as exc:
++            return _fail(str(exc))
++        except (Exception, SystemExit) as exc:
++            if _not_a_file(exc):
++                return _fail(str(exc))  # "<path> is not a file", the reader's words
++            # A plugin that raises while it is imported (an OSError too), or exits (even
++            # with 0), comes through Beancount's loader; so would a ledger value a
++            # contract refuses.
++            described = _without_frames("".join(traceback.format_exception(exc)))
++            return _fail(f"cannot read the ledger: {described}")
++        opened = {account.path for account in coa.accounts}
++        unknown = [name for name, path in sources.items() if path not in opened]
++        if unknown:
++            return _fail(
++                "; ".join(
++                    f"--source-account: the ledger opens no account {n!r}" for n in unknown
++                )
++            )
++        documents = {COA_NAME: coa_to_json(coa), CORPUS_NAME: corpus_to_json(corpus)}
++        wanted = _CONTRACTS if contract is None else (contract,)
++        return _write("".join(f"{documents[name]}\n" for name in wanted), stdout)
++
++
++def _not_a_file(exc: BaseException) -> bool:
++    """Whether ``exc`` is the reader's refusal of a ``--ledger`` that is not a file.
++
++    The reader checks the path before it loads anything, and raises
++    ``FileNotFoundError`` from the check (``reader._absolute``). A plugin, which runs
++    while the ledger loads, can raise one too, with any words; so it is told apart by
++    where it was raised, not by its class or its message.
++    """
++    raised = exc.__traceback__
++    if not isinstance(exc, FileNotFoundError) or raised is None:
++        return False
++    while raised.tb_next is not None:
++        raised = raised.tb_next
++    return raised.tb_frame.f_code is reader._absolute.__code__
++
++
++def _load_errors(errors: Sequence[str]) -> str:
++    shown = "\n".join(_without_frames(error) for error in errors)
++    return f"the ledger has {len(errors)} load error(s):\n{shown}"
++
++
++def _without_frames(error: str) -> str:
++    """``error``, with the stack frames of a Python traceback in it left out.
++
++    Beancount reports a plugin that raises while it runs, or that cannot be imported,
++    as a load error whose message is the whole traceback (its ``run_transformations``).
++    Kept are the words before the traceback (the reader's ``file:line:`` and
++    Beancount's) and every exception in it, as Python prints them: each line of a
++    message and its notes, a syntax error's location (``File "…", line N``, the
++    source line and the caret), the lines that chain one exception to the next, and
++    an exception group's sub-exceptions with the lines that set them apart. Left out
++    are the traceback headers and the frames under each: from the line after a
++    header, the lines indented at least as far as that one (``File "…", line …, in
++    …``, its source and markers, ``[Previous line repeated …]``), an exception
++    group's ``|`` margin counted as indent, up to a syntax error's location.
++    """
++    headers = list(_TRACEBACK.finditer(error))
++    if not headers:
++        return error
++    nested = {header.start() for header in headers[1:]}  # where their lines start
++    kept: list[str] = []
++    frames: int | None = None  # the indent of the frames being left out
++    after_header = True
++    start = headers[0].end()
++    for line in error[start:].split("\n"):
++        at, start = start, start + len(line) + 1
++        text = line.lstrip(" |")
++        indent = len(line) - len(text)
++        if after_header:
++            frames, after_header = indent, False
++        # A syntax error's location is as deep as the frames above it, and ends them.
++        location = indent == frames and _LOCATION.fullmatch(text.rstrip())
++        if frames is not None and indent >= frames and not location:
++            continue
++        frames = None
++        if at in nested:
++            after_header = True
++        elif text.strip():
++            kept.append(line.rstrip())
++    first, *rest = kept or [""]
++    before = error[: headers[0].start("header")].rstrip()
++    shown = " ".join(part for part in (before, first.lstrip(" |")) if part)
++    if rest:
++        shown += "\n" + textwrap.indent(textwrap.dedent("\n".join(rest)), "  ")
++    return shown
++
++
++@contextlib.contextmanager
++def _stdout_kept() -> Iterator[BinaryIO | None]:
++    """Keep standard output for the contracts; what else is written to it goes to stderr.
++
++    Descriptor 1 is pointed at standard error, and left there for the rest of the
++    process: whatever reaches it from now on, written while the ledger loads or as
++    the process ends (through ``sys.__stdout__``, a writer a plugin keeps on the
++    descriptor, an exit handler, C's stdio), goes to standard error. Putting it back
++    would let through what is written out after that. If standard error is closed
++    (``2>&-``, as cron or a supervisor can start a command), descriptor 1 is pointed
++    at :data:`os.devnull` instead.
++
++    Yields where the contracts go instead. If ``sys.stdout`` writes to descriptor 1, as
++    in the installed command, it is a copy of the descriptor taken before, at 3 or
++    above. If the caller has pointed ``sys.stdout`` elsewhere (a test does), it is
++    ``None``, and they go to ``sys.stdout``. A caller that goes on after the command
++    has returned puts descriptor 1 back itself.
++    """
++    _flush(sys.stdout, sys.__stdout__)  # what was written before still goes out
++    kept: BinaryIO | None
++    try:
++        # Not at the lowest free descriptor, as os.dup takes it: with standard error
++        # closed that is 2, which descriptor 1 would then be pointed at. Like os.dup's,
++        # the copy is not inherited by a program a plugin starts.
++        copy = fcntl.fcntl(1, fcntl.F_DUPFD_CLOEXEC, 3)
++        kept = open(copy, "wb", buffering=0)  # noqa: SIM115 - closed below
++    except OSError:
++        kept = None  # descriptor 1 is closed: what is written to it goes nowhere
++    try:
++        if kept is not None:
++            _descriptor_1_aside()
++        yield kept if _on_descriptor_1(sys.stdout) else None
++    finally:
++        _flush(sys.__stdout__)  # what a plugin left in its buffer, aside with the rest
++        if kept is not None:
++            kept.close()
++
++
++def _descriptor_1_aside() -> None:
++    """Point descriptor 1 at standard error, or at os.devnull if that is closed."""
++    try:
++        fcntl.fcntl(2, fcntl.F_GETFD)
++    except OSError:  # EBADF: closed
++        # Opened at the lowest free descriptor, often 2 itself, and closed again after.
++        devnull = os.open(os.devnull, os.O_WRONLY)
++        os.dup2(devnull, 1)
++        os.close(devnull)
++    else:
++        os.dup2(2, 1)
++
++
++def _on_descriptor_1(stream: TextIO | None) -> bool:
++    if stream is None:  # Python started with standard output closed
++        return False
++    try:
++        return stream.fileno() == 1
++    except (OSError, ValueError):  # in memory (io.UnsupportedOperation), or closed
++        return False
++
++
++def _flush(*streams: TextIO | None) -> None:
++    for stream in streams:
++        if stream is not None:
++            # OSError: the stream's file is gone; ValueError: the stream is closed.
++            with contextlib.suppress(OSError, ValueError):
++                stream.flush()
++
++
++def _write(text: str, kept: BinaryIO | None) -> int:
++    """Write ``text`` to ``kept`` (:func:`_stdout_kept`), or else to ``sys.stdout``."""
++    try:
++        # JSON is UTF-8 whatever the locale says, and the contracts keep non-ASCII
++        # text. The bytes go under the stream's text layer, which stays as its owner
++        # set it up (its encoding, its error handler).
++        data = text.encode("utf-8")
++        if kept is not None:
++            _write_all(kept, data)
++            return 0
++        sys.stdout.flush()  # what was written to it before goes first
++        binary = getattr(sys.stdout, "buffer", None)
++        if binary is None:  # a stream of text only, such as io.StringIO
++            sys.stdout.write(text)
++            sys.stdout.flush()
++        else:
++            _write_all(binary, data)
++            binary.flush()
++    except (AttributeError, OSError, ValueError) as exc:
++        # AttributeError: started with standard output closed, sys.stdout is None.
++        # ValueError: the stream is closed, or the text does not encode (UnicodeError).
++        # Close the stream, or Python tries the buffered rest again as it exits
++        # and reports that over the exit code.
++        if kept is None:
++            with contextlib.suppress(AttributeError, OSError, ValueError):
++                sys.stdout.close()
++        return _fail(f"cannot write to standard output: {exc}")
++    return 0
++
++
++def _write_all(stream: BinaryIO, data: bytes) -> None:
++    """Write all of ``data``, which a raw stream may take a part at a time.
++
++    The copy of descriptor 1 is one, and ``sys.stdout.buffer`` is one under
++    ``python -u`` or ``PYTHONUNBUFFERED``.
++    """
++    view = memoryview(data)
++    while view:
++        written = stream.write(view)
++        if not written:  # None: the stream would block
++            raise BlockingIOError(errno.EAGAIN, os.strerror(errno.EAGAIN))
++        view = view[written:]
++
++
++def main(argv: Sequence[str] | None = None) -> int:
++    """Run the command line and return the exit code.
++
++    0 on success, 2 on a failure, 130 when interrupted (Ctrl-C). Arguments argparse
++    refuses raise ``SystemExit(2)``. Descriptor 1 is left pointing at standard error,
++    or at os.devnull if that is closed (:func:`_stdout_kept`).
++    """
++    try:
++        args = _parser().parse_args(argv)
++        return _export(args.ledger, args.source_account, args.contract)
++    except KeyboardInterrupt:
++        return _fail("interrupted", _EXIT_INTERRUPTED)
+diff --git a/tests/ledger/test_export.py b/tests/ledger/test_export.py
+new file mode 100644
+index 0000000..5e46c37
+--- /dev/null
++++ b/tests/ledger/test_export.py
+@@ -0,0 +1,882 @@
++"""``autobook export``, run through the console script ``pyproject.toml`` declares.
++
++The entry point is looked up in ``[project.scripts]`` and called in this process,
++so what runs is the function the installed ``autobook`` command would run; the tests
++of what happens as that command's process ends, when it starts with standard error
++closed, or when it is interrupted, run it in a process of its own. Every ledger is
++invented, renames the root accounts and is written to a temporary directory.
++"""
++
++from __future__ import annotations
++
++import importlib
++import io
++import os
++import re
++import signal
++import subprocess
++import sys
++import time
++import tomllib
++from collections.abc import Iterator
++from pathlib import Path
++from typing import TYPE_CHECKING
++
++import pytest
++
++from autobook import contracts
++from autobook.book import reader
++from autobook.pipeline import trial
++
++if TYPE_CHECKING:
++    from typing_extensions import Buffer
++
++PYPROJECT = Path(__file__).resolve().parents[2] / "pyproject.toml"
++SOURCE = "Aktiva:Girokonto"
++SOURCES = (("Aktiva", "Girokonto"),)
++
++# What the installed ``autobook`` command runs: the function ``[project.scripts]``
++# names (the first argument is the pyproject.toml to read it from), whose return
++# value is the exit status.
++CONSOLE_SCRIPT = """\
++import importlib, sys, tomllib
++with open(sys.argv.pop(1), "rb") as file:
++    module, function = tomllib.load(file)["project"]["scripts"]["autobook"].split(":")
++sys.argv[0] = "autobook"
++sys.exit(getattr(importlib.import_module(module), function)())
++"""
++
++# Python makes SIGINT a KeyboardInterrupt only in a process that did not start with
++# it ignored, as a background job does. Ctrl-C in a terminal goes to the command in
++# front, which did not, and so does the signal to a command run with this first.
++CTRL_C_HANDLED = "import signal\nsignal.signal(signal.SIGINT, signal.default_int_handler)\n"
++
++# Runs the command it is given with standard error closed, as `2>&-` does, and as cron
++# or a supervisor can start a command: Python then starts with sys.stderr None.
++STDERR_CLOSED = "import os, sys\nos.close(2)\nos.execv(sys.argv[1], sys.argv[1:])\n"
++
++# A stack frame, as Python's traceback module prints it. A syntax error's own
++# location, `File "…", line N` above the source line, is no frame.
++FRAME = re.compile(r'File ".*", line \d+, in ')
++
++ROOT_OPTIONS = """\
++option "name_assets" "Aktiva"
++option "name_liabilities" "Passiva"
++option "name_equity" "Eigenkapital"
++option "name_income" "Einnahmen"
++option "name_expenses" "Ausgaben"
++"""
++
++OPENS = """\
++2020-01-01 open Aktiva:Girokonto
++2020-01-01 open Ausgaben:Lebensmittel
++"""
++
++# Two months, so that the rolling-origin backtest has a month to test.
++ENTRIES = """\
++2026-02-03 * "BEISPIELMARKT"
++  Aktiva:Girokonto       -12.00 EUR
++  Ausgaben:Lebensmittel   12.00 EUR
++
++2026-03-02 * "BEISPIELMARKT MÜNCHEN"
++  Aktiva:Girokonto       -10.00 EUR
++  Ausgaben:Lebensmittel   10.00 EUR
++"""
++
++
++def write(directory: Path, name: str, text: str) -> Path:
++    path = directory / name
++    path.write_text(text, encoding="utf-8")
++    return path
++
++
++def ledger(tmp_path: Path, extra: str = "") -> Path:
++    return write(tmp_path, "main.beancount", ROOT_OPTIONS + OPENS + ENTRIES + extra)
++
++
++def autobook(*argv: str) -> int:
++    """The exit code of ``autobook ARGV``, returned or raised as ``SystemExit``."""
++    scripts = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))["project"]["scripts"]
++    module, function = scripts["autobook"].split(":")
++    entry = getattr(importlib.import_module(module), function)
++    try:
++        code = entry(list(argv))
++    except SystemExit as exit_:
++        code = exit_.code
++    assert type(code) is int
++    return code
++
++
++def export(main: Path | str, *more: str) -> int:
++    return autobook("export", "--ledger", str(main), "--source-account", SOURCE, *more)
++
++
++def documents(output: str) -> list[str]:
++    """The lines of standard output, each of them ended by a newline."""
++    assert output.endswith("\n")
++    return output[:-1].split("\n")
++
++
++def command(tmp_path: Path, *argv: str, script: str = CONSOLE_SCRIPT) -> list[str]:
++    """``autobook export ARGV`` on ``tmp_path``'s ledger, as a process of its own."""
++    main = tmp_path / "main.beancount"
++    export_argv = ("export", "--ledger", str(main), "--source-account", SOURCE, *argv)
++    return [sys.executable, "-c", script, str(PYPROJECT), *export_argv]
++
++
++def environment(tmp_path: Path) -> dict[str, str]:
++    """This process's environment, with the plugins in ``tmp_path`` importable."""
++    path = os.pathsep.join(filter(None, (str(tmp_path), os.environ.get("PYTHONPATH"))))
++    return dict(os.environ, PYTHONPATH=path)
++
++
++def quiet_corpus(tmp_path: Path) -> str:
++    """The corpus line of the ledger without a plugin, which this process must not run."""
++    (tmp_path / "quiet").mkdir()
++    reading = reader.read(ledger(tmp_path / "quiet"), SOURCES)
++    return contracts.corpus_to_json(reading.corpus()) + "\n"
++
++
++@pytest.fixture(autouse=True)
++def descriptor_1_restored() -> Iterator[None]:
++    """Put descriptor 1 back after each test.
++
++    The command leaves it on standard error for the rest of the process it runs in,
++    which here is the test process.
++    """
++    saved = os.dup(1)
++    try:
++        yield
++    finally:
++        os.dup2(saved, 1)
++        os.close(saved)
++
++
++# --- success -------------------------------------------------------------------------
++
++
++@pytest.mark.parametrize("flags", [(), ("--json",)])
++def test_export_prints_the_readers_coa_and_corpus(
++    tmp_path: Path, capsys: pytest.CaptureFixture[str], flags: tuple[str, ...]
++) -> None:
++    main = ledger(tmp_path)
++
++    assert export(main, *flags) == 0
++
++    out, err = capsys.readouterr()
++    coa_text, corpus_text = documents(out)
++    reading = reader.read(main, SOURCES)
++    assert contracts.coa_from_json(coa_text) == reading.coa()
++    assert contracts.corpus_from_json(corpus_text) == reading.corpus()
++    assert coa_text == contracts.coa_to_json(reading.coa())
++    assert corpus_text == contracts.corpus_to_json(reading.corpus())
++    assert reading.corpus().rows
++    assert ("Ausgaben", "Lebensmittel") in [a.path for a in reading.coa().accounts]
++    assert err == ""
++
++
++@pytest.mark.parametrize("name", ["coa", "corpus"])
++def test_contract_selects_one_document(
++    tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str
++) -> None:
++    main = ledger(tmp_path)
++
++    assert export(main, "--contract", name) == 0
++
++    reading = reader.read(main, SOURCES)
++    expected = {
++        "coa": contracts.coa_to_json(reading.coa()),
++        "corpus": contracts.corpus_to_json(reading.corpus()),
++    }
++    assert capsys.readouterr().out == expected[name] + "\n"
++
++
++def test_every_source_account_reaches_the_reader(
++    tmp_path: Path, capsys: pytest.CaptureFixture[str]
++) -> None:
++    cash = """\
++2020-01-01 open Aktiva:Bargeld
++2026-03-05 * "BEISPIELKIOSK"
++  Aktiva:Bargeld          -3.00 EUR
++  Ausgaben:Lebensmittel    3.00 EUR
++"""
++    main = ledger(tmp_path, cash)
++
++    code = export(main, "--source-account", "Aktiva:Bargeld", "--contract", "corpus")
++
++    assert code == 0
++    corpus = contracts.corpus_from_json(capsys.readouterr().out)
++    assert {row.source_account for row in corpus.rows} == {*SOURCES, ("Aktiva", "Bargeld")}
++
++
++def test_the_exported_corpus_is_a_backtest_input(
++    tmp_path: Path, capsys: pytest.CaptureFixture[str]
++) -> None:
++    assert export(ledger(tmp_path), "--contract", "corpus") == 0
++    (line,) = documents(capsys.readouterr().out)
++    corpus = write(tmp_path, "corpus.json", line + "\n")
++    report = tmp_path / "report.json"
++    normaliser_dir = tmp_path / "normaliser"
++    normaliser_dir.mkdir()
++
++    code = trial.main(
++        [
++            "backtest",
++            "--corpus",
++            str(corpus),
++            "--out",
++            str(report),
++            "--max-distance",
++            "0.5",
++            "--min-margin",
++            "0.5",
++            "--normaliser-dir",
++            str(normaliser_dir),
++        ]
++    )
++
++    assert code == 0
++    assert report.is_file()
++
++
++def test_output_is_utf8_and_leaves_the_stream_as_it_was(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    main = ledger(tmp_path)
++    raw = io.BytesIO()
++    stream = io.TextIOWrapper(raw, encoding="ascii", errors="backslashreplace")
++    stream.write("written before\n")
++    monkeypatch.setattr(sys, "stdout", stream)
++
++    assert export(main, "--contract", "corpus") == 0
++
++    # UTF-8 under the stream's text layer, which keeps its encoding and error handler.
++    assert (stream.encoding, stream.errors) == ("ascii", "backslashreplace")
++    corpus = contracts.corpus_to_json(reader.read(main, SOURCES).corpus())
++    assert "Ü" in corpus
++    assert raw.getvalue().decode("utf-8") == f"written before\n{corpus}\n"
++
++
++class _Trickle(io.RawIOBase):
++    """A raw stream, as standard output's is under ``python -u``: a write may take part."""
++
++    name = "<stdout>"
++
++    def __init__(self) -> None:
++        super().__init__()
++        self.taken = bytearray()
++
++    def writable(self) -> bool:
++        return True
++
++    def write(self, data: Buffer, /) -> int:
++        part = bytes(memoryview(data)[:7])
++        self.taken += part
++        return len(part)
++
++
++def test_output_is_written_whole_to_a_stream_that_takes_part_of_each_write(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    main = ledger(tmp_path)
++    raw = _Trickle()
++    stream = io.TextIOWrapper(raw, encoding="utf-8", write_through=True)
++    monkeypatch.setattr(sys, "stdout", stream)
++
++    assert export(main, "--contract", "corpus") == 0
++
++    corpus = contracts.corpus_to_json(reader.read(main, SOURCES).corpus())
++    assert raw.taken.decode("utf-8") == corpus + "\n"
++
++
++def test_what_a_plugin_prints_stays_off_standard_output(
++    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
++) -> None:
++    write(
++        tmp_path,
++        "autobook_test_export_noisy.py",
++        "__plugins__ = ['run']\n"
++        "print('said at import')\n"
++        "def run(entries, options_map):\n"
++        "    print('said while loading')\n"
++        "    return entries, []\n",
++    )
++    monkeypatch.syspath_prepend(str(tmp_path))
++    monkeypatch.delitem(sys.modules, "autobook_test_export_noisy", raising=False)
++    main = ledger(tmp_path, 'plugin "autobook_test_export_noisy"\n')
++
++    assert export(main, "--contract", "coa") == 0
++
++    out, err = capsys.readouterr()
++    (line,) = documents(out)
++    contracts.coa_from_json(line)
++    assert "said at import" in err
++    assert "said while loading" in err
++
++
++def test_what_a_plugin_writes_to_descriptor_1_stays_off_standard_output(
++    tmp_path: Path, capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
++) -> None:
++    # Past sys.stdout: straight to the file descriptor, and through sys.__stdout__,
++    # whose buffer is not flushed until later.
++    write(
++        tmp_path,
++        "autobook_test_export_descriptor.py",
++        "import os, sys\n"
++        "__plugins__ = ['run']\n"
++        "os.write(1, b'written at import\\n')\n"
++        "def run(entries, options_map):\n"
++        "    os.write(1, b'written while loading\\n')\n"
++        "    sys.__stdout__.write('left in the buffer\\n')\n"
++        "    return entries, []\n",
++    )
++    monkeypatch.syspath_prepend(str(tmp_path))
++    monkeypatch.delitem(sys.modules, "autobook_test_export_descriptor", raising=False)
++    main = ledger(tmp_path, 'plugin "autobook_test_export_descriptor"\n')
++
++    assert export(main, "--contract", "coa") == 0
++
++    out, err = capfd.readouterr()
++    # The same ledger without the plugin, which a second load would run again.
++    (tmp_path / "quiet").mkdir()
++    quiet = reader.read(ledger(tmp_path / "quiet"), SOURCES)
++    assert out == contracts.coa_to_json(quiet.coa()) + "\n"
++    for said in ("written at import", "written while loading", "left in the buffer"):
++        assert said in err
++
++
++@pytest.mark.parametrize(
++    ("plugin", "said"),
++    [
++        (
++            # C's stdio holds what is written to a pipe or a file in a buffer of its
++            # own, and writes it out as the process exits.
++            "import ctypes\n"
++            "__plugins__ = ['run']\n"
++            "libc = ctypes.CDLL(None)\n"
++            "libc.printf(b'printed at import\\n')\n"
++            "def run(entries, options_map):\n"
++            "    libc.puts(b'put while loading')\n"
++            "    return entries, []\n",
++            [b"printed at import", b"put while loading"],
++        ),
++        (
++            # A writer of the plugin's own on the descriptor, whose buffer is written
++            # out as the process exits.
++            "__plugins__ = ['run']\n"
++            "out = open(1, 'w', closefd=False)\n"
++            "def run(entries, options_map):\n"
++            "    out.write('held in its own buffer\\n')\n"
++            "    return entries, []\n",
++            [b"held in its own buffer"],
++        ),
++        (
++            # A write as the process exits.
++            "import atexit, os\n"
++            "__plugins__ = ['run']\n"
++            "def run(entries, options_map):\n"
++            "    atexit.register(os.write, 1, b'said at exit\\n')\n"
++            "    return entries, []\n",
++            [b"said at exit"],
++        ),
++    ],
++    ids=["c-stdio", "own-writer", "at-exit"],
++)
++def test_what_a_plugin_writes_out_as_the_process_ends_stays_off_standard_output(
++    tmp_path: Path, plugin: str, said: list[bytes]
++) -> None:
++    # Written after the command has returned, so the command runs as a process of its
++    # own: its standard output a pipe, the corpus going where `> corpus.json` sends it.
++    write(tmp_path, "autobook_test_export_late.py", plugin)
++    ledger(tmp_path, 'plugin "autobook_test_export_late"\n')
++
++    child = subprocess.run(  # noqa: S603 - the interpreter running this test
++        command(tmp_path, "--contract", "corpus"),
++        env=environment(tmp_path),
++        capture_output=True,
++        check=False,
++        timeout=120,
++    )
++
++    assert child.returncode == 0, child.stderr.decode("utf-8", "replace")
++    assert child.stdout.decode("utf-8") == quiet_corpus(tmp_path)
++    for text in said:
++        assert text in child.stderr
++
++
++@pytest.mark.parametrize(
++    ("argv", "code"),
++    [(("--contract", "corpus"), 0), (("--source-account", "Aktiva:Sparkonto"), 2)],
++    ids=["exported", "usage-error"],
++)
++def test_with_standard_error_closed_what_a_plugin_writes_stays_off_standard_output(
++    tmp_path: Path, argv: tuple[str, ...], code: int
++) -> None:
++    # Descriptor 2 is then the lowest free one, where a plain copy of descriptor 1
++    # would go, and there is no standard error to point descriptor 1 at.
++    write(
++        tmp_path,
++        "autobook_test_export_unheard.py",
++        "import os\n"
++        "__plugins__ = ['run']\n"
++        "os.write(1, b'written at import\\n')\n"
++        "def run(entries, options_map):\n"
++        "    os.write(1, b'written while loading\\n')\n"
++        "    return entries, []\n",
++    )
++    ledger(tmp_path, 'plugin "autobook_test_export_unheard"\n')
++
++    child = subprocess.run(  # noqa: S603 - the interpreter running this test
++        [sys.executable, "-c", STDERR_CLOSED, *command(tmp_path, *argv)],
++        env=environment(tmp_path),
++        stdin=subprocess.DEVNULL,
++        capture_output=True,
++        check=False,
++        timeout=120,
++    )
++
++    assert child.returncode == code
++    assert child.stdout.decode("utf-8") == (quiet_corpus(tmp_path) if code == 0 else "")
++    assert child.stderr == b""  # closed: nothing reached it, the reason included
++
++
++# --- failures: nothing on standard output, a reason on standard error ----------------
++
++
++def assert_reported(capsys: pytest.CaptureFixture[str], *reasons: str) -> None:
++    out, err = capsys.readouterr()
++    assert out == ""
++    assert "Traceback" not in err
++    assert FRAME.search(err) is None
++    for reason in reasons:
++        assert reason in err
++
++
++@pytest.mark.parametrize("flags", [(), ("--contract", "coa"), ("--contract", "corpus")])
++def test_a_ledger_with_load_errors_prints_no_contract(
++    tmp_path: Path, capsys: pytest.CaptureFixture[str], flags: tuple[str, ...]
++) -> None:
++    main = ledger(tmp_path, "2019-12-31 close Ausgaben:Lebensmittel\n")
++    errors = reader.read(main, SOURCES).errors
++    assert errors
++    assert errors[0].startswith(f"{main}:")
++
++    assert export(main, *flags) != 0
++
++    assert_reported(capsys, *errors)
++
++
++def test_a_refused_ledger_prints_no_contract(
++    tmp_path: Path, capsys: pytest.CaptureFixture[str]
++) -> None:
++    (tmp_path / "shared").mkdir()
++    write(tmp_path / "shared", "extra.beancount", 'option "insert_pythonpath" "TRUE"\n')
++    main = ledger(tmp_path, 'include "shared/extra.beancount"\n')
++
++    assert export(main) != 0
++
++    assert_reported(capsys, "insert_pythonpath")
++
++
++@pytest.mark.parametrize(
++    ("plugin", "reported"),
++    [
++        (
++            "__plugins__ = ['run']\n"
++            "def run(entries, options_map):\n"
++            "    raise RuntimeError('the plugin broke')\n",
++            [
++                'Error applying plugin "autobook_test_export_failing": '
++                "RuntimeError: the plugin broke"
++            ],
++        ),
++        (
++            "__plugins__ = ['run']\n"
++            "def run(entries, options_map):\n"
++            "    try:\n"
++            "        raise ValueError('the first fault')\n"
++            "    except ValueError as exc:\n"
++            "        raise RuntimeError('the plugin broke') from exc\n",
++            [
++                'Error applying plugin "autobook_test_export_failing": '
++                "ValueError: the first fault",
++                "The above exception was the direct cause of the following exception:",
++                "RuntimeError: the plugin broke",
++            ],
++        ),
++        (
++            # The second sub-exception was raised, so it has a traceback of its own.
++            "__plugins__ = ['run']\n"
++            "def fail():\n"
++            "    raise KeyError('the second fault')\n"
++            "def run(entries, options_map):\n"
++            "    try:\n"
++            "        fail()\n"
++            "    except KeyError as exc:\n"
++            "        second = exc\n"
++            "    first = ValueError('the first fault')\n"
++            "    raise ExceptionGroup('the plugin broke', [first, second])\n",
++            [
++                'Error applying plugin "autobook_test_export_failing": '
++                "ExceptionGroup: the plugin broke (2 sub-exceptions)",
++                "| ValueError: the first fault",
++                "| KeyError: 'the second fault'",
++            ],
++        ),
++        (
++            None,
++            [
++                'Error importing "autobook_test_export_failing": '
++                "ModuleNotFoundError: No module named 'autobook_test_export_failing'"
++            ],
++        ),
++    ],
++    ids=["raises", "raises-chained", "raises-group", "missing"],
++)
++def test_a_plugin_beancount_reports_with_a_traceback_is_reported_without_frames(
++    tmp_path: Path,
++    capsys: pytest.CaptureFixture[str],
++    monkeypatch: pytest.MonkeyPatch,
++    plugin: str | None,
++    reported: list[str],
++) -> None:
++    # Beancount makes these load errors whose message is the whole traceback.
++    if plugin is not None:
++        write(tmp_path, "autobook_test_export_failing.py", plugin)
++    monkeypatch.syspath_prepend(str(tmp_path))
++    monkeypatch.delitem(sys.modules, "autobook_test_export_failing", raising=False)
++    main = ledger(tmp_path, 'plugin "autobook_test_export_failing"\n')
++    (error,) = reader.read(main, SOURCES).errors
++    assert "Traceback" in error
++
++    assert export(main) != 0
++
++    out, err = capsys.readouterr()
++    assert out == ""
++    # The reader's location and Beancount's words, then every exception, in order.
++    lines = [line.strip() for line in err.splitlines()]
++    first, *rest = reported
++    after = lines[lines.index(f"<load>:0: {first}") + 1 :]
++    assert [line for line in after if line in rest] == rest
++    # No stack frames: no header, no frame, no source line, no markers.
++    assert "Traceback" not in err
++    assert FRAME.search(err) is None
++    assert not [line for line in lines if line.startswith(("raise ", "fail()", "~", "^"))]
++
++
++@pytest.mark.parametrize(
++    ("plugin", "reasons"),
++    [
++        # Beancount turns none of these into a load error.
++        (
++            "raise RuntimeError('the plugin broke')\n",
++            ["cannot read the ledger: RuntimeError: the plugin broke"],
++        ),
++        (
++            "raise ExceptionGroup('the plugin broke', [ValueError('the inner fault')])\n",
++            [
++                "cannot read the ledger: ExceptionGroup: the plugin broke (1 sub-exception)",
++                "| ValueError: the inner fault",
++            ],
++        ),
++        ("raise SystemExit(0)\n", ["cannot read the ledger: SystemExit: 0"]),
++        (
++            "__plugins__ = ['run']\ndef run(entries, options_map):\n    raise SystemExit(0)\n",
++            ["cannot read the ledger: SystemExit: 0"],
++        ),
++        # An OSError is about the plugin's files, not about --ledger, even when it is a
++        # FileNotFoundError worded as the reader words a --ledger that is not a file.
++        (
++            "open(__file__ + '.absent')\n",
++            [
++                "cannot read the ledger: FileNotFoundError: [Errno 2] "
++                "No such file or directory: '",
++                ".absent'",
++            ],
++        ),
++        (
++            "raise FileNotFoundError('rules.txt is not a file')\n",
++            ["cannot read the ledger: FileNotFoundError: rules.txt is not a file"],
++        ),
++        (
++            "raise PermissionError(13, 'Permission denied', 'rules.txt')\n",
++            [
++                "cannot read the ledger: PermissionError: [Errno 13] "
++                "Permission denied: 'rules.txt'"
++            ],
++        ),
++    ],
++    ids=[
++        "raises-on-import",
++        "raises-group-on-import",
++        "exits-0-on-import",
++        "exits-0-while-loading",
++        "opens-a-missing-file-on-import",
++        "raises-not-a-file-on-import",
++        "raises-oserror-on-import",
++    ],
++)
++def test_a_plugin_that_ends_the_load_prints_no_contract(
++    tmp_path: Path,
++    capsys: pytest.CaptureFixture[str],
++    monkeypatch: pytest.MonkeyPatch,
++    plugin: str,
++    reasons: list[str],
++) -> None:
++    write(tmp_path, "autobook_test_export_broken.py", plugin)
++    monkeypatch.syspath_prepend(str(tmp_path))
++    monkeypatch.delitem(sys.modules, "autobook_test_export_broken", raising=False)
++    main = ledger(tmp_path, 'plugin "autobook_test_export_broken"\n')
++
++    assert export(main) != 0
++
++    assert_reported(capsys, *reasons)
++
++
++@pytest.mark.parametrize(
++    ("files", "said"),
++    [
++        (
++            # Beancount lets this through: a SyntaxError is no ImportError.
++            {
++                "autobook_test_export_syntax.py": "__plugins__ = ['run']\n"
++                "def run(entries, options_map:\n"
++                "    return entries, []\n",
++            },
++            [
++                'error: cannot read the ledger: File "{dir}/autobook_test_export_syntax.py", '
++                "line 2",
++                "def run(entries, options_map:",
++                "SyntaxError: '(' was never closed",
++            ],
++        ),
++        (
++            # Raised while the plugin runs, so Beancount makes it a load error.
++            {
++                "autobook_test_export_syntax.py": "import importlib\n"
++                "__plugins__ = ['run']\n"
++                "def run(entries, options_map):\n"
++                "    importlib.import_module('autobook_test_export_rules')\n"
++                "    return entries, []\n",
++                "autobook_test_export_rules.py": "RULES = (\n",
++            },
++            [
++                '<load>:0: Error applying plugin "autobook_test_export_syntax": '
++                'File "{dir}/autobook_test_export_rules.py", line 1',
++                "RULES = (",
++                "SyntaxError: '(' was never closed",
++            ],
++        ),
++    ],
++    ids=["on-import", "while-loading"],
++)
++def test_a_syntax_error_is_reported_with_its_location(
++    tmp_path: Path,
++    capsys: pytest.CaptureFixture[str],
++    monkeypatch: pytest.MonkeyPatch,
++    files: dict[str, str],
++    said: list[str],
++) -> None:
++    for name, text in files.items():
++        write(tmp_path, name, text)
++        monkeypatch.delitem(sys.modules, name.removesuffix(".py"), raising=False)
++    monkeypatch.syspath_prepend(str(tmp_path))
++    main = ledger(tmp_path, 'plugin "autobook_test_export_syntax"\n')
++
++    assert export(main) != 0
++
++    out, err = capsys.readouterr()
++    assert out == ""
++    # The file and line to fix, the source line and the error, in Python's order; the
++    # stack frames above them are left out.
++    expected = [line.replace("{dir}", str(tmp_path)) for line in said]
++    lines = [line.strip() for line in err.splitlines()]
++    assert [line for line in lines if line in expected] == expected
++    assert "Traceback" not in err
++    assert FRAME.search(err) is None
++
++
++@pytest.mark.parametrize(
++    "message",
++    [
++        "Invalid token: '\"Traceback (most recent call last):'\n  detail one\nTail",
++        "Traceback (most recent call last): appears literally in this diagnostic",
++        "a memo that quotes one:\nTraceback (most recent call last):\n  detail one\nTail",
++        # A whole header, with a frame under it, but after other words on its line.
++        'memo: Traceback (most recent call last):\n  File "a", line 1, in b\nTail',
++        # The words Beancount puts before a plugin's traceback, but not on the first
++        # line, where Beancount puts them.
++        'memo\nError applying plugin "a": Traceback (most recent call last):\n'
++        '  File "a", line 1, in b\nTail',
++    ],
++    ids=[
++        "inside-a-line",
++        "starting-a-line",
++        "a-line-of-its-own",
++        "after-words-above-a-frame",
++        "after-beancounts-words-on-a-later-line",
++    ],
++)
++def test_a_load_error_that_only_mentions_a_traceback_is_shown_whole(
++    tmp_path: Path,
++    capsys: pytest.CaptureFixture[str],
++    monkeypatch: pytest.MonkeyPatch,
++    message: str,
++) -> None:
++    # A plugin reports an error of its own, as Beancount's errors are: a named tuple
++    # of a source, a message and an entry. Its message has no traceback in it.
++    write(
++        tmp_path,
++        "autobook_test_export_mentions.py",
++        "import collections\n"
++        "__plugins__ = ['run']\n"
++        "Error = collections.namedtuple('Error', 'source message entry')\n"
++        "def run(entries, options_map):\n"
++        "    source = {'filename': 'main.beancount', 'lineno': 7}\n"
++        f"    return entries, [Error(source, {message!r}, None)]\n",
++    )
++    monkeypatch.syspath_prepend(str(tmp_path))
++    monkeypatch.delitem(sys.modules, "autobook_test_export_mentions", raising=False)
++    main = ledger(tmp_path, 'plugin "autobook_test_export_mentions"\n')
++    assert reader.read(main, SOURCES).errors == (f"main.beancount:7: {message}",)
++
++    assert export(main) != 0
++
++    out, err = capsys.readouterr()
++    assert out == ""
++    assert err == f"error: the ledger has 1 load error(s):\nmain.beancount:7: {message}\n"
++
++
++def test_an_interrupted_load_prints_no_contract(tmp_path: Path) -> None:
++    # Ctrl-C while the ledger loads: SIGINT to the command, while a plugin runs.
++    loading = tmp_path / "loading"
++    write(
++        tmp_path,
++        "autobook_test_export_slow.py",
++        "import pathlib, time\n"
++        "__plugins__ = ['run']\n"
++        "def run(entries, options_map):\n"
++        f"    pathlib.Path({str(loading)!r}).touch()\n"
++        "    time.sleep(60)\n"
++        "    return entries, []\n",
++    )
++    ledger(tmp_path, 'plugin "autobook_test_export_slow"\n')
++
++    with subprocess.Popen(  # noqa: S603 - the interpreter running this test
++        command(tmp_path, script=CTRL_C_HANDLED + CONSOLE_SCRIPT),
++        env=environment(tmp_path),
++        stdout=subprocess.PIPE,
++        stderr=subprocess.PIPE,
++    ) as child:
++        deadline = time.monotonic() + 60
++        while not loading.exists() and child.poll() is None and time.monotonic() < deadline:
++            time.sleep(0.01)
++        child.send_signal(signal.SIGINT)  # nothing, if the command has ended
++        try:
++            out, err = child.communicate(timeout=60)
++        except subprocess.TimeoutExpired:
++            child.kill()
++            raise
++
++    assert child.returncode == 130, err.decode("utf-8", "replace")
++    assert loading.exists()
++    assert out == b""
++    assert err == b"error: interrupted\n"
++
++
++@pytest.mark.parametrize("name", ["absent.beancount", "."])
++def test_a_ledger_path_that_is_not_a_file_is_a_usage_error(
++    tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str
++) -> None:
++    main = tmp_path / name
++
++    assert export(main) == 2
++
++    # The reader's own words, as they are: no "cannot read the ledger" before them.
++    assert capsys.readouterr() == ("", f"error: {main} is not a file\n")
++
++
++@pytest.mark.parametrize("account", ["Aktiva:Sparkonto", "Aktiva", "Assets:Girokonto", ""])
++def test_a_source_account_the_ledger_does_not_open_is_a_usage_error(
++    tmp_path: Path, capsys: pytest.CaptureFixture[str], account: str
++) -> None:
++    # Beside one the ledger does open: every source account is checked.
++    assert export(ledger(tmp_path), "--source-account", account) == 2
++
++    assert_reported(capsys, f"opens no account {account!r}")
++
++
++@pytest.mark.parametrize(
++    ("argv", "reason"),
++    [
++        (("export", "--source-account", SOURCE), "--ledger"),
++        (("export", "--ledger", "main.beancount"), "--source-account"),
++        (
++            ("export", "--ledger", "a", "--source-account", SOURCE, "--contract", "existing"),
++            "--contract",
++        ),
++        ((), "command"),
++    ],
++)
++def test_incomplete_or_unknown_arguments_are_usage_errors(
++    capsys: pytest.CaptureFixture[str], argv: tuple[str, ...], reason: str
++) -> None:
++    assert autobook(*argv) == 2
++
++    assert_reported(capsys, reason)
++
++
++class _FullDisk(io.StringIO):
++    def write(self, text: str) -> int:
++        raise OSError(28, "No space left on device")
++
++
++@pytest.mark.parametrize(
++    "stdout",
++    # None is what Python makes of a standard output that was closed at start.
++    [_FullDisk(), None],
++    ids=["full-disk", "closed"],
++)
++def test_output_that_cannot_be_written_is_reported(
++    tmp_path: Path,
++    capsys: pytest.CaptureFixture[str],
++    monkeypatch: pytest.MonkeyPatch,
++    stdout: io.StringIO | None,
++) -> None:
++    main = ledger(tmp_path)
++    monkeypatch.setattr(sys, "stdout", stdout)
++
++    assert export(main) != 0
++
++    err = capsys.readouterr().err
++    assert "cannot write to standard output" in err
++    assert "Traceback" not in err
++
++
++def test_output_to_a_stream_a_plugin_closed_is_reported(
++    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
++) -> None:
++    # A plugin can close sys.__stdout__, here the stream the caller pointed sys.stdout
++    # at. (The installed command writes to a copy of descriptor 1, which no plugin has.)
++    write(
++        tmp_path,
++        "autobook_test_export_closing.py",
++        "import sys\n"
++        "__plugins__ = ['run']\n"
++        "def run(entries, options_map):\n"
++        "    sys.__stdout__.close()\n"
++        "    return entries, []\n",
++    )
++    monkeypatch.syspath_prepend(str(tmp_path))
++    monkeypatch.delitem(sys.modules, "autobook_test_export_closing", raising=False)
++    stream = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
++    monkeypatch.setattr(sys, "stdout", stream)
++    monkeypatch.setattr(sys, "__stdout__", stream)
++    main = ledger(tmp_path, 'plugin "autobook_test_export_closing"\n')
++
++    assert export(main) != 0
++
++    assert stream.closed
++    err = capsys.readouterr().err
++    assert "cannot write to standard output" in err
++    assert "Traceback" not in err
