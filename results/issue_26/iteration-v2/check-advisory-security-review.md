@@ -1,0 +1,18 @@
+# Security review (advisory): autobook-export-command
+
+**Attacker-reachable inputs touched: none.** `autobook export` reads only the user's own ledger, given by `--ledger`. The threat model lists "the user's existing booking history" and the live chart of accounts as **trusted**. The ledger's Python plugins count as "code already running as the user", which is out of scope. The command takes no statement file, FITID, model output, rule pack, review file, paperless metadata or downloaded original (threat model, "Where untrusted input enters" 1–8). It writes no ledger file, staging row, log or network request, so none of the "What must hold" write, idempotency or privacy-boundary properties is reachable.
+
+What I checked, with no finding in any of them:
+
+- **Read-only / "a refusal writes nothing".** `src/autobook/cli.py:186-212` calls only `reader.read` (`src/autobook/book/reader.py:270-297`, which works from a snapshot), then `.coa()`/`.corpus()` and the `contracts` serialisers. It writes nothing except standard output and standard error. No ledger file is opened for writing.
+- **Boundary.** `cli.py:136-137` imports only `autobook.book.reader` and `autobook.contracts`. It does not import `beancount`, starts no program, and reads no config file or credential. `C4-ci` passed, and that gate includes `tests/test_import_boundary.py`.
+- **"Contracts or nothing" on stdout.** Every contract is built before `_write` runs (`cli.py:197`, `:210-212`). Load errors, refusals, `OSError`, and any other `Exception`/`SystemExit` from a plugin all return before anything is written (`cli.py:195-203`). An unknown `--source-account` (including `""`, which becomes `("",)`) is rejected after the read and before any output (`cli.py:204-209`). Tests cover all of these (`tests/ledger/test_export.py:490-636`), including plugins that raise or call `SystemExit(0)`. The one exception is a partial write on a full disk or broken pipe, and the patch documents it (ch.5 §5.5 hunk). The contracts have no integrity property that a truncated JSON line would break silently: `corpus_from_json` rejects a truncated line.
+- **Plugin output.** `contextlib.redirect_stdout(sys.stderr)` (`cli.py:193`) only catches writes to `sys.stdout`. A plugin that writes to `sys.__stdout__` or to fd 1 can still get bytes into the contract stream. Plugins are code running as the user (out of scope), so this is not a finding. It only bounds the "nothing else on stdout" claim in the docs.
+- **Memo text.** The corpus on stdout carries raw memos from the user's own ledger. That is the contract's purpose ("for inspection and for the trial") and works like `review-file` writing to stdout: where the output goes is the caller's choice. The output is JSON from `contracts.*_to_json`, which escapes control characters. Load-error text on stderr is Beancount's message with `file:line` (`reader.py:699-702`), shown to the interactive user, which the brief allows. `_without_frames` (`cli.py:220-233`) only trims what stderr shows. If error text contains the traceback marker, the only effect is a shorter stderr message. Nothing else depends on it, and the exit code stays non-zero.
+- **Money, admission, double-booking, documents, model adapter.** The patch touches none of these. The new code handles no amounts: amounts pass through the existing contract serialisers unchanged.
+- **Fixtures.** The test ledgers are synthetic (`BEISPIELMARKT`, `BEISPIELKIOSK`, renamed German roots, `tmp_path`). They contain no real memo, IBAN or name.
+- **Licence.** The patch adds no dependency. It adds a `[project.scripts]` entry only.
+
+The patch adds no security-relevant behaviour, so there is no attacker-reachable case its tests would need to cover. No findings.
+
+<!-- pdca:leaf-complete -->

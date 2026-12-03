@@ -1,0 +1,26 @@
+Add `autobook export` to print the ledger's coa and corpus
+
+Until now the only way to get the coa and corpus contracts out of a
+Beancount ledger was to call autobook.book.reader from hand-written Python;
+no `autobook` command existed. This adds the command, as a console script
+declared in pyproject.toml, with its first subcommand:
+
+    autobook export --ledger main.beancount --source-account Aktiva:Girokonto
+
+It loads the ledger once, read-only, and prints each contract exactly as
+autobook.contracts serialises it, one document per line. `--contract corpus`
+selects one, so `--contract corpus > corpus.json` feeds the backtest
+directly. `--json` is accepted, as by every command.
+
+Standard output carries the contracts and nothing else. Whatever the
+ledger's plugins write to it while loading, or as the process ends, is sent
+to standard error (or the null device if standard error is closed). A run
+that cannot produce every requested contract prints none, explains why on
+standard error without a Python traceback, and exits non-zero: 2 for usage
+or configuration errors, provisionally 2 for load errors and refusals until
+the exit-code numbering is fixed, and 130 on Ctrl-C.
+
+The architecture docs (ch.5 section 5.5, ch.9 step 3) now describe the
+command, its flags and its exit codes.
+
+Fixes #26

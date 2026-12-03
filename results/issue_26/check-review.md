@@ -1,0 +1,23 @@
+Review issue #26, which adds a read-only `autobook export` command for the Beancount reader’s chart of accounts and corpus.
+
+| Item | Verdict | Basis |
+|------|---------|-------|
+| C1 Spec | PASS | The brief defines exact JSON output, backtest compatibility and failure behavior, with usage errors fixed at 2 and ledger-content errors provisionally at 2 (`brief.md:10`, `brief.md:24`). |
+| C2 Reproduction (red pre-fix) | PASS | With the production patch stashed and the export test retained, all 58 cases ran and failed. The pre-fix metadata lacks the declaration resolved by the test (`tests/ledger/test_export.py:97`, `gate-logs/C4-verify.log:3380`). |
+| C3 Change | PASS | The patch delivers the scoped console entry point and updates the architecture and roadmap users consult for the available contracts and exit codes (`pyproject.toml:35`, `docs/design/architecture/05-building-block-view.md:977`, `docs/design/architecture/09-build-order-and-roadmap.md:46`). |
+| C4 Verification (red→green) | PASS | Independent replay went from 58 failed to 58 passed and the host suite passed 523 tests. Frozen Docker evidence records 535 tests collected in the book image (`tests/ledger/test_export.py:158`, `gate-logs/C4-testenv-collect.log:41`). |
+| C5 Causal adequacy | NEEDS-HUMAN [impl] | Keep usage errors out of the contract stream when stderr is closed. The installed `autobook export` with both required flags omitted and fd 2 closed exited 2 but wrote 127 bytes of usage text to stdout because parsing precedes stream isolation (`src/autobook/cli.py:359`, `tests/ledger/test_export.py:407`, `tests/ledger/test_export.py:918`). |
+| T1 Structure | PASS | The entry point delegates ledger interpretation to the reader and output formatting to the canonical contract serializers, so there is one source for each contract (`src/autobook/cli.py:108`, `src/autobook/cli.py:133`). |
+| T2 Shape | PASS | The command stays inside the existing ledger trust boundary and adds neither a write path nor a runtime dependency. The import-boundary tests passed and the frozen threat-model gate reported no matching changed paths (`src/autobook/cli.py:29`, `docs/design/architecture/14-threat-model.md:53`, `gate-logs/T2-threat-model.log:10`). |
+| T3 Runtime | PASS | The rerun covered the latest carry-forward cases. Plugin writes through Python stdout during a load with fd 2 closed preserved the requested JSON, and grouped plugin exits and interrupts took the same exit paths as their ungrouped counterparts (`tests/ledger/test_export.py:412`, `tests/ledger/test_export.py:712`, `tests/ledger/test_export.py:859`). |
+| T4 Contribution | N/A | The contribution artifacts are drafted after Check. The contribution gate deferred its substantive audit to the mandatory publish rerun (`check-gates.json:104`, `gate-logs/T4-contribution.log:10`). |
+| T5 Judgment | NEEDS-HUMAN | Confirm prior-art coverage by affected file path so relevant rejected work informs sign-off. The brief records path history for the CLI and metadata and keyword searches for closed PRs. The supplied Git copy has one synthetic base commit and no remote, so the five affected paths could only be checked against that base (`brief.md:37`, `patch.diff:1`). |
+| Validation — fitness-to-purpose | NEEDS-HUMAN | Decide whether exporting only `coa` and `corpus` meets the operator’s workflow for this slice. The installed command’s help and synthetic renamed-root export worked, and backtest accepted the exported corpus (`pyproject.toml:35`, `tests/ledger/test_export.py:212`, `docs/design/architecture/05-building-block-view.md:996`). |
+
+### Evidence
+
+- Reproduced C5 on Python 3.14.4 using the installed package and `autobook export 2>&- > usage.out`. Exit status was 2 and `usage.out` began with `usage: autobook export`. The current closed-stderr usage case supplies a source account that fails validation after parsing. The argparse-error tests run with stderr open (`tests/ledger/test_export.py:407`, `tests/ledger/test_export.py:918`).
+- Reran format, lint, type, host test, licence, spelling, and documentation checks. The host suite had 523 passes, one skip and seven deselections. The licence scan reported zero problems. The local Docker socket denied access. The frozen Docker run built the book image and completed collection (`gate-logs/C4-ci.log:96`, `gate-logs/C4-testenv-collect.log:10`, `gate-logs/C4-testenv-collect.log:41`).
+- Built and installed the package in the review sandbox. The installed `autobook export --help` succeeded and `--contract corpus` produced a file that the backtest accepted. The disposable target was restored and checked against `patch.diff` after the replay.
+
+<!-- pdca:leaf-complete -->

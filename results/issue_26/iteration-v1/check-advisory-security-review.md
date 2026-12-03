@@ -1,0 +1,24 @@
+# Security review (advisory): issue 26 / autobook-export-command
+
+**Attacker-reachable inputs touched:** none directly. The new command reads the user's own ledger (`--ledger`) and its command-line flags. The threat model lists both as trusted: "the user's existing booking history" and the user's own invocation. Ledger plugins are "code already running as the user", which is out of scope. The only untrusted content involved is memo and payee text that statements originally put into the ledger. That text reaches standard output as `corpus` rows, which is what the command is for. Threat-model entry 1 already covers it, and this diff does not widen it.
+
+**Rubric note:** `.oss-scanner/threat_model.md` still describes the GnuCash design. I applied it together with AGENTS.md's Beancount-era rules, as its "Known gaps" section asks ("reviewed against the design … and AGENTS.md").
+
+## What I checked (no finding)
+
+- **Read-only, no ledger write.** `src/autobook/cli.py:182-205` reaches the ledger only through `reader.read` → `.coa()`/`.corpus()` → `contracts.*_to_json`. It opens no file for writing, starts no program and imports no `beancount`. The AGENTS.md boundary holds, and the `nox -s gate` row (C4-ci) passed, which includes `tests/test_import_boundary.py`. The rule "a refusal changes no ledger file" holds trivially.
+- **All or nothing on stdout.** Both contracts are built (`cli.py:190`) before anything is written (`cli.py:205`). Every failure path (OSError/`FileNotFoundError`, `RefusedLedgerError`, `LedgerLoadError`, any other `Exception`, and `SystemExit` raised by a plugin) returns before `_write`. `reader.py:185-193` refuses to build either contract while the load has errors, so a load that silently drops entries cannot produce an incomplete `corpus` for the backtest. The tests cover the failure cases: load errors, a refused ledger, a plugin that raises or exits 0, a missing path or directory, and an unknown source account (`tests/ledger/test_export.py:458-527`).
+- **Memo text and line framing.** Each document is one line. `json.dumps` escapes `\n`, `\r` and every other control character below 0x20, so a memo such as `"X\n{\"name\":\"coa\"…}"` cannot add a forged document line. The backtest reads the whole file (`src/autobook/pipeline/trial.py:445`), not line by line. A consumer that splits on `str.splitlines()` would also break on U+2028 or U+0085, which `ensure_ascii=False` leaves raw (`contracts.py:351`). The contract says "one document per line", the tests split on `"\n"`, and no consumer in this repo uses `splitlines`, so I'm not raising this.
+- **Plugin stdout.** `cli.py:188` sends Python-level `sys.stdout` writes from plugins to stderr. Writes straight to fd 1 (`os.write(1, …)`, C code, subprocesses) bypass the redirect. That code is the user's own plugin code (out of scope), and ch.5 §5.5 in the diff documents the limit ("through Python's `sys.stdout`").
+- **Personal data on stderr.** On failure, `cli.py:192` and `cli.py:196` echo exception text: the reader's `file:line: message` (`reader.py:699-702`) and `type: str(exc)` for any other failure. This can contain ledger paths, account names and plugin messages. It is interactive output to the user running the command, not a log. The brief chose this deliberately ("Scope › Failure"; ch.8 §8.5) and the docstring records it. At most this is threat-model **Low** ("non-personal information in error messages"), and only if a driver later stores stderr as a log. That would be the driver's decision, and the driver is a separate project. Not raised.
+- **Money and floats.** No amount is handled in `cli.py`. Amounts pass through `contracts` unchanged. The fixture amounts are ledger text, and the test compares contract objects, so no float is involved.
+- **Fixtures.** `tests/ledger/test_export.py:264-286` uses invented memos (`BEISPIELMARKT`, `BEISPIELKIOSK`) and renamed roots, with no IBAN and no real data. Test-written plugin modules live in `tmp_path` under unique names and are removed from `sys.modules`.
+- **Exit codes and fail-safe.** Every failure is non-zero. Ledger-content failures use a provisional 2, as the brief decided, and they write nothing to stdout, so a driver cannot mistake a partial export for success. The one documented exception is a write error part-way through the output (full disk, closed pipe). That still exits non-zero (`cli.py:215-221`), and the two output-error cases have tests (`test_export.py:555-574`).
+- **Credentials, network, model adapter.** The diff touches none of them.
+- **Gate T2** (threat-model touch) reports "no security-relevant path touched". That matches my reading, so the threat model needs no update for this diff.
+
+## Findings
+
+No security finding: the diff touches no attacker-reachable input in the threat model's sense, and none of the properties under "What must hold" is weakened.
+
+<!-- pdca:leaf-complete -->

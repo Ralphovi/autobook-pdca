@@ -1,0 +1,18 @@
+{
+  "count": 5,
+  "reviewed": [
+    "issue_22",
+    "issue_23",
+    "issue_24",
+    "issue_25",
+    "issue_26"
+  ],
+  "fingerprints": {
+    "issue_22": "285763d41c391608b27960c8d4f385f7882092aa4838ba93b0aaa2903e0dc131",
+    "issue_23": "e9fff28fb4d3c5531cfc76bae134b88f95a6435115eba03f92d9e0524507b409",
+    "issue_24": "6e1629709e49fe6a8c5edbc78764147992d1bbc4c6470a12bc82995698a1f9c5",
+    "issue_25": "b9e0aa34bb387e27d674510c985a5b4e7c8beb972ed756110111519db786a3b7",
+    "issue_26": "4a76a2b31251fc529b4a152537315aefd5aa01fb8e1d40d25e8a3f1edf15eb85"
+  },
+  "last_review_date": "2026-12-02"
+}

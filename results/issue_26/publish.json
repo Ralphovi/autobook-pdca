@@ -1,0 +1,10 @@
+{
+  "mode": "new-pr",
+  "branch": "fix/26-autobook-export-command",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/139",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-02",
+  "id_pending": false
+}

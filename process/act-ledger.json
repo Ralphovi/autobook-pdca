@@ -1,0 +1,34 @@
+[
+  {
+    "signal": "plan advisory: 6 finding(s); brief revised: yes (plan-advisory-*.md)",
+    "raw": "Plan advisory: 6 finding(s); brief revised: yes (plan-advisory-*.md)",
+    "first_seen": "2026-12-02",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "t2 security-relevant change also updates the threat model",
+    "raw": "T2 security-relevant change also updates the threat model unverifiable \u2014 security-relevant paths changed without a threat-model update: src/autobook/book/__init__.py src/autobook/book/applier.p",
+    "first_seen": "2026-12-02",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "size backstop \u2014 this slice is behaving oversized:",
+    "raw": "size backstop \u2014 this slice is behaving oversized: patch touches 31 files (threshold 20); 2 round(s) already spent (threshold 2). Recommend answering `iterate-plan` at sign-off and authoring the split in the re-plan (`pdca split`), rather than `iterate-do`: a slice that is too big yields implementation-shaped findings every round, and splitting authors briefs, which is Plan's beat.",
+    "first_seen": "2026-12-02",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "t5 judgment \u2014 confirm merged and closed/rejected prior",
+    "raw": "T5 Judgment \u2014 Confirm merged and closed/rejected prior art by all affected file paths \u2014 the brief records a partial path search and an unfiltered PR list, but this leaf has only a synthetic base commit and GitHub was unreachable, so overlap or earlier rejection cannot be independently settled (`brief.md:25`; `reviewer-environment.log:5`).",
+    "first_seen": "2026-12-02",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  }
+]
