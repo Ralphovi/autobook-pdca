@@ -1,0 +1,37 @@
+Add a read-only paperless-ngx client for bill metadata
+
+Autobook could not read bills from paperless-ngx yet, so the bill matcher
+had nothing to match against. This adds the read side it will use, in
+autobook.pipeline.paperless: a PaperlessReader protocol, a live client over
+the REST API (v10), the token lookup in the Secret Service, and an in-memory
+fake under tests/fakes/ for the matcher and report work that follows.
+
+The client asks for bills by document-type name, an inclusive created-date
+range and a monetary custom-field name. It returns each bill's total as
+integer cents with its currency, created date, correspondent, document type,
+tags and original checksum. A total that is missing, has no currency, does
+not parse, has more than two decimal places or is not positive gives no
+bill; it is counted under its reason, never rounded or defaulted. The client
+also reads a document's history and counts the documents its token sees
+outside a given set of types.
+
+It only issues GET, requests only metadata fields (never a document's title
+or content), and sends the token to the configured origin alone: a `next`
+link or redirect to another origin is refused, not followed. Its errors tell
+apart an unreachable server, a refusal (with its HTTP status), a disabled
+audit log, a configuration mistake and a missing token, and neither they nor
+the logs carry the token or document text. It uses the standard library
+only; no dependency is added.
+
+The token is read with libsecret's `secret-tool lookup` (service=autobook,
+paperless=<base URL>). AGENTS.md now records that lookup as the one program
+Autobook starts. ch.8 gives the matching `secret-tool store` line and the
+setup step that Autobook's paperless user must own, or be granted view on,
+the Rechnung, Gutschrift and Kontoauszug document types. ch.5 replaces the
+open question on the read client with the decision from
+7f84b1d297a1b94b00c9de9aaf29ab1b252b135c and describes the reader. The
+threat model and testenv/README.md describe what the client does, including
+paperless-ngx 3.3.0's rule that history is readable only for documents the
+user owns or that nobody owns (Refs #146).
+
+Fixes #27

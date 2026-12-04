@@ -1,0 +1,5 @@
+{
+ "items": [
+  "`testenv/seed/seed_paperless.py:200-207` (diff lines 761-779) is a change the brief does not list. It brings in an operational requirement the brief did not foresee. Name resolution (`paperless.py:418-433`, via `/api/document_types/?name__iexact=`) only works if Autobook's paperless user owns the bill and credit-note document types, or has been granted view on them. Without that, a restricted token gets `PaperlessConfigurationError`. The patch reports this honestly (ch.5 \"Two permission rules\", `testenv/README.md` lines added at :75-78). But the seed grant now shapes the world the supplementary live evidence was measured in, and the human's real D2 run (#29) will need the same grant. Whoever owns the permission model (ch.3:56, ch.14 [OPEN] markers) should confirm that granting view on types is acceptable, rather than taking type ids from configuration later."
+ ]
+}

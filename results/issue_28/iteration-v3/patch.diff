@@ -1,0 +1,1444 @@
+diff --git a/.oss-scanner/threat_model.md b/.oss-scanner/threat_model.md
+index f89778c..dc46b66 100644
+--- a/.oss-scanner/threat_model.md
++++ b/.oss-scanner/threat_model.md
+@@ -58,10 +58,21 @@ GnuCash book <── book process <── rows marked `a` <── review file ($
+   admission.
+ - **Correlation pass**: pairs the two sides of transfers between the user's own accounts
+   so each transfer is booked once.
+-- **Bill matcher**: links a bank row to a paperless bill only on an exact amount in
+-  cents, a date window and a compatible correspondent, and only when the pairing is
+-  one-to-one across the batch. A link changes no amount, date or account; it only makes
+-  document conditions available to rules and a document link available to the applier.
++- **Bill matcher** (`pipeline/bill_matcher`, built; nothing calls it yet): links a bank
++  row to a paperless bill only on an exact amount in cents, a date window and a
++  compatible correspondent, and only when the pairing is one-to-one across the batch. A
++  link changes no amount, date or account; it only makes document conditions available
++  to rules and a document link available to the applier.
++  - It reads bills only through the paperless client's `PaperlessReader`, one query for
++    the bill types and one for the credit-note types, and opens nothing itself.
++  - A bill whose correspondent has no confirmed association pairs only as
++    `doc_match = weak`, and its result still carries the `doc_id`, so the review file's
++    hint can name it. Only `doc_match = linked` is a link: a consumer that takes the
++    `doc_id` alone as rule evidence or as an `autobook-doc` link is in scope.
++  - A duplicate (one `original_checksum`), a document both queries return in different
++    forms (it changed between them), or a second candidate on either side only fails
++    to link; none stops the batch. A changed document still counts as a candidate in
++    each form, so it keeps the rows it could match ambiguous.
+ - **Classification cascade**: one precedence table (proposal 0002 §5.1): creditor-ID
+   rules, then document-keyed rules (confirmed correspondent association, `auto: true`,
+   shadow mode passed), then the ambiguity flag (forces review), then memo-pattern rules,
+@@ -234,6 +245,18 @@ the model backend itself (report a bug in them only if Autobook's use of it is w
+ - **A wrong bill can be linked** when an equal-amount charge in a later statement owns
+   it. A link changes no booking by itself; in scope if it changes an amount, date or
+   account, or a document-keyed rule acts on it outside shadow mode.
++- **An invoice can be linked a second time through another copy** when the linked
++  copy is missing from a later batch's bill queries (deleted in paperless, its
++  `created` moved out of the range, retyped or its total unreadable): the matcher drops
++  a checksum group with an already-linked member only if it sees that member. Deferred
++  to staging (build step 3), which will keep the linked documents' checksums. Once #41
++  writes links this is a wrong document link (High). A second link through a copy the
++  matcher does see is in scope now.
++- **A document retyped while a batch is read can be missed.** The bill and the
++  credit-note queries are two reads, not one snapshot. A document retyped between them
++  so that neither returns it is not a candidate, and a row it would have kept ambiguous
++  can link to the other bill. Whether rules and `autobook-doc` need a consistent read
++  is not decided; once #41 writes links this is a wrong document link (High).
+ - **Accounts without statement balances** have no admission-time integrity check.
+ - **Pack signing** is not designed yet; pinning is the stopgap.
+ 
+diff --git a/docs/design/architecture/05-building-block-view.md b/docs/design/architecture/05-building-block-view.md
+index acc5ed3..2845370 100644
+--- a/docs/design/architecture/05-building-block-view.md
++++ b/docs/design/architecture/05-building-block-view.md
+@@ -402,9 +402,10 @@ PayPal follows the configuration key `paypal_mode`:
+ ### Bill matcher (proposal 0002)
+ 
+ Reads bill metadata from paperless and links bills to bank rows **batch-wide**:
+-exact amount in cents, date within an asymmetric window, and a **confirmed
+-correspondent association** between the bill's correspondent and the row's
+-merchant token (proposal 0002 §4.4). Candidate bills are first deduplicated by
++exact amount in cents, date within an asymmetric window, and a compatible
++correspondent. Only a **confirmed correspondent association** between the bill's
++correspondent and the row's merchant token (proposal 0002 §4.4) makes a link
++that rules may use. Candidate bills are first deduplicated by
+ `original_checksum`, because paperless accepts duplicate documents by default; a
+ link exists only when the remaining pairing is one-to-one. It changes no amount,
+ date or account. Its only downstream effects are to make document conditions
+@@ -424,9 +425,83 @@ own read client; bill candidates handed over by the driver in a file were
+ considered and rejected (proposal 0005, *Relation to the other proposals* and
+ *Alternatives considered*, #103).
+ 
++#### The matcher (`pipeline/bill_matcher`)
++
++The matcher is built; nothing calls it yet, because staging does not exist. It has
++two functions:
++
++| Function | Does |
++|----------|------|
++| `match_bills(rows, bills, config, already_linked=)` | Pure, no I/O. `bills` are the client's `Bill` records, each with its kind (`bill` or `credit_note`). Returns one result per row, in the rows' order |
++| `match_batch(reader, rows, config, already_linked=)` | Queries the `PaperlessReader` exactly twice, once for the bill types and once for the credit-note types, each time for the `created` range `[earliest post date − after, latest post date + before]`, held to the dates a `datetime.date` can hold (no bill lies beyond them). A bill's kind is the query that returned it. Calls `match_bills` and returns its results with the skip counts (summed over both queries), the number of checksum duplicates dropped, the number of documents the two queries returned in different forms (rule 1), and the deduplicated bills a row can be paired with. An empty batch makes no query. The reader's errors are not caught |
++
++Its inputs:
++
++- **Rows.** The matcher's own frozen record, `BankRow`: a hashable key (unique in
++  the batch), the amount in cents (above zero), the sign (`out` or `in`), the
++  currency, the post date and the normalised merchant token.
++- **Configuration** (`MatcherConfig`), with no defaults: `before_days` and
++  `after_days` (non-negative integers; their defaults come from D2's
++  measurements), the bill type names and the credit-note type names (each at
++  least one, and none in both, ignoring case as paperless does), the name of the
++  monetary field, and the **confirmed associations**: paperless correspondent
++  **ID** → the set of merchant tokens confirmed for it. Correspondent names never
++  enter the matcher (section 8.5). How associations are derived, confirmed and
++  stored is not part of it.
++- **Already linked.** The document IDs linked by earlier batches.
++
++The rules:
++
++1. Bills are deduplicated by `original_checksum` first, and the **lowest document
++   ID** stands for the group, with its metadata and its kind. A group with **any**
++   member among the already-linked IDs is dropped whole: the invoice is consumed,
++   whichever copy carried the link. If the lowest document is given twice with
++   different records or kinds (in `match_batch`, it changed in paperless between
++   the two queries, such as a bill retyped as a credit note), the group stands in
++   **every** form: it is a candidate for a row when any form is (rule 2), and it is
++   never paired (rule 3). So it can make a row ambiguous, as it would have in
++   either state of paperless, but never linked. Taking one form would let the order
++   decide, dropping it would link rows it should have kept ambiguous, and refusing
++   would let one document stop the whole batch. A copy that changed changes
++   nothing: the lowest document stands for the group in either state.
++2. A bill is a **candidate** for a row when the currency is equal, the amount in
++   cents is exactly equal, the kind matches the sign (bill ↔ `out`, credit note ↔
++   `in`), `created − before ≤ post date ≤ created + after` (both ends included),
++   it is not already linked, and its correspondent is compatible. A correspondent
++   whose confirmed tokens include the row's gives a *strong* candidate. No
++   correspondent, or one with no confirmed token, gives a *weak* candidate. A
++   correspondent whose confirmed tokens exclude the row's gives none.
++3. A row and a bill **pair** when the row has exactly one candidate, that bill
++   is a candidate for exactly one row of the batch, and it was given in one form
++   only (rule 1). **Weak candidates count toward ambiguity** like strong ones. A
++   strong pair is `linked`, a weak pair `weak`.
++4. A row with candidates but no pair is `ambiguous`; a row with no candidate is
++   `none`.
++5. `doc_candidates` counts the row's candidates after deduplication.
++6. `doc_id` is set for `linked` and for `weak` (the review file's hint names the
++   document), and is empty otherwise. So only `doc_match` says whether a row is
++   linked, not the presence of `doc_id`: a consumer must check
++   `doc_match = linked` before it writes the link or gives a rule the document.
++
++A result holds the row's key, `doc_match`, `doc_id` and `doc_candidates`, and
++nothing else, so a link cannot change an amount, a date, an account or a posting.
++
++Rule 1 sees only the documents this batch's queries returned. If the linked copy
++is not among them (deleted in paperless, its `created` moved out of the range, its
++type changed to one that is not configured, or its total no longer readable), the
++matcher cannot see its checksum, and another copy of the same invoice can be linked
++again. Closing this needs the linked documents' checksums in staging (build step 3).
++
++The two queries are not one consistent read of paperless. A document retyped
++between them so that **neither** query returns it (a credit note made a bill after
++the bill query ran, or the reverse) is not seen at all, and rows it would have made
++ambiguous can link. Rule 1 holds abstention only for a change both queries see.
++Whether the links that rules and `autobook-doc` use need a consistent read is not
++decided here.
++
+ #### The paperless client (`pipeline/paperless`)
+ 
+-The read side is built; the matcher itself is still a stub. It uses the standard
++The read side is built. It uses the standard
+ library only ([ADR-0005](../adr/0005-relicense-gpl-2-or-later.md)) and is today
+ the only module that opens a network connection. The matcher depends on the
+ `PaperlessReader` protocol, which the live `PaperlessClient` implements and the
+@@ -814,7 +889,7 @@ proposals(source_account, line_key,       -- PK (source_account, line_key)
+                                           -- matched: = matched_entry
+           applied_hash,                   -- the validated entry's review fingerprint (proposal 0005 §18.1)
+           batch, human_correction,
+-          doc_id, doc_match, doc_candidates,  -- proposal 0002: linked bill, linked|weak|ambiguous|none, count
++          doc_id, doc_match, doc_candidates,  -- proposal 0002: linked or weak bill, linked|weak|ambiguous|none, count
+           classifier_version, normaliser_version, ts)
+ 
+ correction_holds(hold_id PK, ofx_identity, checksum, ts)  -- a rejected cash correction's source hold; no clearing path in v1/S1; full shape: proposal 0005, open question
+diff --git a/docs/design/architecture/06-runtime-view.md b/docs/design/architecture/06-runtime-view.md
+index 360d67f..ba1d9cc 100644
+--- a/docs/design/architecture/06-runtime-view.md
++++ b/docs/design/architecture/06-runtime-view.md
+@@ -205,14 +205,25 @@ classification (trade lines take no part, proposal 0005 §18.1):
+    configuration) whose created date falls in the batch's date range widened by
+    the window. Paperless's `created` is the first date found in the text from optical character recognition (OCR), so
+    the window must allow for it.
+-2. Drop duplicate documents with the same `original_checksum`; paperless accepts
+-   duplicates by default.
+-3. For every row, collect candidate bills: exact amount and sign, date in window,
+-   a confirmed correspondent association, not already linked in staging.
+-4. Keep only one-to-one pairs. Everything else is unlinked.
+-5. A bill without a correspondent (or whose correspondent has no confirmed association) that would otherwise pair is recorded as
+-   `doc_match = weak`: a hint line in the review file, never input to a rule.
+-6. Record `doc_id`, `doc_match`, `doc_candidates` on the row.
++2. Deduplicate by `original_checksum`, keeping the lowest document ID; paperless
++   accepts duplicates by default. A group with any document already linked in
++   staging is dropped whole. If the two queries return the lowest document
++   differently (it changed between them), its group stands in every form: a
++   candidate wherever one form is, and never paired.
++3. For every row, collect candidate bills: same currency, exact amount in cents,
++   kind matching the sign (bill ↔ `out`, credit note ↔ `in`), date in window, and
++   a compatible correspondent: confirmed for the row's merchant token (*strong*),
++   or no correspondent or none confirmed at all (*weak*). A correspondent
++   confirmed only for other tokens gives no candidate.
++4. Pair a row and a bill when the row has exactly one candidate and the bill is a
++   candidate for exactly one row of the batch and was returned in one form only;
++   weak candidates count toward ambiguity. A strong pair is `linked`, a weak pair `weak`. A row with candidates
++   but no pair is `ambiguous`, a row without candidates `none`.
++5. A `weak` pair (a bill without a correspondent, or whose correspondent has no
++   confirmed association) is only a hint line in the review file, never input to a
++   rule.
++6. Record `doc_id` (set for `linked` and `weak` only), `doc_match` and
++   `doc_candidates` (the row's candidates after deduplication) on the row.
+ 
+ Unlinked rows continue exactly as if documents did not exist.
+ 
+diff --git a/src/autobook/pipeline/bill_matcher.py b/src/autobook/pipeline/bill_matcher.py
+index dcf35e4..1a954f7 100644
+--- a/src/autobook/pipeline/bill_matcher.py
++++ b/src/autobook/pipeline/bill_matcher.py
+@@ -1,18 +1,396 @@
+-"""Bill matcher — building block of ch.5 section 5.2.
++"""Bill matcher: links bank rows to paperless bills, batch-wide (ch.5 section 5.2).
+ 
+-Design: `docs/design/architecture/05-building-block-view.md`.
++Design: `docs/design/architecture/05-building-block-view.md` (*Bill matcher*, which
++states the matching rules), ch.6 section 6.4 and proposal 0002 sections 4.2, 4.3
++and 5.3.
+ 
+-Stub: the entry point exists so later build steps have a symbol to change; it
+-has no behaviour yet.
++A link is evidence, never a booking decision: a result holds the row's key and the
++three document fields, nothing else. Whether a row is linked depends on the batch as a
++set of rows and of bills, never on their order.
++
++:func:`match_bills` is pure. :func:`match_batch` reads a batch's bills through a
++:class:`~autobook.pipeline.paperless.PaperlessReader` and calls it; the reader's errors
++pass through unchanged.
++
++Errors name the field, never a merchant token: it is personal data (ch.8 section 8.5).
+ 
+ Pipeline module: must never import `gnucash`.
+ """
+ 
+ from __future__ import annotations
+ 
+-__all__ = ["match_bills"]
++import datetime
++from collections import Counter, defaultdict
++from collections.abc import Collection, Hashable, Iterable, Mapping, Sequence
++from dataclasses import dataclass
++from types import MappingProxyType
++from typing import Final, Literal, NoReturn, get_args
++
++from autobook.contracts import Sign
++from autobook.pipeline.paperless import Bill, PaperlessReader, SkipReason
++
++__all__ = [
++    "BankRow",
++    "BatchMatch",
++    "BillKind",
++    "BillMatcherError",
++    "DocMatch",
++    "MatcherConfig",
++    "RowMatch",
++    "match_batch",
++    "match_bills",
++]
++
++# Which of the two configured document type lists a bill was read with.
++BillKind = Literal["bill", "credit_note"]
++DocMatch = Literal["linked", "weak", "ambiguous", "none"]
++
++# A bill is paid by money leaving the account, a credit note by money entering it.
++_SIGN_OF_KIND: Final[Mapping[str, Sign]] = MappingProxyType(
++    {"bill": "out", "credit_note": "in"}
++)
++
++
++class BillMatcherError(ValueError):
++    """A row, a configuration, a bill or an already-linked id was not accepted."""
++
++
++def _fail(where: str, message: str) -> NoReturn:
++    raise BillMatcherError(f"{where}: {message}")
++
++
++# --- records ----------------------------------------------------------------------
++
++
++@dataclass(frozen=True)
++class BankRow:
++    """One statement line as the matcher sees it.
++
++    ``key`` is whatever the caller identifies the row by; it is unique within a batch.
++    ``amount_cents`` is the magnitude, ``sign`` the direction, and ``token`` the
++    normalised merchant token.
++    """
++
++    key: Hashable
++    amount_cents: int
++    sign: Sign
++    currency: str
++    post_date: datetime.date
++    token: str
++
++    def __post_init__(self) -> None:
++        _check_row(self)
++
++
++# Field checks compare exact types, never `isinstance`: a bool is an int, a datetime is
++# a date, and a subclass can define its own `__eq__`.
++
++
++def _text(value: object, where: str) -> None:
++    if type(value) is not str or not value:
++        _fail(where, "expected a non-empty string")
++
++
++def _check_row(row: BankRow) -> None:
++    # A module function, not a method: `match_bills` runs it again on every row, and a
++    # subclass must not be able to override the check.
++    try:
++        hash(row.key)
++    except TypeError:
++        _fail("key", "must be hashable")
++    cents: object = row.amount_cents
++    if type(cents) is not int or cents <= 0:
++        _fail("amount_cents", "expected an integer above zero")
++    sign: object = row.sign
++    if type(sign) is not str or sign not in get_args(Sign):
++        _fail("sign", f"expected one of {list(get_args(Sign))}")
++    _text(row.currency, "currency")
++    if type(row.post_date) is not datetime.date:
++        _fail("post_date", "expected a date")
++    token: object = row.token
++    if type(token) is not str:
++        _fail("token", "expected a string")
++
++
++@dataclass(frozen=True)
++class MatcherConfig:
++    """What the matcher is configured with. Nothing has a default.
++
++    ``before_days`` and ``after_days`` bound the date window around a bill's ``created``
++    date. ``bill_types`` and ``credit_note_types`` are paperless document type names and
++    ``total_field`` the name of the monetary custom field holding the total.
++    ``associations`` maps a paperless correspondent id to the merchant tokens the user
++    confirmed for it.
++    """
++
++    before_days: int
++    after_days: int
++    bill_types: frozenset[str]
++    credit_note_types: frozenset[str]
++    total_field: str
++    associations: Mapping[int, frozenset[str]]
++
++    def __post_init__(self) -> None:
++        _check_days(self.before_days, "before_days")
++        _check_days(self.after_days, "after_days")
++        _check_type_names(self.bill_types, "bill_types")
++        _check_type_names(self.credit_note_types, "credit_note_types")
++        # paperless resolves names ignoring case, so two spellings are one type.
++        bill_types = {name.casefold() for name in self.bill_types}
++        if not bill_types.isdisjoint(name.casefold() for name in self.credit_note_types):
++            _fail("credit_note_types", "a document type is also one of bill_types")
++        _text(self.total_field, "total_field")
++        _check_associations(self.associations)
++        # A copy, so that a later change to the caller's mapping changes nothing here.
++        object.__setattr__(self, "associations", MappingProxyType(dict(self.associations)))
++
++
++def _check_days(value: object, where: str) -> None:
++    if type(value) is not int or value < 0:
++        _fail(where, "expected a non-negative integer")
++
++
++def _check_type_names(names: object, where: str) -> None:
++    if type(names) is not frozenset or not names:
++        _fail(where, "expected a non-empty frozenset of document type names")
++    for name in names:
++        _text(name, where)
++
++
++def _check_associations(associations: object) -> None:
++    if not isinstance(associations, Mapping):
++        _fail("associations", "expected a mapping")
++    for correspondent, tokens in associations.items():
++        if type(correspondent) is not int:
++            _fail("associations", "a key is a paperless correspondent id")
++        if type(tokens) is not frozenset:
++            _fail("associations", "a value is a frozenset of merchant tokens")
++        for token in tokens:
++            _text(token, "associations")
++
++
++@dataclass(frozen=True)
++class RowMatch:
++    """What the matcher found for one row.
++
++    ``doc_id`` is set for ``linked`` and ``weak`` only. ``doc_candidates`` counts the
++    row's candidates after deduplication.
++    """
++
++    key: Hashable
++    doc_match: DocMatch
++    doc_id: int | None
++    doc_candidates: int
++
++
++@dataclass(frozen=True)
++class BatchMatch:
++    """A batch's results, and what was read to get them.
++
++    ``rows`` is in the order of the input rows. ``skipped`` sums the reader's skip counts
++    over both queries. ``duplicates_dropped`` counts the documents that had the checksum
++    of a lower-numbered one. ``conflicts`` counts the documents the two queries returned
++    in different forms, because they changed in paperless between the queries. ``bills``
++    are the deduplicated bills a row can be paired with, by document id; the checksum
++    groups of already-linked documents are not among them, and neither is a bill seen in
++    more than one form.
++    """
++
++    rows: tuple[RowMatch, ...]
++    skipped: Mapping[SkipReason, int]
++    duplicates_dropped: int
++    conflicts: int
++    bills: tuple[Bill, ...]
++
++
++# --- matching ---------------------------------------------------------------------
++
++
++@dataclass(frozen=True)
++class _Invoice:
++    """One invoice: the lowest-numbered document of its checksum group.
++
++    ``forms`` holds every record and kind that document was given in. Two of them mean
++    it changed between the two queries; such an invoice is still a candidate wherever
++    one of its forms is, but it is never paired.
++    """
++
++    document_id: int
++    forms: frozenset[tuple[Bill, BillKind]]
++
++
++@dataclass(frozen=True)
++class _Deduplicated:
++    """The invoices that can be candidates, and what was left out to get them."""
++
++    kept: tuple[_Invoice, ...]
++    duplicates: int
++    conflicts: int
++
++
++def _deduplicate(
++    bills: Iterable[tuple[Bill, BillKind]], already_linked: frozenset[int]
++) -> _Deduplicated:
++    """Rule 1: one invoice per ``original_checksum``, none for a consumed invoice.
++
++    Of the documents with one checksum the lowest id stands for all. If any of them is
++    already linked, the invoice is consumed and none is kept. A document given in two
++    forms (a different record or kind; in :func:`match_batch`, one that changed in
++    paperless between the two queries) stands in both: it counts as a candidate
++    wherever either form would, so it can only make a row ambiguous, never linked.
++    """
++    forms: defaultdict[int, set[tuple[Bill, BillKind]]] = defaultdict(set)
++    for bill, kind in bills:
++        if kind not in _SIGN_OF_KIND:
++            _fail("bills", f"a kind is one of {list(_SIGN_OF_KIND)}")
++        forms[bill.document_id].add((bill, kind))
++    groups: defaultdict[str, set[int]] = defaultdict(set)
++    for number, found in forms.items():
++        for bill, _ in found:
++            groups[bill.original_checksum].add(number)
++    # A document given with two checksums (paperless never changes one) is in both
++    # groups, so each group is judged as if it were the only one it is in.
++    lowest = {min(members) for members in groups.values()}
++    standing = {
++        min(members) for members in groups.values() if already_linked.isdisjoint(members)
++    }
++    kept = tuple(_Invoice(number, frozenset(forms[number])) for number in sorted(standing))
++    conflicts = sum(1 for found in forms.values() if len(found) > 1)
++    return _Deduplicated(kept, len(forms) - len(lowest), conflicts)
++
++
++def _linked_ids(already_linked: Collection[int]) -> frozenset[int]:
++    ids = frozenset(already_linked)
++    # An id of another type would equal no document id, and its bill would link again.
++    if not all(type(number) is int for number in ids):
++        _fail("already_linked", "expected document ids")
++    return ids
++
++
++def _confirmed_tokens(bill: Bill, config: MatcherConfig) -> frozenset[str]:
++    if bill.correspondent_id is None:
++        return frozenset()
++    return config.associations.get(bill.correspondent_id, frozenset())
++
++
++def _fits(row: BankRow, bill: Bill, kind: BillKind, config: MatcherConfig) -> bool:
++    confirmed = _confirmed_tokens(bill, config)
++    return (
++        bill.currency == row.currency
++        and bill.total_cents == row.amount_cents
++        and _SIGN_OF_KIND[kind] == row.sign
++        and -config.before_days <= (row.post_date - bill.created).days <= config.after_days
++        # No confirmed association: a weak candidate. One for other tokens: none.
++        and (not confirmed or row.token in confirmed)
++    )
++
++
++def _is_candidate(row: BankRow, invoice: _Invoice, config: MatcherConfig) -> bool:
++    return any(_fits(row, bill, kind, config) for bill, kind in invoice.forms)
++
++
++def _row_match(
++    row: BankRow, found: Sequence[_Invoice], claims: Mapping[int, int], config: MatcherConfig
++) -> RowMatch:
++    """``claims`` holds, for each invoice, the number of rows it is a candidate for."""
++    if not found:
++        return RowMatch(row.key, "none", None, 0)
++    if len(found) == 1 and claims[found[0].document_id] == 1 and len(found[0].forms) == 1:
++        [(bill, _)] = found[0].forms
++        # A candidate with a confirmed association has the row's token in it.
++        doc_match: DocMatch = "linked" if _confirmed_tokens(bill, config) else "weak"
++        return RowMatch(row.key, doc_match, bill.document_id, 1)
++    return RowMatch(row.key, "ambiguous", None, len(found))
++
++
++def match_bills(
++    rows: Iterable[BankRow],
++    bills: Iterable[tuple[Bill, BillKind]],
++    config: MatcherConfig,
++    *,
++    already_linked: Collection[int],
++) -> tuple[RowMatch, ...]:
++    """One result per row, in the order of ``rows``. No I/O.
++
++    ``rows`` are the whole batch and ``bills`` each come with their kind.
++    ``already_linked`` are the document ids linked by earlier batches. A row and a bill
++    are paired only if each is the other's one candidate, and the bill was given in one
++    form only.
++    """
++    rows = tuple(rows)
++    for row in rows:
++        _check_row(row)
++    if len({row.key for row in rows}) != len(rows):
++        _fail("key", "two rows of the batch have the same key")
++    kept = _deduplicate(bills, _linked_ids(already_linked)).kept
++    candidates = [
++        [invoice for invoice in kept if _is_candidate(row, invoice, config)] for row in rows
++    ]
++    claims = Counter(invoice.document_id for found in candidates for invoice in found)
++    return tuple(
++        _row_match(row, found, claims, config)
++        for row, found in zip(rows, candidates, strict=True)
++    )
++
++
++def _shifted(day: datetime.date, days: int) -> datetime.date:
++    """``day`` moved by ``days``, held to the dates a ``datetime.date`` can be.
++
++    No bill is created outside them, so holding a query bound there leaves out no bill,
++    where the plain sum would overflow and abort the batch.
++    """
++    ordinal = day.toordinal() + days
++    return datetime.date.fromordinal(min(max(ordinal, 1), datetime.date.max.toordinal()))
++
+ 
++def match_batch(
++    reader: PaperlessReader,
++    rows: Iterable[BankRow],
++    config: MatcherConfig,
++    *,
++    already_linked: Collection[int],
++) -> BatchMatch:
++    """Read the batch's bills and credit notes through ``reader`` and match them.
+ 
+-def match_bills() -> None:
+-    """Entry point of the bill matcher block."""
+-    raise NotImplementedError
++    One query per kind, over the ``created`` dates that can reach any row's window. An
++    empty batch reads nothing. The reader's errors are not caught.
++    """
++    rows = tuple(rows)
++    already_linked = _linked_ids(already_linked)
++    if not rows:
++        return BatchMatch(rows=(), skipped={}, duplicates_dropped=0, conflicts=0, bills=())
++    for row in rows:
++        _check_row(row)
++    post_dates = [row.post_date for row in rows]
++    # The window turned around: a bill reaches a row if
++    # `post_date - after_days <= created <= post_date + before_days`.
++    created_from = _shifted(min(post_dates), -config.after_days)
++    created_to = _shifted(max(post_dates), config.before_days)
++    queries: tuple[tuple[BillKind, frozenset[str]], ...] = (
++        ("bill", config.bill_types),
++        ("credit_note", config.credit_note_types),
++    )
++    found: list[tuple[Bill, BillKind]] = []
++    skipped: Counter[SkipReason] = Counter()
++    for kind, document_types in queries:
++        answer = reader.bills(
++            document_types=sorted(document_types),
++            created_from=created_from,
++            created_to=created_to,
++            total_field=config.total_field,
++        )
++        found.extend((bill, kind) for bill in answer.bills)
++        skipped.update(answer.skipped)
++    deduplicated = _deduplicate(found, already_linked)
++    return BatchMatch(
++        rows=match_bills(rows, found, config, already_linked=already_linked),
++        skipped=dict(skipped),
++        duplicates_dropped=deduplicated.duplicates,
++        conflicts=deduplicated.conflicts,
++        bills=tuple(
++            bill
++            for invoice in deduplicated.kept
++            if len(invoice.forms) == 1
++            for bill, _ in invoice.forms
++        ),
++    )
+diff --git a/tests/test_bill_matcher.py b/tests/test_bill_matcher.py
+new file mode 100644
+index 0000000..2747435
+--- /dev/null
++++ b/tests/test_bill_matcher.py
+@@ -0,0 +1,818 @@
++"""The bill matcher: exact amount, date window, correspondent, one-to-one across a batch.
++
++Everything is synthetic: the batches are built here and the bills come from the
++in-memory paperless (`tests/fakes/paperless.py`), with the invented names, amounts and
++dates of the test environment's seed (`testenv/seed/seed_paperless.py`).
++
++The matcher's names are reached inside the tests, by attribute access, so that a tree
++without them fails each test instead of failing to collect this module.
++"""
++
++from __future__ import annotations
++
++import ast
++import dataclasses
++import datetime
++import importlib.util
++import itertools
++import random
++from collections.abc import Callable, Collection, Iterable
++from pathlib import Path
++from typing import Any
++
++import pytest
++
++from autobook.pipeline import bill_matcher
++from autobook.pipeline.paperless import (
++    Bill,
++    BillQueryResult,
++    HistoryEntry,
++    PaperlessConfigurationError,
++    PaperlessReader,
++)
++from tests.fakes.paperless import FakePaperless, SyntheticDocument
++from tests.fakes.paperless_world import DOCUMENT_TYPES, ENERGY, MARKET
++
++MARKET_MERCHANT = "BEISPIELMARKT"
++ENERGY_MERCHANT = "MUSTER ENERGIE"
++UNCONFIRMED = 5  # a correspondent id for which nothing is confirmed
++ASSOCIATIONS = {
++    MARKET: frozenset({MARKET_MERCHANT}),
++    ENERGY: frozenset({ENERGY_MERCHANT}),
++}
++BILL_TYPE, CREDIT_TYPE = "Rechnung", "Gutschrift"
++
++Triple = tuple[str, int | None, int]
++
++
++def day(month: int, number: int, year: int = 2026) -> datetime.date:
++    return datetime.date(year, month, number)
++
++
++def document(
++    number: int,
++    total: str | None,
++    created: datetime.date,
++    correspondent: int | None = None,
++    *,
++    kind: str = BILL_TYPE,
++    checksum: str | None = None,
++) -> SyntheticDocument:
++    return SyntheticDocument(
++        id=number,
++        created=created,
++        document_type=DOCUMENT_TYPES[kind],
++        correspondent=correspondent,
++        amounts={} if total is None else {"Betrag": total},
++        original_checksum=checksum or f"{number:064x}",
++    )
++
++
++def row(
++    key: str,
++    cents: int,
++    posted: datetime.date,
++    sign: Any = "out",
++    *,
++    token: str = MARKET_MERCHANT,
++    currency: str = "EUR",
++) -> bill_matcher.BankRow:
++    return bill_matcher.BankRow(
++        key=key,
++        amount_cents=cents,
++        sign=sign,
++        currency=currency,
++        post_date=posted,
++        token=token,
++    )
++
++
++def config(before: int = 5, after: int = 10, **changes: Any) -> bill_matcher.MatcherConfig:
++    values: dict[str, Any] = {
++        "before_days": before,
++        "after_days": after,
++        "bill_types": frozenset({BILL_TYPE}),
++        "credit_note_types": frozenset({CREDIT_TYPE}),
++        "total_field": "Betrag",
++        "associations": ASSOCIATIONS,
++    }
++    values.update(changes)
++    return bill_matcher.MatcherConfig(**values)
++
++
++class RecordingReader:
++    """A `PaperlessReader` that delegates, records each bill query and can reorder it."""
++
++    def __init__(self, inner: PaperlessReader, shuffle: random.Random | None = None) -> None:
++        self.inner = inner
++        self.shuffle = shuffle
++        self.calls: list[tuple[frozenset[str], datetime.date, datetime.date, str]] = []
++
++    def bills(
++        self,
++        *,
++        document_types: Collection[str],
++        created_from: datetime.date,
++        created_to: datetime.date,
++        total_field: str,
++    ) -> BillQueryResult:
++        self.calls.append((frozenset(document_types), created_from, created_to, total_field))
++        answer = self.inner.bills(
++            document_types=document_types,
++            created_from=created_from,
++            created_to=created_to,
++            total_field=total_field,
++        )
++        if self.shuffle is None:
++            return answer
++        bills = list(answer.bills)
++        self.shuffle.shuffle(bills)
++        return dataclasses.replace(answer, bills=tuple(bills))
++
++    def history(self, document_id: int) -> tuple[HistoryEntry, ...]:
++        return self.inner.history(document_id)
++
++    def count_outside_types(self, allowed_types: Collection[str]) -> int:
++        return self.inner.count_outside_types(allowed_types)
++
++
++def run(
++    documents: Iterable[SyntheticDocument],
++    rows: Iterable[bill_matcher.BankRow],
++    settings: bill_matcher.MatcherConfig,
++    linked: Collection[int] = (),
++) -> bill_matcher.BatchMatch:
++    return bill_matcher.match_batch(
++        FakePaperless(documents), rows, settings, already_linked=linked
++    )
++
++
++def triples(results: Iterable[bill_matcher.RowMatch]) -> dict[object, Triple]:
++    return {r.key: (r.doc_match, r.doc_id, r.doc_candidates) for r in results}
++
++
++# (1) linked
++
++
++def test_one_bill_of_a_confirmed_correspondent_links_its_one_row() -> None:
++    result = run(
++        [document(3, "EUR42.90", day(1, 2), MARKET)],
++        [row("r", 4290, day(1, 5))],
++        config(),
++    )
++    assert triples(result.rows) == {"r": ("linked", 3, 1)}
++
++
++# (2) ambiguity
++
++
++def test_two_equal_bills_for_one_row_stay_unlinked() -> None:
++    result = run(
++        [
++            document(3, "EUR42.90", day(1, 2), MARKET),
++            document(4, "EUR42.90", day(1, 3), MARKET),
++        ],
++        [row("r", 4290, day(1, 5))],
++        config(),
++    )
++    assert triples(result.rows) == {"r": ("ambiguous", None, 2)}
++
++
++def test_two_equal_rows_for_one_bill_both_stay_unlinked() -> None:
++    result = run(
++        [document(3, "EUR42.90", day(1, 2), MARKET)],
++        [row("a", 4290, day(1, 5)), row("b", 4290, day(1, 5))],
++        config(),
++    )
++    assert triples(result.rows) == {
++        "a": ("ambiguous", None, 1),
++        "b": ("ambiguous", None, 1),
++    }
++
++
++def test_a_weak_candidate_counts_toward_ambiguity() -> None:
++    result = run(
++        [
++            document(3, "EUR42.90", day(1, 2), MARKET),
++            document(4, "EUR42.90", day(1, 3)),
++        ],
++        [row("r", 4290, day(1, 5))],
++        config(),
++    )
++    assert triples(result.rows) == {"r": ("ambiguous", None, 2)}
++
++
++# (3) duplicates
++
++
++def test_documents_with_one_checksum_are_one_bill_with_the_lowest_id() -> None:
++    result = run(
++        [
++            document(9, "EUR42.90", day(1, 2), MARKET, checksum="a" * 64),
++            document(8, "EUR42.90", day(1, 2), MARKET, checksum="a" * 64),
++        ],
++        [row("r", 4290, day(1, 5))],
++        config(),
++    )
++    assert triples(result.rows) == {"r": ("linked", 8, 1)}
++    assert result.duplicates_dropped == 1
++    assert [bill.document_id for bill in result.bills] == [8]
++
++
++# (4) weak
++
++
++@pytest.mark.parametrize("correspondent", [None, UNCONFIRMED])
++def test_a_bill_without_a_confirmed_correspondent_is_only_weak(
++    correspondent: int | None,
++) -> None:
++    result = run(
++        [document(3, "EUR42.90", day(1, 2), correspondent)],
++        [row("r", 4290, day(1, 5))],
++        config(),
++    )
++    assert triples(result.rows) == {"r": ("weak", 3, 1)}
++
++
++def test_an_empty_association_confirms_nothing() -> None:
++    result = run(
++        [document(3, "EUR42.90", day(1, 2), UNCONFIRMED)],
++        [row("r", 4290, day(1, 5))],
++        config(associations={UNCONFIRMED: frozenset()}),
++    )
++    assert triples(result.rows) == {"r": ("weak", 3, 1)}
++
++
++# (5) associated elsewhere
++
++
++def test_a_correspondent_confirmed_for_other_tokens_is_no_candidate() -> None:
++    result = run(
++        [document(4, "EUR42.90", day(1, 2), ENERGY)],
++        [row("r", 4290, day(1, 5))],
++        config(),
++    )
++    assert triples(result.rows) == {"r": ("none", None, 0)}
++
++
++# (6) the window
++
++
++@pytest.mark.parametrize(("offset", "inside"), [(-3, True), (7, True), (-4, False), (8, False)])
++def test_the_window_is_inclusive_and_asymmetric(offset: int, inside: bool) -> None:
++    created = day(1, 15)
++    documents = [document(3, "EUR42.90", created, MARKET)]
++    rows = [row("r", 4290, created + datetime.timedelta(days=offset))]
++    settings = config(before=3, after=7)
++    expected: dict[object, Triple] = {"r": ("linked", 3, 1) if inside else ("none", None, 0)}
++
++    assert triples(run(documents, rows, settings).rows) == expected
++
++    # A batch of one row never asks for a bill outside its window, so hand the pure
++    # function the bill as well: the window is also what makes a candidate.
++    [bill] = (
++        FakePaperless(documents)
++        .bills(
++            document_types=[BILL_TYPE],
++            created_from=day(1, 1),
++            created_to=day(1, 31),
++            total_field="Betrag",
++        )
++        .bills
++    )
++    pure = bill_matcher.match_bills(rows, [(bill, "bill")], settings, already_linked=())
++    assert triples(pure) == expected
++
++
++# (7) exactness
++
++
++@pytest.mark.parametrize(
++    ("total", "kind", "sign"),
++    [
++        ("EUR42.91", BILL_TYPE, "out"),
++        ("EUR42.89", BILL_TYPE, "out"),
++        ("USD42.90", BILL_TYPE, "out"),
++        ("EUR42.90", BILL_TYPE, "in"),
++        ("EUR42.90", CREDIT_TYPE, "out"),
++    ],
++)
++def test_amount_currency_and_direction_must_be_exact(total: str, kind: str, sign: str) -> None:
++    result = run(
++        [document(3, total, day(1, 2), MARKET, kind=kind)],
++        [row("r", 4290, day(1, 5), sign)],
++        config(),
++    )
++    assert triples(result.rows) == {"r": ("none", None, 0)}
++
++
++def test_a_credit_note_links_a_receipt() -> None:
++    result = run(
++        [document(7, "EUR4.90", day(1, 5), MARKET, kind=CREDIT_TYPE)],
++        [row("r", 490, day(1, 8), "in")],
++        config(),
++    )
++    assert triples(result.rows) == {"r": ("linked", 7, 1)}
++
++
++# (8) earlier links
++
++
++def test_an_already_linked_bill_is_no_candidate() -> None:
++    documents = [document(10, "EUR42.90", day(1, 2), MARKET)]
++    rows = [row("r", 4290, day(1, 5))]
++
++    assert triples(run(documents, rows, config()).rows) == {"r": ("linked", 10, 1)}
++    assert triples(run(documents, rows, config(), linked=[10]).rows) == {"r": ("none", None, 0)}
++
++
++@pytest.mark.parametrize("linked", [10, 11])
++def test_no_copy_of_an_already_linked_bill_is_a_candidate(linked: int) -> None:
++    result = run(
++        [
++            document(10, "EUR42.90", day(1, 2), MARKET, checksum="b" * 64),
++            document(11, "EUR42.90", day(1, 2), MARKET, checksum="b" * 64),
++        ],
++        [row("r", 4290, day(1, 5))],
++        config(),
++        linked=[linked],
++    )
++    assert triples(result.rows) == {"r": ("none", None, 0)}
++    assert result.bills == ()
++    assert result.duplicates_dropped == 1
++
++
++# (9) order
++
++
++def test_a_mixed_batch_gives_the_same_results_in_every_order() -> None:
++    documents = [
++        # linked
++        document(1, "EUR42.90", day(1, 2), MARKET),
++        # two bills, one row
++        document(2, "EUR20.00", day(1, 3), MARKET),
++        document(3, "EUR20.00", day(1, 3), MARKET),
++        # one bill, two rows
++        document(4, "EUR30.00", day(1, 4), MARKET),
++        # one strong and one weak candidate
++        document(5, "EUR35.00", day(1, 4), MARKET),
++        document(6, "EUR35.00", day(1, 4)),
++        # duplicates
++        document(7, "EUR40.00", day(1, 4), MARKET, checksum="c" * 64),
++        document(8, "EUR40.00", day(1, 4), MARKET, checksum="c" * 64),
++        # weak, both kinds
++        document(9, "EUR50.00", day(1, 4)),
++        document(10, "EUR55.00", day(1, 4), UNCONFIRMED),
++        # associated elsewhere
++        document(11, "EUR60.00", day(1, 4), ENERGY),
++        # exactness
++        document(12, "EUR70.01", day(1, 4), MARKET),
++        document(13, "USD71.00", day(1, 4), MARKET),
++        document(14, "EUR72.00", day(1, 4), MARKET),
++        document(15, "EUR73.00", day(1, 4), MARKET, kind=CREDIT_TYPE),
++        document(16, "EUR4.90", day(1, 5), MARKET, kind=CREDIT_TYPE),
++        # the chain: 17 reaches rows A and B, 18 reaches B only
++        document(17, "EUR12.34", day(1, 12)),
++        document(18, "EUR12.34", day(1, 25)),
++    ]
++    rows = [
++        row("linked", 4290, day(1, 5)),
++        row("two-bills", 2000, day(1, 5)),
++        row("twin-a", 3000, day(1, 6)),
++        row("twin-b", 3000, day(1, 6)),
++        row("strong-and-weak", 3500, day(1, 6)),
++        row("copies", 4000, day(1, 6)),
++        row("no-correspondent", 5000, day(1, 6)),
++        row("unconfirmed", 5500, day(1, 6)),
++        row("elsewhere", 6000, day(1, 6)),
++        row("one-cent", 7000, day(1, 6)),
++        row("currency", 7100, day(1, 6)),
++        row("bill-for-receipt", 7200, day(1, 6), "in"),
++        row("credit-note-for-payment", 7300, day(1, 6)),
++        row("refund", 490, day(1, 8), "in"),
++        row("chain-a", 1234, day(1, 10)),
++        row("chain-b", 1234, day(1, 21)),
++    ]
++    expected: dict[object, Triple] = {
++        "linked": ("linked", 1, 1),
++        "two-bills": ("ambiguous", None, 2),
++        "twin-a": ("ambiguous", None, 1),
++        "twin-b": ("ambiguous", None, 1),
++        "strong-and-weak": ("ambiguous", None, 2),
++        "copies": ("linked", 7, 1),
++        "no-correspondent": ("weak", 9, 1),
++        "unconfirmed": ("weak", 10, 1),
++        "elsewhere": ("none", None, 0),
++        "one-cent": ("none", None, 0),
++        "currency": ("none", None, 0),
++        "bill-for-receipt": ("none", None, 0),
++        "credit-note-for-payment": ("none", None, 0),
++        "refund": ("linked", 16, 1),
++        # A greedy matcher would give b1 to A and then link B to b2.
++        "chain-a": ("ambiguous", None, 1),
++        "chain-b": ("ambiguous", None, 2),
++    }
++    settings = config()
++    assert triples(run(documents, rows, settings).rows) == expected
++
++    # The fake hands bills out by id whatever order it was built in, so the reader
++    # around it shuffles what each query returns as well.
++    for seed in range(25):
++        rng = random.Random(seed)  # noqa: S311  # test data, not a security context
++        shuffled_rows = rng.sample(rows, len(rows))
++        reader = RecordingReader(FakePaperless(rng.sample(documents, len(documents))), rng)
++        result = bill_matcher.match_batch(reader, shuffled_rows, settings, already_linked=())
++        assert triples(result.rows) == expected, f"seed {seed}"
++        assert [r.key for r in result.rows] == [r.key for r in shuffled_rows]
++
++
++# (10) a link changes nothing else
++
++
++def imported_names(tree: ast.AST) -> set[str]:
++    """The dotted names a `bill_matcher`-like module in the pipeline package imports."""
++    names: set[str] = set()
++    for node in ast.walk(tree):
++        if isinstance(node, ast.Import):
++            names.update(alias.name for alias in node.names)
++        elif isinstance(node, ast.ImportFrom):
++            base = "." * node.level + (node.module or "")
++            if node.level:
++                base = importlib.util.resolve_name(base, "autobook.pipeline")
++            names.update(f"{base}.{alias.name}" for alias in node.names)
++    return names
++
++
++def ledger_imports(tree: ast.AST) -> set[str]:
++    return {n for n in imported_names(tree) if f"{n}.".startswith("autobook.book.")}
++
++
++def test_a_link_changes_no_row_and_the_matcher_imports_no_ledger_code(
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    rows = [row("r", 4290, day(1, 5)), row("other", 100, day(1, 5))]
++    before = [dataclasses.replace(r) for r in rows]
++
++    result = run([document(3, "EUR42.90", day(1, 2), MARKET)], rows, config())
++
++    assert triples(result.rows)["r"] == ("linked", 3, 1)
++    assert rows == before
++    with pytest.raises(dataclasses.FrozenInstanceError):
++        rows[0].amount_cents = 1  # type: ignore[misc]
++    with pytest.raises(dataclasses.FrozenInstanceError):
++        result.rows[0].doc_id = 4  # type: ignore[misc]
++    assert {field.name for field in dataclasses.fields(bill_matcher.RowMatch)} == {
++        "key",
++        "doc_match",
++        "doc_id",
++        "doc_candidates",
++    }
++
++    # The syntax tree, read as tests/test_import_boundary.py reads modules.
++    monkeypatch.syspath_prepend(Path(__file__).resolve().parents[1] / "tools" / "licences")
++    from check_licences import imported_modules  # noqa: PLC0415  # needs the path above
++
++    for source in (
++        "import autobook.book.reader",
++        "from autobook import book",
++        "from autobook.book import reader",
++        "from .. import book",
++        "def f():\n    from ..book.reader import x",
++    ):
++        assert ledger_imports(ast.parse(source)), source
++    tree = ast.parse(Path(bill_matcher.__file__).read_text(encoding="utf-8"))
++    assert ledger_imports(tree) == set()
++    # No dynamic import either, which the names above would not show.
++    modules = {name for _, name in imported_modules(tree)}
++    assert None not in modules
++    assert "importlib" not in modules
++    assert not any(isinstance(n, ast.Name) and n.id == "__import__" for n in ast.walk(tree))
++
++
++# (11) reading a batch's bills
++
++
++def test_a_batch_is_read_with_one_query_per_kind() -> None:
++    documents = [
++        # `created` at the first and the last day of the range the batch asks for.
++        document(3, "EUR42.90", day(12, 29, 2025), MARKET),
++        document(7, "EUR4.90", day(2, 13), MARKET, kind=CREDIT_TYPE, checksum="d" * 64),
++        document(8, "EUR4.90", day(2, 13), MARKET, kind=BILL_TYPE, checksum="d" * 64),
++        # One day outside it.
++        document(9, "EUR1.00", day(12, 28, 2025)),
++        document(10, "EUR1.00", day(2, 14)),
++        # Skipped by the reader, in both queries.
++        document(20, None, day(1, 10)),
++        document(21, "42.90", day(1, 10)),
++        document(22, None, day(1, 10), kind=CREDIT_TYPE),
++    ]
++    reader = RecordingReader(FakePaperless(documents))
++    # Not in date order, so the range cannot come from the first and last row.
++    rows = [
++        row("middle", 999, day(1, 20)),
++        row("last", 490, day(2, 10), "in"),
++        row("first", 4290, day(1, 5)),
++    ]
++
++    result = bill_matcher.match_batch(
++        reader, rows, config(before=3, after=7), already_linked=()
++    )
++
++    span = (day(12, 29, 2025), day(2, 13), "Betrag")
++    assert sorted(reader.calls, key=lambda call: sorted(call[0])) == [
++        (frozenset({CREDIT_TYPE}), *span),
++        (frozenset({BILL_TYPE}), *span),
++    ]
++    # 8 is a copy of the credit note 7: the lower id stands for both, with its kind.
++    assert triples(result.rows) == {
++        "middle": ("none", None, 0),
++        "last": ("linked", 7, 1),
++        "first": ("linked", 3, 1),
++    }
++    assert result.skipped == {"missing_total": 2, "no_currency": 1}
++    assert result.duplicates_dropped == 1
++    assert result.conflicts == 0
++    assert [(b.document_id, b.created, b.correspondent_id) for b in result.bills] == [
++        (3, day(12, 29, 2025), MARKET),
++        (7, day(2, 13), MARKET),
++    ]
++
++
++def test_an_empty_batch_reads_nothing() -> None:
++    reader = RecordingReader(FakePaperless([document(3, "EUR42.90", day(1, 2))]))
++
++    result = bill_matcher.match_batch(reader, [], config(), already_linked=())
++
++    assert reader.calls == []
++    assert result == bill_matcher.BatchMatch(
++        rows=(), skipped={}, duplicates_dropped=0, conflicts=0, bills=()
++    )
++
++
++@pytest.mark.parametrize(
++    ("posted", "before", "after", "span"),
++    [
++        (datetime.date.min, 5, 10, (datetime.date.min, datetime.date(1, 1, 6))),
++        (datetime.date.max, 5, 10, (datetime.date(9999, 12, 21), datetime.date.max)),
++        (day(1, 5), 10**9, 10**9, (datetime.date.min, datetime.date.max)),
++    ],
++)
++def test_the_query_range_stays_within_the_dates_there_are(
++    posted: datetime.date, before: int, after: int, span: tuple[datetime.date, ...]
++) -> None:
++    # The window reaches past the first or the last date, or is longer than a timedelta
++    # can be. No bill is created out there, so the batch is read and matched all the same.
++    reader = RecordingReader(FakePaperless([document(3, "EUR42.90", posted, MARKET)]))
++    rows = [row("r", 4290, posted)]
++
++    result = bill_matcher.match_batch(
++        reader, rows, config(before=before, after=after), already_linked=()
++    )
++
++    assert triples(result.rows) == {"r": ("linked", 3, 1)}
++    assert [call[1:3] for call in reader.calls] == [span, span]
++
++
++class RetypingReader(RecordingReader):
++    """Answers each query from its own paperless, as if a document changed between them."""
++
++    def __init__(self, worlds: dict[str, PaperlessReader]) -> None:
++        super().__init__(worlds[BILL_TYPE])
++        self.worlds = worlds
++
++    def bills(
++        self,
++        *,
++        document_types: Collection[str],
++        created_from: datetime.date,
++        created_to: datetime.date,
++        total_field: str,
++    ) -> BillQueryResult:
++        [name] = document_types
++        self.inner = self.worlds[name]
++        return super().bills(
++            document_types=document_types,
++            created_from=created_from,
++            created_to=created_to,
++            total_field=total_field,
++        )
++
++
++def retyped(documents: Callable[[str], list[SyntheticDocument]]) -> RetypingReader:
++    """A reader whose bill query sees ``documents(BILL_TYPE)``, its other ``CREDIT_TYPE``."""
++    return RetypingReader(
++        {name: FakePaperless(documents(name)) for name in (BILL_TYPE, CREDIT_TYPE)}
++    )
++
++
++def test_a_document_changed_between_the_queries_only_fails_to_link() -> None:
++    # Document 3 is retyped in paperless between the two queries, so both return it,
++    # each with a different record. It still counts as a candidate in either form, so
++    # the rows it could pay or refund stay unlinked, and so does its copy 4. The rest of
++    # the batch is matched as usual.
++    reader = retyped(
++        lambda kind_of_3: [
++            document(3, "EUR42.90", day(1, 2), MARKET, kind=kind_of_3, checksum="e" * 64),
++            document(4, "EUR42.90", day(1, 2), MARKET, checksum="e" * 64),
++            document(5, "EUR9.99", day(1, 2), MARKET),
++        ]
++    )
++    rows = [
++        row("paid", 4290, day(1, 5)),
++        row("refunded", 4290, day(1, 5), "in"),
++        row("other", 999, day(1, 5)),
++    ]
++
++    result = bill_matcher.match_batch(reader, rows, config(), already_linked=())
++
++    assert len(reader.calls) == 2
++    assert {call[0] for call in reader.calls} == {
++        frozenset({BILL_TYPE}),
++        frozenset({CREDIT_TYPE}),
++    }
++    assert triples(result.rows) == {
++        "paid": ("ambiguous", None, 1),
++        "refunded": ("ambiguous", None, 1),
++        "other": ("linked", 5, 1),
++    }
++    assert result.conflicts == 1
++    assert result.duplicates_dropped == 1
++    assert [bill.document_id for bill in result.bills] == [5]
++
++
++def test_a_change_between_the_queries_links_nothing_a_stable_paperless_would_not() -> None:
++    # Document 3 has the amount, date and correspondent of the bill 7 and of the credit
++    # note 8. Whichever type 3 has while paperless holds still, it is a second candidate
++    # for one of the two rows. Retyped between the queries, it must not vanish and
++    # leave both rows with one candidate each.
++    def documents(kind_of_3: str) -> list[SyntheticDocument]:
++        return [
++            document(3, "EUR42.90", day(1, 2), MARKET, kind=kind_of_3),
++            document(7, "EUR42.90", day(1, 2), MARKET),
++            document(8, "EUR42.90", day(1, 2), MARKET, kind=CREDIT_TYPE),
++        ]
++
++    rows = [row("paid", 4290, day(1, 5)), row("refunded", 4290, day(1, 5), "in")]
++    settings = config()
++    stable = {
++        kind: triples(run(documents(kind), rows, settings).rows)
++        for kind in (BILL_TYPE, CREDIT_TYPE)
++    }
++    assert stable == {
++        BILL_TYPE: {"paid": ("ambiguous", None, 2), "refunded": ("linked", 8, 1)},
++        CREDIT_TYPE: {"paid": ("linked", 7, 1), "refunded": ("ambiguous", None, 2)},
++    }
++
++    result = bill_matcher.match_batch(retyped(documents), rows, settings, already_linked=())
++
++    assert triples(result.rows) == {
++        "paid": ("ambiguous", None, 2),
++        "refunded": ("ambiguous", None, 2),
++    }
++    assert result.conflicts == 1
++    # Every link the changing paperless gives, each stable one gives as well.
++    for key, (doc_match, doc_id, _) in triples(result.rows).items():
++        if doc_id is not None:
++            assert all(snapshot[key][:2] == (doc_match, doc_id) for snapshot in stable.values())
++
++
++def test_a_copy_that_changed_between_the_queries_leaves_the_lowest_id_standing() -> None:
++    # 4 is a copy of the bill 3 and is retyped between the queries. The lowest id stands
++    # for the group in every state paperless passes through, so 3 still links.
++    reader = retyped(
++        lambda kind_of_4: [
++            document(3, "EUR42.90", day(1, 2), MARKET, checksum="f" * 64),
++            document(4, "EUR42.90", day(1, 2), MARKET, kind=kind_of_4, checksum="f" * 64),
++        ]
++    )
++    rows = [row("paid", 4290, day(1, 5)), row("refunded", 4290, day(1, 5), "in")]
++
++    result = bill_matcher.match_batch(reader, rows, config(), already_linked=())
++
++    assert triples(result.rows) == {
++        "paid": ("linked", 3, 1),
++        "refunded": ("none", None, 0),
++    }
++    assert result.conflicts == 1
++    assert result.duplicates_dropped == 1
++    assert [bill.document_id for bill in result.bills] == [3]
++
++
++def test_a_reader_error_passes_through() -> None:
++    settings = config(credit_note_types=frozenset({"Unbekannt"}))
++    rows = [row("r", 4290, day(1, 5))]
++
++    with pytest.raises(PaperlessConfigurationError):
++        run([], rows, settings)
++
++
++# what is not accepted
++
++
++@pytest.mark.parametrize(
++    "changes",
++    [
++        {"before_days": -1},
++        {"after_days": -1},
++        {"after_days": True},
++        {"bill_types": frozenset()},
++        {"credit_note_types": "Gutschrift"},
++        {"credit_note_types": frozenset({"Gutschrift", "Rechnung"})},
++        {"credit_note_types": frozenset({"RECHNUNG"})},
++        {"total_field": ""},
++        {"associations": {"Beispielmarkt GmbH": frozenset({MARKET_MERCHANT})}},
++        {"associations": {MARKET: MARKET_MERCHANT}},
++        {"associations": {MARKET: frozenset({""})}},
++    ],
++)
++def test_a_configuration_that_cannot_be_meant_is_refused(changes: dict[str, Any]) -> None:
++    with pytest.raises(bill_matcher.BillMatcherError):
++        config(**changes)
++
++
++def test_no_configuration_value_has_a_default() -> None:
++    fields = dataclasses.fields(bill_matcher.MatcherConfig)
++
++    assert len(fields) == 6
++    for field in fields:
++        assert field.default is dataclasses.MISSING, field.name
++        assert field.default_factory is dataclasses.MISSING, field.name
++
++
++@pytest.mark.parametrize(
++    "changes",
++    [
++        {"key": []},
++        {"amount_cents": 0},
++        {"amount_cents": -4290},
++        {"amount_cents": "4290"},
++        {"sign": "debit"},
++        {"currency": ""},
++        {"post_date": datetime.datetime(2026, 1, 5, tzinfo=datetime.UTC)},
++        {"token": None},
++    ],
++)
++def test_a_malformed_row_is_refused(changes: dict[str, Any]) -> None:
++    good = row("r", 4290, day(1, 5))
++
++    with pytest.raises(bill_matcher.BillMatcherError):
++        dataclasses.replace(good, **changes)
++
++
++def test_two_rows_with_one_key_are_refused() -> None:
++    rows = [row("r", 4290, day(1, 5)), row("r", 100, day(1, 5))]
++
++    with pytest.raises(bill_matcher.BillMatcherError):
++        run([], rows, config())
++
++
++def test_input_that_would_make_order_decide_or_link_again_is_not_taken() -> None:
++    [bill] = (
++        FakePaperless([document(3, "EUR42.90", day(1, 2), MARKET)])
++        .bills(
++            document_types=[BILL_TYPE],
++            created_from=day(1, 1),
++            created_to=day(1, 31),
++            total_field="Betrag",
++        )
++        .bills
++    )
++    rows = [row("r", 4290, day(1, 5))]
++    settings = config()
++
++    # The same entry twice is one document.
++    twice = bill_matcher.match_bills(
++        rows, [(bill, "bill"), (bill, "bill")], settings, already_linked=()
++    )
++    assert triples(twice) == {"r": ("linked", 3, 1)}
++    # One document as two kinds is a candidate in both and is paired in neither, in
++    # either order.
++    for both in (
++        bill_matcher.match_bills(
++            rows, [(bill, "bill"), (bill, "credit_note")], settings, already_linked=()
++        ),
++        bill_matcher.match_bills(
++            rows, [(bill, "credit_note"), (bill, "bill")], settings, already_linked=()
++        ),
++    ):
++        assert triples(both) == {"r": ("ambiguous", None, 1)}
++    # 3 given with its own checksum and with the checksum of 2: with the second, 2 stands
++    # for both; with the first, 3 is a second candidate. So the row stays unlinked.
++    copy_of_2 = dataclasses.replace(bill, document_id=2, original_checksum="9" * 64)
++    as_copy = dataclasses.replace(bill, original_checksum="9" * 64)
++    forms: list[tuple[Bill, bill_matcher.BillKind]] = [
++        (bill, "bill"),
++        (as_copy, "bill"),
++        (copy_of_2, "bill"),
++    ]
++    for given in itertools.permutations(forms):
++        found = bill_matcher.match_bills(rows, given, settings, already_linked=())
++        assert triples(found) == {"r": ("ambiguous", None, 2)}
++    # An id that equals no document id would silently let its bill link again.
++    with pytest.raises(bill_matcher.BillMatcherError):
++        bill_matcher.match_bills(
++            rows,
++            [(bill, "bill")],
++            settings,
++            already_linked=["3"],  # type: ignore[list-item]
++        )
+diff --git a/tests/test_skeleton.py b/tests/test_skeleton.py
+index 62ee346..58ea19c 100644
+--- a/tests/test_skeleton.py
++++ b/tests/test_skeleton.py
+@@ -22,6 +22,7 @@ MINIMUM_MODULES = {"autobook.pipeline": 11, "autobook.book": 6}
+ IMPLEMENTED = {
+     "autobook.book.identity",
+     "autobook.book.reader",
++    "autobook.pipeline.bill_matcher",
+     "autobook.pipeline.classifier",
+     "autobook.pipeline.normaliser",
+     "autobook.pipeline.paperless",

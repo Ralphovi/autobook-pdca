@@ -1,0 +1,177 @@
+diff --git a/src/autobook/pipeline/trial.py b/src/autobook/pipeline/trial.py
+index 872d067..6b4ddb7 100644
+--- a/src/autobook/pipeline/trial.py
++++ b/src/autobook/pipeline/trial.py
+@@ -50,13 +50,14 @@ import json
+ import math
+ import os
+ import re
++import stat
+ import sys
+ import tempfile
+ from collections import Counter
+ from collections.abc import Callable, Collection, Iterable, Sequence
+ from dataclasses import dataclass
+ from pathlib import Path
+-from typing import Any, Final, TypeVar
++from typing import Any, Final, TextIO, TypeVar
+ 
+ from autobook.contracts import CORPUS_NAME, ContractError, CorpusContract, corpus_from_json
+ from autobook.pipeline import paperless
+@@ -773,39 +774,83 @@ def _number(kind: Callable[[str], _N], text: str, error: type[ValueError], where
+ 
+ 
+ class _UnwritableReportError(Exception):
+-    """``--out`` is a directory, or its directory is missing or not writable."""
++    """``--out`` cannot take the report: found before the token is read."""
+ 
+ 
+-def _check_out(out: Path) -> None:
+-    # Only a check ahead of the token: `_write_report` still handles every failure.
+-    parent = out.parent
+-    if not parent.is_dir() or out.is_dir() or not os.access(parent, os.W_OK | os.X_OK):
+-        raise _UnwritableReportError
++class _ReportFile:
++    """Where the report is written: a new file in ``--out``'s directory, moved over ``--out``.
+ 
++    The report is written whole, or ``--out`` is left as it was: a failure part way
++    (a full disk, a size limit) removes the new file, so a report already at ``--out``
++    is never replaced by a truncated one. ``discard`` removes a new file that was never
++    moved; `main` calls it however the run ends.
++    """
+ 
+-def _write_report(out: Path, report: dict[str, Any]) -> None:
+-    """Write ``report`` to ``out`` whole, or leave ``out`` as it was.
++    def __init__(self, out: Path) -> None:
++        self._out = out
++        self._new: tuple[TextIO, str] | None = None
+ 
+-    The text goes to a new file in ``out``'s directory, which is then moved over
+-    ``out``. A failure part way (a full disk, a size limit) removes the new file, so a
+-    report already at ``out`` is never replaced by a truncated one.
+-    """
+-    text = json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+-    descriptor, name = tempfile.mkstemp(dir=out.parent, prefix=".report-", suffix=".tmp")
+-    try:
+-        with open(descriptor, "w", encoding="utf-8") as stream:
++    def reserve(self) -> tuple[TextIO, str]:
++        """Make the new file now (once), so a directory that cannot take it fails here."""
++        if self._new is None:
++            descriptor, name = tempfile.mkstemp(
++                dir=self._out.parent, prefix=".report-", suffix=".tmp"
++            )
++            self._new = (open(descriptor, "w", encoding="utf-8"), name)  # noqa: SIM115
++        return self._new
++
++    def write(self, report: dict[str, Any]) -> None:
++        text = json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
++        stream, name = self.reserve()
++        with stream:
+             stream.write(text)
+             stream.flush()
+             os.fsync(stream.fileno())
+-        os.replace(name, out)
+-    except BaseException:
+-        with contextlib.suppress(OSError):
+-            os.unlink(name)
+-        raise
++        os.replace(name, self._out)
++        self._new = None
++
++    def discard(self) -> None:
++        if self._new is not None:
++            stream, name = self._new
++            self._new = None
++            stream.close()
++            with contextlib.suppress(OSError):
++                os.unlink(name)
++
++
++def _check_out(out: Path, report_file: _ReportFile) -> None:
++    """Refuse an ``--out`` the report cannot be moved to; called before the token.
++
++    ``lstat`` resolves the very name the report is moved to, so the kernel itself
++    refuses a name that is too long, a missing or looping directory, or a file used as
++    one. A directory cannot be replaced by a file, and in a sticky directory (``/tmp``)
++    only the owner of the file or of the directory may replace it. The new file is
++    then made in the directory, which shows that the directory takes it. What can still
++    fail later cannot be known now (the disk filling up), and fails as a write does.
++    """
++    try:
++        found, directory = out.lstat(), out.parent.stat()
++    except FileNotFoundError:
++        pass  # Nothing at `out` yet, or no directory: `reserve` tells which.
++    except OSError:
++        raise _UnwritableReportError from None
++    else:
++        sticky = directory.st_mode & stat.S_ISVTX
++        if stat.S_ISDIR(found.st_mode) or (
++            sticky and os.geteuid() not in {0, found.st_uid, directory.st_uid}
++        ):
++            raise _UnwritableReportError
++    try:
++        report_file.reserve()
++    except OSError:
++        raise _UnwritableReportError from None
+ 
+ 
+ def _run_linkage(
+-    args: argparse.Namespace, corpus: CorpusContract, normaliser: Normaliser
++    args: argparse.Namespace,
++    corpus: CorpusContract,
++    normaliser: Normaliser,
++    report_file: _ReportFile,
+ ) -> dict[str, Any]:
+     """The `linkage` report. Every input is checked before the token is read."""
+     before_days = _number(int, args.before_days, BillMatchError, "before_days")
+@@ -825,7 +870,7 @@ def _run_linkage(
+         min_margin=min_margin,
+     )
+     paperless.check_base_url(args.paperless_url)
+-    _check_out(args.out)
++    _check_out(args.out, report_file)
+     token = paperless.lookup_token(args.paperless_url)
+     return linkage(
+         corpus,
+@@ -842,14 +887,22 @@ def _run_linkage(
+     )
+ 
+ 
+-def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0911 - one per refusal
++def main(argv: Sequence[str] | None = None) -> int:
+     """Run the command line; 0 on success, 2 on a failure (no report is written)."""
+     args = _parser().parse_args(argv)
++    report_file = _ReportFile(args.out)
++    try:
++        return _run(args, report_file)
++    finally:
++        report_file.discard()
++
++
++def _run(args: argparse.Namespace, report_file: _ReportFile) -> int:  # noqa: PLR0911 - one per refusal
+     try:
+         corpus = corpus_from_json(args.corpus.read_text(encoding="utf-8"))
+         normaliser = load_normaliser(args.normaliser_dir)
+         if args.command == "linkage":
+-            report = _run_linkage(args, corpus, normaliser)
++            report = _run_linkage(args, corpus, normaliser, report_file)
+         else:
+             report = backtest(
+                 corpus,
+@@ -871,13 +924,13 @@ def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0911 - one per r
+         return _refused(what, exc, _SETTINGS)
+     except _UnwritableReportError:
+         return _fail(
+-            "cannot write the report there (a directory, or its directory is missing"
+-            " or not writable)"
++            "cannot write the report there (a directory, or a name or directory that"
++            " cannot be used)"
+         )
+     except (OSError, UnicodeDecodeError) as exc:
+         return _fail(f"cannot read the corpus: {type(exc).__name__}")
+     try:
+-        _write_report(args.out, report)
++        report_file.write(report)
+     except OSError as exc:
+         return _fail(f"cannot write the report: {type(exc).__name__}")
+     return 0
