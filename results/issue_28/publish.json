@@ -1,0 +1,11 @@
+{
+  "mode": "stacked-pr",
+  "branch": "fix/28-bill-matcher",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/148",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-03",
+  "id_pending": false,
+  "stacks_on": []
+}

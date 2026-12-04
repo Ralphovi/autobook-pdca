@@ -1,0 +1,2403 @@
+diff --git a/.oss-scanner/threat_model.md b/.oss-scanner/threat_model.md
+index 61a0483..228a01a 100644
+--- a/.oss-scanner/threat_model.md
++++ b/.oss-scanner/threat_model.md
+@@ -29,9 +29,20 @@ GnuCash book <── book process <── rows marked `a` <── review file ($
+ 
+ - **Pipeline** (Python, no libgnucash): everything from statement to approved row. It
+   stages proposals in SQLite (or PostgreSQL).
+-- **paperless-ngx client**: talks to the user's paperless-ngx over its REST API with a
+-  token from the Secret Service. It lists statements and bills, downloads statement
+-  originals, and, only if stamping is turned on, writes a tag and a custom field back.
++- **paperless-ngx client** (`pipeline/paperless`, built; nothing calls it yet): reads
++  bill metadata, document history and a count of visible documents from the user's
++  paperless-ngx over its REST API.
++  - It issues `GET` only.
++  - It sends the token only to the configured origin (scheme, host and port), never
++    across a `next` link or a redirect to another origin; it follows no redirect and
++    reads no proxy variable.
++  - It requests only metadata fields, never `content` or `title`, and never logs them
++    (it logs nothing). paperless sends more with `/metadata/` (file names, file
++    metadata) and `/history/` (changed values); that is dropped, and no error quotes a
++    response.
++  - The token comes from the Secret Service, read with `secret-tool lookup` (the one
++    program Autobook starts); it is never on a command line, in a file or in an error.
++  - It downloads no statement, and stamping does not exist yet.
+ - **Statement admission**: downloads a statement's original file to `$XDG_RUNTIME_DIR`
+   (mode `0600`, removed in a `finally`), verifies its checksum against paperless, runs
+   the mapped ofxstatement plugin on it, and applies the balance check and the
+diff --git a/AGENTS.md b/AGENTS.md
+index 89c882e..ea9d1a2 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -127,7 +127,10 @@ rule about writing in one place.
+   behaviour across by convention.
+ - **Autobook is not the driver.** It starts no editor and no other program, and
+   it does not fetch statements. A driver, which is a separate project, calls
+-  its commands and reads its exit codes and `--json` output.
++  its commands and reads its exit codes and `--json` output. The sole exception
++  to "no other program" is libsecret's `secret-tool lookup`, run to read
++  Autobook's own credential from the Secret Service (*Privacy rules*). Autobook
++  never runs it to store or clear a secret, and starts nothing else.
+ 
+ ## Hard rules for anything touching a ledger (MUST)
+ 
+@@ -678,7 +681,8 @@ When a defect class recurs, it graduates to a gate and drops out of review scope
+ - *Boundary*: `beancount` imported outside the ledger package; `ofxstatement`
+   or `gnucash` imported anywhere but the conversion's export half; ledger text
+   parsed outside the ledger package; Autobook starting an editor, the
+-  converter or any other program.
++  converter or any other program (the one `secret-tool lookup` that reads its
++  own credential excepted, *The ledger-package boundary*).
+ - *Documents*: a statement line or amount taken from anything but the OFX
+   file; a document link that changes an amount, date or account or creates a
+   posting; a link written to a matched entry; a decision read from the
+diff --git a/docs/design/architecture/03-context-and-scope.md b/docs/design/architecture/03-context-and-scope.md
+index 5cb4854..7b1116d 100644
+--- a/docs/design/architecture/03-context-and-scope.md
++++ b/docs/design/architecture/03-context-and-scope.md
+@@ -22,7 +22,9 @@ See [`diagrams/c4-context.mermaid`](diagrams/c4-context.mermaid) for the diagram
+   optionally with a **producer string** (for example the converter plugin's name
+   and version), and calls Autobook's commands. It gets back an exit code,
+   `--json` output and the review file, opens that file in an editor, and
+-  notifies the user. Autobook starts no editor and no other program.
++  notifies the user. Autobook starts no editor and no other program; the one
++  exception is `secret-tool lookup`, which reads its own credential from the
++  Secret Service (section 8.8).
+ - The **user** settles the rows marked `?` in the pre-filled review file and
+   approves the file by saving it. The user also owns the ledger: the chart of
+   accounts, the balance assertions, and the `include` line that makes the owned
+diff --git a/docs/design/architecture/05-building-block-view.md b/docs/design/architecture/05-building-block-view.md
+index 5f5fa5c..bc9ce8b 100644
+--- a/docs/design/architecture/05-building-block-view.md
++++ b/docs/design/architecture/05-building-block-view.md
+@@ -18,14 +18,15 @@ tags:
+ 
+ All under `src/autobook/`, one module per building block. Each stub module sets
+ `__all__` to the one name of its entry point; a block that has been built
+-(`normaliser`, `classifier`, `trial`, `contracts`) exports its real API instead.
++(`normaliser`, `classifier`, `trial`, `contracts`, `paperless`) exports its real
++API instead.
+ 
+ | Path | Block |
+ |------|-------|
+ | `contracts.py` | The versioned contracts (section 5.1). Standard library only. |
+ | `staging.py` | The staging store (section 5.1). Its own top-level block, because both the pipeline and the ledger package use it. Standard library only. |
+ | `cli.py` | The `autobook` command (section 5.5), one for the whole program, declared as a console script in `pyproject.toml`. Of its commands `export` is built. It reaches the ledger only through `book.reader` and the contracts; never imports `beancount`. |
+-| `pipeline/` | `statement_source`, `admission`, `normaliser`, `correlator`, `bill_matcher`, `classifier`, `model_adapter`, `disposition`, `batch_gate`, `review_file`, `trial` (section 5.2). Never imports `beancount`. `pipeline/profiles/` is package data, not a block: the normaliser's shipped profiles. |
++| `pipeline/` | `statement_source`, `admission`, `normaliser`, `correlator`, `bill_matcher`, `paperless`, `classifier`, `model_adapter`, `disposition`, `batch_gate`, `review_file`, `trial` (section 5.2). Never imports `beancount`. `pipeline/profiles/` is package data, not a block: the normaliser's shipped profiles. |
+ | `book/` | The **ledger package** (section 5.3): reader, writer, read-back, assertions, undo. The only package that may import `beancount`. The directory name is historical: it dates from the earlier design, which booked into a GnuCash book. |
+ 
+ The modules under `book/` are still the stubs of that earlier design today
+@@ -418,11 +419,66 @@ as bills and which as credit notes is configuration, and part of the version
+ tuple.
+ 
+ This is the one place where Autobook still talks to paperless. Statements no
+-longer come from there (they are the driver's), but bills do. Whether the driver
+-should hand over bill candidates in a file instead is **[OPEN]** (proposal 0005,
+-*Open questions*). The paperless client uses the standard library or an HTTP
+-library whose licence is compatible with GPLv2
+-([ADR-0005](../adr/0005-relicense-gpl-2-or-later.md)).
++longer come from there (they are the driver's), but bills do. Autobook keeps its
++own read client; bill candidates handed over by the driver in a file were
++considered and rejected (proposal 0005, *Relation to the other proposals* and
++*Alternatives considered*, #103).
++
++#### The paperless client (`pipeline/paperless`)
++
++The read side is built; the matcher itself is still a stub. It uses the standard
++library only ([ADR-0005](../adr/0005-relicense-gpl-2-or-later.md)) and is today
++the only module that opens a network connection. The matcher depends on the
++`PaperlessReader` protocol, which the live `PaperlessClient` implements and the
++tests' in-memory fake (`tests/fakes/paperless.py`) keeps to as well:
++
++| Method | Returns |
++|--------|---------|
++| `bills(document_types=, created_from=, created_to=, total_field=)` | For document types given by name, a `created` range that includes both ends and the name of a monetary custom field: one `Bill` per document (document ID, total in integer cents, currency, `created` date, correspondent ID or none, document type ID, tag IDs, original checksum), and a count of the skipped documents by reason |
++| `history(document_id)` | The history entries in paperless's order: timestamp and the actor's user name, or none |
++| `count_outside_types(allowed_types)` | How many documents the token sees that have no document type or one not named: does Autobook's user see anything but bills? |
++
++A total is read from paperless's prefixed form (`EUR42.90`) with `Decimal`. A
++document whose field is missing or empty, has no currency code, does not parse,
++has more than two decimals or is not above zero is skipped and counted under that
++reason; nothing is rounded or defaulted. The currency is carried as it is.
++
++The checksum is the `original_checksum` of `/api/documents/{id}/metadata/`
++without `?version=`, so it is the **current version's**: one stored file, one
++checksum, which is what deduplicating bills needs.
++
++The client is built from the instance's URL (`http` or `https`) and the token,
++which `lookup_token` reads from the Secret Service (section 8.8). Names are
++resolved to IDs on every call, ignoring case; there is no cache, no retry and no
++configuration of its own. It sends `GET` only, with the API version pinned to 10
++and a timeout on every request. It connects to the configured scheme, host and
++port and nowhere else: no redirect is followed, a `next` link to another origin
++is refused and proxy environment variables are not read. The document list is
++asked for the record's fields only, so no title or content is transferred; what
++`/metadata/` and `/history/` send beyond that is dropped. It logs nothing, and no
++error quotes the token, a configured name or anything paperless sent.
++
++Errors are all `PaperlessError`, raised as such when an answer is not what the
++API gives:
++
++| Error | Means |
++|-------|-------|
++| `PaperlessUnreachableError` | No HTTP answer: connection refused, timeout, name or TLS failure |
++| `PaperlessRefusedError` | A status other than 200, a redirect included; carries the status |
++| `AuditLogDisabledError` | History only: HTTP 400 `Audit log is disabled` (`PAPERLESS_AUDIT_LOG_ENABLED` is off) |
++| `PaperlessConfigurationError` | An unknown or invisible name, a field that is not monetary, an unusable URL or token, or a `next` link to another origin. Never an empty result instead |
++| `PaperlessSecretError` | No token could be read from the Secret Service |
++
++Two permission rules of paperless-ngx 3.3.0 matter here (`testenv/README.md`):
++
++- A user sees a **document type** by name only if it owns it, nobody does, or it
++  is granted. Autobook's paperless user needs that for every bill and credit-note
++  type, or the query fails with `PaperlessConfigurationError`.
++- A document's **history** needs the `auditlog.view_logentry` permission **and**
++  a document that is unowned or the user's own (or a superuser). A dedicated
++  view-only user therefore cannot read the history of bills someone else owns,
++  which proposal 0002 §5.2 tag provenance assumes it can. How to resolve that is
++  open (#146); bill matching does not read history.
+ 
+ ### Classifier
+ 
+diff --git a/docs/design/architecture/08-crosscutting-concepts.md b/docs/design/architecture/08-crosscutting-concepts.md
+index 7519641..5f8da3a 100644
+--- a/docs/design/architecture/08-crosscutting-concepts.md
++++ b/docs/design/architecture/08-crosscutting-concepts.md
+@@ -263,6 +263,25 @@ file. Secrets are never in the configuration; they go in the Secret Service.
+ Every configuration value that can change a classification is part of the
+ version tuple.
+ 
++The **paperless token** is the Secret Service entry with exactly these
++attributes:
++
++| Attribute | Value |
++|-----------|-------|
++| `service` | `autobook` |
++| `paperless` | The configured paperless base URL, without any trailing `/` |
++
++The user stores it once with libsecret's `secret-tool`, which asks for the token
++so that it never appears on a command line:
++
++```sh
++secret-tool store --label='Autobook paperless token' \
++  service autobook paperless https://paperless.example.org
++```
++
++Autobook reads it with `secret-tool lookup` and the same attributes. It is the one
++program Autobook starts, and Autobook never stores or clears a secret.
++
+ The normaliser reads its user profiles and the `accounts.toml` that maps source
+ accounts to profiles from `$XDG_CONFIG_HOME/autobook/normaliser/` (or
+ `~/.config/autobook/normaliser/` when `XDG_CONFIG_HOME` is unset, empty or not
+diff --git a/src/autobook/pipeline/paperless.py b/src/autobook/pipeline/paperless.py
+new file mode 100644
+index 0000000..57db77a
+--- /dev/null
++++ b/src/autobook/pipeline/paperless.py
+@@ -0,0 +1,523 @@
++"""paperless-ngx client: the read side of the bill matcher block of ch.5 section 5.2.
++
++Design: `docs/design/architecture/05-building-block-view.md` (*Bill matcher*) and
++proposal 0002 sections 1, 2, 4.1 and 5.2.
++
++:class:`PaperlessReader` is what the rest of the pipeline depends on: bills, a
++document's history, and a count of the visible documents outside a set of document
++types. :class:`PaperlessClient` reads them from paperless-ngx's REST API (v10), and
++:func:`lookup_token` reads its token from the Secret Service. This is the only module
++that opens a network connection. What it holds to:
++
++* every request is a ``GET``;
++* a connection is only ever opened to the configured scheme, host and port. No
++  redirect is followed, a ``next`` link to another origin is refused, and proxy
++  environment variables are not read, so the token goes nowhere else;
++* nothing leaves it but the bill metadata of proposal 0002 section 4.1, original
++  checksums, history actors and times, and counts. The document list is asked for
++  those fields only. paperless sends more with ``/metadata/`` (file names) and
++  ``/history/`` (changed values); that is dropped unread;
++* it logs nothing, and no error message quotes the token, a configured name or
++  anything paperless sent: an error says what failed and where.
++
++Pipeline module: must never import `gnucash`.
++"""
++
++from __future__ import annotations
++
++import contextlib
++import datetime
++import http.client
++import json
++import re
++import subprocess
++import urllib.parse
++from collections import Counter
++from collections.abc import Collection, Iterator, Mapping
++from dataclasses import dataclass
++from decimal import Decimal
++from enum import StrEnum
++from http import HTTPStatus
++from typing import Any, Final, Protocol
++
++__all__ = [
++    "AuditLogDisabledError",
++    "Bill",
++    "BillQueryResult",
++    "HistoryEntry",
++    "PaperlessClient",
++    "PaperlessConfigurationError",
++    "PaperlessError",
++    "PaperlessReader",
++    "PaperlessRefusedError",
++    "PaperlessSecretError",
++    "PaperlessUnreachableError",
++    "SkipReason",
++    "lookup_token",
++    "parse_total",
++]
++
++_ACCEPT: Final = "application/json; version=10"
++# Only what a `Bill` needs, so `content` and `title` are never transferred.
++_BILL_FIELDS: Final = "id,created,correspondent,document_type,custom_fields,tags"
++_PAGE_SIZE: Final = 100
++_TIMEOUT_SECONDS: Final = 30.0
++# Long enough for the user to answer a keyring unlock prompt.
++_SECRET_TIMEOUT_SECONDS: Final = 60.0
++_AUDIT_LOG_DISABLED: Final = b"Audit log is disabled"
++_DEFAULT_PORTS: Final = {"http": 80, "https": 443}
++_CENT_PLACES: Final = 2
++# Printable ASCII without spaces. http.client quotes a header value it refuses in its
++# error, so a token with anything else is turned away before it gets there.
++_TOKEN: Final = re.compile(r"[\x21-\x7e]+")
++# A plain decimal number: no exponent, no `NaN`, no spaces, no digit separators.
++_NUMBER: Final = re.compile(r"-?[0-9]{1,15}(?:\.(?P<fraction>[0-9]+))?")
++# paperless's monetary form: an ISO 4217 code, then the number (`EUR42.90`).
++_PREFIXED: Final = re.compile(r"(?P<currency>[A-Z]{3})(?P<number>.+)")
++
++_Origin = tuple[str, str, int]
++
++
++# --- errors -----------------------------------------------------------------------
++
++
++class PaperlessError(Exception):
++    """Base of the client's errors; raised itself when an answer cannot be understood."""
++
++
++class PaperlessUnreachableError(PaperlessError):
++    """No HTTP answer: connection refused, timeout, name or TLS failure."""
++
++
++class PaperlessRefusedError(PaperlessError):
++    """paperless answered with a status other than 200 (a redirect included)."""
++
++    def __init__(self, status: int) -> None:
++        super().__init__(f"paperless refused the request with HTTP status {status}")
++        self.status = status
++
++
++class AuditLogDisabledError(PaperlessError):
++    """History is unavailable because ``PAPERLESS_AUDIT_LOG_ENABLED`` is off."""
++
++
++class PaperlessConfigurationError(PaperlessError):
++    """The URL, the token or a name the caller gave does not fit this paperless."""
++
++
++class PaperlessSecretError(PaperlessError):
++    """The token could not be read from the Secret Service."""
++
++
++# --- records ----------------------------------------------------------------------
++
++
++class SkipReason(StrEnum):
++    """Why a document of a bill type produced no :class:`Bill`."""
++
++    MISSING = "missing_total"
++    NO_CURRENCY = "no_currency"
++    UNPARSEABLE = "unparseable_total"
++    TOO_MANY_DECIMALS = "too_many_decimals"
++    NOT_POSITIVE = "not_positive"
++
++
++@dataclass(frozen=True)
++class Bill:
++    """One bill's metadata (proposal 0002 section 4.1) and its original's checksum."""
++
++    document_id: int
++    total_cents: int
++    currency: str
++    created: datetime.date
++    correspondent_id: int | None
++    document_type_id: int
++    tag_ids: tuple[int, ...]
++    original_checksum: str
++
++
++@dataclass(frozen=True)
++class BillQueryResult:
++    """The bills found, and how many documents were skipped for each reason."""
++
++    bills: tuple[Bill, ...]
++    skipped: Mapping[SkipReason, int]
++
++
++@dataclass(frozen=True)
++class HistoryEntry:
++    """One change to a document: when, and the user who made it, if paperless names one."""
++
++    timestamp: datetime.datetime
++    actor: str | None
++
++
++class PaperlessReader(Protocol):
++    """What the pipeline reads from paperless."""
++
++    def bills(
++        self,
++        *,
++        document_types: Collection[str],
++        created_from: datetime.date,
++        created_to: datetime.date,
++        total_field: str,
++    ) -> BillQueryResult:
++        """The documents of the named types created in the range, both ends included.
++
++        ``total_field`` names the monetary custom field that holds the total.
++        """
++        ...
++
++    def history(self, document_id: int) -> tuple[HistoryEntry, ...]:
++        """The document's history, in the order paperless gives it."""
++        ...
++
++    def count_outside_types(self, allowed_types: Collection[str]) -> int:
++        """How many visible documents have no type or one not named in ``allowed_types``."""
++        ...
++
++
++# --- parsing ----------------------------------------------------------------------
++
++
++def parse_total(value: object) -> tuple[int, str] | SkipReason:
++    """A monetary field's value as ``(cents, currency)``, or why it is not a bill total.
++
++    Nothing is rounded or defaulted: a value without a currency, with more than two
++    decimals or not above zero is a reason, not an amount.
++    """
++    if value is None or value == "":
++        return SkipReason.MISSING
++    prefixed = _PREFIXED.fullmatch(value) if isinstance(value, str) else None
++    number = None if prefixed is None else _NUMBER.fullmatch(prefixed["number"])
++    if prefixed is None or number is None:
++        bare = isinstance(value, str) and _NUMBER.fullmatch(value)
++        return SkipReason.NO_CURRENCY if bare else SkipReason.UNPARSEABLE
++    if len(number["fraction"] or "") > _CENT_PLACES:
++        return SkipReason.TOO_MANY_DECIMALS
++    amount = Decimal(prefixed["number"])
++    if amount <= 0:
++        return SkipReason.NOT_POSITIVE
++    # Exact whatever the caller's decimal context says; `scaleb` would obey it.
++    numerator, denominator = amount.as_integer_ratio()
++    return numerator * 100 // denominator, prefixed["currency"]
++
++
++@contextlib.contextmanager
++def _shape(what: str) -> Iterator[None]:
++    """Turn a surprise in paperless's JSON into a client error that quotes none of it."""
++    try:
++        yield
++    except (AttributeError, KeyError, TypeError, ValueError):
++        raise PaperlessError(f"paperless's {what} is not in the expected v10 shape") from None
++
++
++def _int(value: object) -> int:
++    if not isinstance(value, int) or isinstance(value, bool):
++        raise TypeError("not an integer")
++    return value
++
++
++def _str(value: object) -> str:
++    if not isinstance(value, str) or not value:
++        raise TypeError("not a non-empty string")
++    return value
++
++
++def _list(value: object) -> list[Any]:
++    if not isinstance(value, list):
++        raise TypeError("not a list")
++    return value
++
++
++# --- the configured origin --------------------------------------------------------
++
++
++def _origin(url: urllib.parse.SplitResult) -> _Origin | None:
++    """``(scheme, host, port)``, or None for what is not an http or https URL."""
++    try:
++        port = url.port
++    except ValueError:
++        return None
++    if url.scheme not in _DEFAULT_PORTS or not url.hostname:
++        return None
++    return url.scheme, url.hostname, _DEFAULT_PORTS[url.scheme] if port is None else port
++
++
++def _base_url(base_url: str) -> tuple[urllib.parse.SplitResult, _Origin]:
++    try:
++        url = urllib.parse.urlsplit(base_url)
++    except ValueError:
++        url = urllib.parse.urlsplit("")
++    origin = _origin(url)
++    if origin is None:
++        raise PaperlessConfigurationError("the paperless URL is not an http or https URL")
++    if url.username is not None or url.password is not None:
++        raise PaperlessConfigurationError(
++            "the paperless URL carries credentials; the token comes from the Secret Service"
++        )
++    if url.query or url.fragment:
++        raise PaperlessConfigurationError("the paperless URL carries a query or a fragment")
++    return url, origin
++
++
++# --- Secret Service ---------------------------------------------------------------
++
++
++def lookup_token(base_url: str) -> str:
++    """The paperless token for ``base_url``, from the Secret Service.
++
++    The attributes are ``service=autobook`` and ``paperless=<base_url without a
++    trailing />`` (ch.8 section 8.8). ``secret-tool lookup`` is the one program
++    Autobook starts (AGENTS.md); it never stores or clears a secret.
++    """
++    _base_url(base_url)
++    try:
++        done = subprocess.run(  # noqa: S603 - AGENTS.md exception: argv list, no shell
++            [  # noqa: S607 - AGENTS.md exception: `secret-tool`, resolved from PATH
++                "secret-tool",
++                "lookup",
++                "service",
++                "autobook",
++                "paperless",
++                base_url.rstrip("/"),
++            ],
++            stdin=subprocess.DEVNULL,
++            capture_output=True,
++            timeout=_SECRET_TIMEOUT_SECONDS,
++            check=False,
++        )
++    except (OSError, subprocess.TimeoutExpired) as error:
++        # `from None`: a timeout carries whatever was already read from stdout.
++        raise PaperlessSecretError(
++            f"secret-tool (libsecret) could not be run ({type(error).__name__})"
++        ) from None
++    # stderr is never passed on, and stdout is the secret itself.
++    if done.returncode != 0 or not done.stdout.strip():
++        raise PaperlessSecretError(
++            "no paperless token in the Secret Service for the attributes service=autobook,"
++            f" paperless=<URL> (secret-tool exit {done.returncode})"
++        )
++    try:
++        return done.stdout.decode("utf-8").removesuffix("\n")
++    except UnicodeDecodeError:
++        # `from None`: the decode error holds the secret's bytes.
++        raise PaperlessSecretError("the stored paperless token is not text") from None
++
++
++# --- the live client --------------------------------------------------------------
++
++
++class PaperlessClient:
++    """A :class:`PaperlessReader` over paperless-ngx's REST API.
++
++    ``base_url`` is the instance's ``http`` or ``https`` URL, with its path prefix if
++    it is served under one. Names are resolved to ids on every call.
++    """
++
++    def __init__(self, base_url: str, token: str, *, timeout: float = _TIMEOUT_SECONDS) -> None:
++        url, origin = _base_url(base_url)
++        if not _TOKEN.fullmatch(token):
++            raise PaperlessConfigurationError(
++                "the paperless token is empty or holds a character no token has"
++            )
++        self._origin = origin
++        self._root = f"{url.scheme}://{url.netloc}"
++        self._prefix = url.path.rstrip("/")
++        self._token = token
++        self._timeout = timeout
++
++    # -- PaperlessReader -----------------------------------------------------------
++
++    def bills(
++        self,
++        *,
++        document_types: Collection[str],
++        created_from: datetime.date,
++        created_to: datetime.date,
++        total_field: str,
++    ) -> BillQueryResult:
++        if not document_types:
++            # paperless ignores an empty filter, which would return every document.
++            raise PaperlessConfigurationError("no bill document type was named")
++        type_ids = self._type_ids(document_types, "document_types")
++        field_id = self._monetary_field_id(total_field)
++        query = {
++            "fields": _BILL_FIELDS,
++            "document_type__id__in": ",".join(map(str, sorted(type_ids))),
++            "created__gte": created_from.isoformat(),
++            "created__lte": created_to.isoformat(),
++            "ordering": "id",
++            "page_size": str(_PAGE_SIZE),
++        }
++        bills: list[Bill] = []
++        skipped: Counter[SkipReason] = Counter()
++        for row in self._rows("/api/documents/", query):
++            with _shape("document list"):
++                document_id = _int(row["id"])
++                created = datetime.date.fromisoformat(row["created"])
++                document_type_id = _int(row["document_type"])
++                correspondent = row["correspondent"]
++                correspondent_id = None if correspondent is None else _int(correspondent)
++                tag_ids = tuple(_int(tag) for tag in _list(row["tags"]))
++                values = [
++                    entry["value"]
++                    for entry in _list(row["custom_fields"])
++                    if entry["field"] == field_id
++                ]
++            # paperless ignores a filter it does not know, so check what came back.
++            if document_type_id not in type_ids or not created_from <= created <= created_to:
++                raise PaperlessError("paperless returned a document outside the query")
++            total = parse_total(values[0] if values else None)
++            if isinstance(total, SkipReason):
++                skipped[total] += 1
++                continue
++            bills.append(
++                Bill(
++                    document_id=document_id,
++                    total_cents=total[0],
++                    currency=total[1],
++                    created=created,
++                    correspondent_id=correspondent_id,
++                    document_type_id=document_type_id,
++                    tag_ids=tag_ids,
++                    original_checksum=self._original_checksum(document_id),
++                )
++            )
++        return BillQueryResult(bills=tuple(bills), skipped=dict(skipped))
++
++    def history(self, document_id: int) -> tuple[HistoryEntry, ...]:
++        status, body = self._get(f"{self._prefix}/api/documents/{document_id:d}/history/")
++        if status == HTTPStatus.BAD_REQUEST and body.strip() == _AUDIT_LOG_DISABLED:
++            raise AuditLogDisabledError(
++                "paperless keeps no history: PAPERLESS_AUDIT_LOG_ENABLED is off"
++            )
++        entries = self._decode(status, body)
++        with _shape("document history"):
++            return tuple(
++                HistoryEntry(
++                    timestamp=datetime.datetime.fromisoformat(entry["timestamp"]),
++                    actor=None if entry["actor"] is None else _str(entry["actor"]["username"]),
++                )
++                for entry in _list(entries)
++            )
++
++    def count_outside_types(self, allowed_types: Collection[str]) -> int:
++        query = {"fields": "id", "page_size": "1"}
++        if allowed_types:
++            # Excluding the allowed types keeps the documents that have no type.
++            type_ids = self._type_ids(allowed_types, "allowed_types")
++            query["document_type__id__none"] = ",".join(map(str, sorted(type_ids)))
++        page = self._json(self._target("/api/documents/", query))
++        with _shape("document count"):
++            return _int(page["count"])
++
++    # -- names ---------------------------------------------------------------------
++
++    def _named(self, endpoint: str, name: str, where: str) -> dict[str, Any]:
++        """The one object of ``endpoint`` called ``name``, ignoring case."""
++        wanted = name.casefold()
++        with _shape("name lookup"):
++            found = [
++                row
++                for row in self._rows(f"/api/{endpoint}/", {"name__iexact": name})
++                if row["name"].casefold() == wanted
++            ]
++        if len(found) != 1:
++            raise PaperlessConfigurationError(
++                f"{where}: {len(found)} paperless {endpoint} of that name are visible to the"
++                " token, not exactly one"
++            )
++        row: dict[str, Any] = found[0]
++        return row
++
++    def _type_ids(self, names: Collection[str], argument: str) -> set[int]:
++        ids = set()
++        for position, name in enumerate(names):
++            row = self._named("document_types", name, f"{argument}[{position}]")
++            with _shape("document type"):
++                ids.add(_int(row["id"]))
++        return ids
++
++    def _monetary_field_id(self, name: str) -> int:
++        row = self._named("custom_fields", name, "total_field")
++        with _shape("custom field"):
++            if row["data_type"] != "monetary":
++                raise PaperlessConfigurationError("total_field: not a monetary custom field")
++            return _int(row["id"])
++
++    def _original_checksum(self, document_id: int) -> str:
++        # No `?version=`: the current version's original, one checksum per stored file.
++        metadata = self._json(f"{self._prefix}/api/documents/{document_id:d}/metadata/")
++        with _shape("document metadata"):
++            return _str(metadata["original_checksum"])
++
++    # -- HTTP ----------------------------------------------------------------------
++
++    def _target(self, path: str, query: Mapping[str, str]) -> str:
++        return f"{self._prefix}{path}?{urllib.parse.urlencode(query)}"
++
++    def _rows(self, path: str, query: Mapping[str, str]) -> Iterator[Any]:
++        """The results of every page of a list, following ``next``."""
++        target: str | None = self._target(path, query)
++        seen: set[str] = set()
++        while target is not None:
++            if target in seen:
++                raise PaperlessError("paperless's pagination loops")
++            seen.add(target)
++            page = self._json(target)
++            with _shape("list page"):
++                results = _list(page["results"])
++                link = None if page["next"] is None else _str(page["next"])
++            yield from results
++            target = None if link is None else self._same_origin(target, link)
++
++    def _same_origin(self, current: str, link: str) -> str:
++        """The request target of a ``next`` link, refused unless on the configured origin."""
++        try:
++            url = urllib.parse.urlsplit(urllib.parse.urljoin(self._root + current, link))
++        except ValueError:
++            url = urllib.parse.urlsplit("")
++        if _origin(url) != self._origin:
++            raise PaperlessConfigurationError(
++                "paperless's `next` link points at another origin than the configured URL and"
++                " was not followed (check PAPERLESS_URL and the reverse proxy's headers)"
++            )
++        return urllib.parse.urlunsplit(("", "", url.path, url.query, ""))
++
++    def _get(self, target: str) -> tuple[int, bytes]:
++        """One ``GET`` on the configured origin: the status and the body.
++
++        ``http.client`` connects to the host it is given and nowhere else: it follows no
++        redirect and reads no proxy variable.
++        """
++        scheme, host, port = self._origin
++        connect = (
++            http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
++        )
++        connection = connect(host, port, timeout=self._timeout)
++        try:
++            connection.request(
++                "GET",
++                target,
++                headers={"Accept": _ACCEPT, "Authorization": f"Token {self._token}"},
++            )
++            response = connection.getresponse()
++            return response.status, response.read()
++        except (OSError, ValueError, http.client.HTTPException) as error:
++            # Only the type: http.client's messages quote what the server sent.
++            raise PaperlessUnreachableError(
++                f"paperless could not be reached ({type(error).__name__})"
++            ) from None
++        finally:
++            connection.close()
++
++    def _decode(self, status: int, body: bytes) -> Any:
++        if status != HTTPStatus.OK:
++            raise PaperlessRefusedError(status)
++        with _shape("answer"):
++            return json.loads(body)
++
++    def _json(self, target: str) -> Any:
++        return self._decode(*self._get(target))
+diff --git a/testenv/README.md b/testenv/README.md
+index 426b437..4f5da99 100644
+--- a/testenv/README.md
++++ b/testenv/README.md
+@@ -10,7 +10,7 @@ internal network with no host ports and no outbound access.
+ | `book` | Ubuntu 26.04 with the GnuCash bindings, pytest, `psql` and Autobook's `[project].dependencies` (a venv built from the tree's `pyproject.toml`); tests run here, with the source mounted read-only at `/src` | GnuCash 5.14 (`1:5.14-1build1`), Python 3.14 |
+ | `bookdb` | PostgreSQL for GnuCash's SQL backend, on port **5433** (a non-default port, like a NAS) | PostgreSQL 17 |
+ | `paperless` + `redis` + `paperlessdb` | paperless-ngx with its own PostgreSQL, OCR off (the seeded PDFs have a text layer) | paperless-ngx 3.3.0 (the reference deployment's version) |
+-| `seed` | one-shot: creates paperless's document types, custom fields, correspondents, a restricted `autobook` user and a synthetic set of documents; writes the API tokens for the tests | — |
++| `seed` | one-shot: creates paperless's document types, custom fields, correspondents, a restricted `autobook` user (granted view on the statement, bill and credit-note types) and a synthetic set of documents; writes the API tokens for the tests | — |
+ 
+ All images are pinned by digest, so a local run, CI (`.github/workflows/testenv.yml`) and
+ the PDCA driver test against the same bits.
+@@ -72,6 +72,24 @@ any of it turns them red.
+ - Document history names the human actor of a change.
+ - A non-admin user sees only documents it is granted — **plus every document with no
+   owner**. Limiting a user to statements and bills needs every other document owned.
++- The same holds for **document types** (and correspondents): a restricted user finds a
++  type by name only if it owns it, nobody does, or it is granted, even though its
++  documents carry the type's ID. The seed grants `autobook` view on `Kontoauszug`,
++  `Rechnung` and `Gutschrift`. Custom fields are visible with the model permission.
++- `custom_field_query=["Rechnungsdatum","range",["2026-01-01","2026-01-09"]]` queries a
++  date custom field, both ends included (the D0 date-field spike).
++- The document list honours `?fields=…`: only the named keys come back. Without it the
++  list carries `content`, `title`, `notes` and more.
++- `next` is an absolute URL on the origin the request was made to.
++- `document_type__id__none=…` keeps the documents that have no type (seen in the SQL
++  paperless builds; the seed has no such document, so no test shows it).
++- **Document history needs two things**: the `auditlog.view_logentry` permission **and**
++  a document that is unowned or owned by the requesting user (or a superuser). A
++  view-only user that does not own the bills gets 403 `Insufficient permissions`, with
++  the permission granted too (tried by hand). With `PAPERLESS_AUDIT_LOG_ENABLED` off the
++  answer is 400 `Audit log is disabled` (read in the 3.3.0 source; the environment keeps
++  it on).
++  Proposal 0002 §5.2 and this rule conflict; open as #146.
+ 
+ Not yet covered here: scheduled-transaction definitions (the bindings expose no usable
+ API to create them; #35 brings them), document versions, and the document-link binding.
+diff --git a/testenv/seed/seed_paperless.py b/testenv/seed/seed_paperless.py
+index 7cc433f..c60eb33 100644
+--- a/testenv/seed/seed_paperless.py
++++ b/testenv/seed/seed_paperless.py
+@@ -197,6 +197,15 @@ def main():
+         })["id"]
+     admin_id = call("GET", "/api/users/?username__iexact=admin", admin)["results"][0]["id"]
+ 
++    # Autobook asks for document types by name, and paperless shows a user only the types
++    # it owns, the unowned ones and those it is granted. `Privat` stays hidden. Applied on
++    # every run, so an environment seeded earlier gets it too.
++    for name in ("Kontoauszug", "Rechnung", "Gutschrift"):
++        call("PATCH", f"/api/document_types/{types[name]}/", admin, data={
++            "set_permissions": {"view": {"users": [autobook_id], "groups": []},
++                                "change": {"users": [], "groups": []}},
++        })
++
+     docs = {}
+     if not seeded or not call("GET", "/api/documents/?page_size=1", admin)["count"]:
+         for key, filename, lines, dtype, correspondent, money in PLAN:
+diff --git a/tests/fakes/__init__.py b/tests/fakes/__init__.py
+new file mode 100644
+index 0000000..c26e630
+--- /dev/null
++++ b/tests/fakes/__init__.py
+@@ -0,0 +1,5 @@
++"""Test fakes: in-memory stand-ins that keep the contract of a production protocol.
++
++Import the submodule you need. This package imports nothing, so a test module can be
++collected without the production code a fake stands in for.
++"""
+diff --git a/tests/fakes/paperless.py b/tests/fakes/paperless.py
+new file mode 100644
+index 0000000..cee36e2
+--- /dev/null
++++ b/tests/fakes/paperless.py
+@@ -0,0 +1,135 @@
++"""An in-memory `PaperlessReader` over synthetic documents. No network.
++
++It keeps the live client's contract: the same filtering with inclusive date bounds,
++the same skip reasons (it parses totals with the client's own `parse_total`), history
++and probe semantics, and the same errors. `tests/fakes/paperless_contract.py` holds the
++assertions both are checked against.
++"""
++
++from __future__ import annotations
++
++import datetime
++from collections import Counter
++from collections.abc import Collection, Iterable, Mapping
++from typing import TYPE_CHECKING
++
++from autobook.pipeline.paperless import (
++    AuditLogDisabledError,
++    Bill,
++    BillQueryResult,
++    HistoryEntry,
++    PaperlessConfigurationError,
++    PaperlessReader,
++    PaperlessRefusedError,
++    SkipReason,
++    parse_total,
++)
++from tests.fakes.paperless_world import CUSTOM_FIELDS, DOCUMENT_TYPES, SyntheticDocument
++
++__all__ = ["FakePaperless", "SyntheticDocument"]
++
++
++class FakePaperless:
++    """paperless as one user sees it: ``documents`` are the visible ones.
++
++    ``document_types`` maps each visible type name to its id, and ``custom_fields`` each
++    field name to ``(id, data type)``. With ``audit_log_enabled=False`` every history
++    call fails as it does on such an instance.
++    """
++
++    def __init__(
++        self,
++        documents: Iterable[SyntheticDocument],
++        *,
++        document_types: Mapping[str, int] = DOCUMENT_TYPES,
++        custom_fields: Mapping[str, tuple[int, str]] = CUSTOM_FIELDS,
++        audit_log_enabled: bool = True,
++    ) -> None:
++        self._documents = {document.id: document for document in documents}
++        self._types = {name.casefold(): number for name, number in document_types.items()}
++        self._fields = {
++            name.casefold(): (name, kind) for name, (_, kind) in custom_fields.items()
++        }
++        self._audit_log_enabled = audit_log_enabled
++
++    def bills(
++        self,
++        *,
++        document_types: Collection[str],
++        created_from: datetime.date,
++        created_to: datetime.date,
++        total_field: str,
++    ) -> BillQueryResult:
++        if not document_types:
++            raise PaperlessConfigurationError("no bill document type was named")
++        type_ids = self._type_ids(document_types, "document_types")
++        field_name = self._monetary_field(total_field)
++        bills: list[Bill] = []
++        skipped: Counter[SkipReason] = Counter()
++        for number, document in sorted(self._documents.items()):
++            type_id = document.document_type
++            if type_id is None or type_id not in type_ids:
++                continue
++            if not created_from <= document.created <= created_to:
++                continue
++            total = parse_total(document.amounts.get(field_name))
++            if isinstance(total, SkipReason):
++                skipped[total] += 1
++                continue
++            bills.append(
++                Bill(
++                    document_id=number,
++                    total_cents=total[0],
++                    currency=total[1],
++                    created=document.created,
++                    correspondent_id=document.correspondent,
++                    document_type_id=type_id,
++                    tag_ids=document.tags,
++                    original_checksum=document.original_checksum,
++                )
++            )
++        return BillQueryResult(bills=tuple(bills), skipped=dict(skipped))
++
++    def history(self, document_id: int) -> tuple[HistoryEntry, ...]:
++        if not self._audit_log_enabled:
++            raise AuditLogDisabledError(
++                "paperless keeps no history: PAPERLESS_AUDIT_LOG_ENABLED is off"
++            )
++        document = self._documents.get(document_id)
++        if document is None:
++            raise PaperlessRefusedError(404)
++        if not document.history_allowed:
++            raise PaperlessRefusedError(403)
++        return tuple(
++            HistoryEntry(timestamp=datetime.datetime.fromisoformat(when), actor=actor)
++            for when, actor in document.history
++        )
++
++    def count_outside_types(self, allowed_types: Collection[str]) -> int:
++        allowed = self._type_ids(allowed_types, "allowed_types")
++        return sum(
++            document.document_type is None or document.document_type not in allowed
++            for document in self._documents.values()
++        )
++
++    def _type_ids(self, names: Collection[str], argument: str) -> set[int]:
++        ids = set()
++        for position, name in enumerate(names):
++            if name.casefold() not in self._types:
++                raise PaperlessConfigurationError(
++                    f"{argument}[{position}]: no such document type is visible"
++                )
++            ids.add(self._types[name.casefold()])
++        return ids
++
++    def _monetary_field(self, name: str) -> str:
++        found = self._fields.get(name.casefold())
++        if found is None or found[1] != "monetary":
++            raise PaperlessConfigurationError("total_field: no such monetary custom field")
++        return found[0]
++
++
++if TYPE_CHECKING:
++
++    def _is_a_paperless_reader(fake: FakePaperless) -> PaperlessReader:
++        return fake  # mypy strict checks here that the fake matches the protocol
+diff --git a/tests/fakes/paperless_contract.py b/tests/fakes/paperless_contract.py
+new file mode 100644
+index 0000000..eea5f95
+--- /dev/null
++++ b/tests/fakes/paperless_contract.py
+@@ -0,0 +1,112 @@
++"""What every `PaperlessReader` must do, checked against a world that is described to it.
++
++The in-memory fake, the live client over the tests' loopback server
++(`tests/test_paperless.py`) and the live client over the testenv's paperless-ngx
++(`tests/live/test_paperless_client.py`) all run these.
++"""
++
++from __future__ import annotations
++
++import datetime
++from collections.abc import Mapping
++from dataclasses import dataclass
++
++import pytest
++
++from autobook.pipeline.paperless import (
++    Bill,
++    PaperlessConfigurationError,
++    PaperlessReader,
++    SkipReason,
++)
++
++__all__ = ["ExpectedWorld", "assert_reader_contract"]
++
++_DAY = datetime.timedelta(days=1)
++
++
++@dataclass(frozen=True)
++class ExpectedWorld:
++    """The answers a reader must give.
++
++    ``bills`` are all bills of ``bill_types`` (name to id) created from ``created_from``
++    to ``created_to``, and ``skipped`` what that same query skips.
++    """
++
++    bill_types: Mapping[str, int]
++    total_field: str
++    created_from: datetime.date
++    created_to: datetime.date
++    bills: tuple[Bill, ...]
++    skipped: Mapping[SkipReason, int]
++    history_document: int
++    history_actors: frozenset[str | None]
++    allowed_types: tuple[str, ...]
++    outside_allowed: int
++
++
++def _by_id(bills: tuple[Bill, ...]) -> list[Bill]:
++    return sorted(bills, key=lambda bill: bill.document_id)
++
++
++def assert_reader_contract(
++    reader: PaperlessReader, history_reader: PaperlessReader, world: ExpectedWorld
++) -> None:
++    """``history_reader`` may be another user's: paperless restricts who reads history."""
++    names = tuple(world.bill_types)
++
++    def query(
++        types: tuple[str, ...], first: datetime.date, last: datetime.date
++    ) -> tuple[Bill, ...]:
++        found = reader.bills(
++            document_types=types,
++            created_from=first,
++            created_to=last,
++            total_field=world.total_field,
++        )
++        return found.bills
++
++    # The same records and the same skip counts.
++    result = reader.bills(
++        document_types=names,
++        created_from=world.created_from,
++        created_to=world.created_to,
++        total_field=world.total_field,
++    )
++    assert _by_id(result.bills) == _by_id(world.bills)
++    assert dict(result.skipped) == dict(world.skipped)
++
++    # Both date bounds are inclusive: one day alone finds that day's bills, and the day
++    # on either side of them does not.
++    for day in sorted({bill.created for bill in world.bills}):
++        on_day = tuple(bill for bill in world.bills if bill.created == day)
++        assert _by_id(query(names, day, day)) == _by_id(on_day)
++        assert not set(query(names, world.created_from, day - _DAY)) & set(on_day)
++        assert not set(query(names, day + _DAY, world.created_to)) & set(on_day)
++
++    # Type filtering.
++    for name, type_id in world.bill_types.items():
++        of_type = tuple(bill for bill in world.bills if bill.document_type_id == type_id)
++        assert of_type, "the world has no bill of this type, so it proves nothing"
++        assert _by_id(query((name,), world.created_from, world.created_to)) == _by_id(of_type)
++
++    # An unknown name is an error, never an empty answer.
++    with pytest.raises(PaperlessConfigurationError):
++        query((*names, "Gibtsnicht"), world.created_from, world.created_to)
++    with pytest.raises(PaperlessConfigurationError):
++        reader.bills(
++            document_types=names,
++            created_from=world.created_from,
++            created_to=world.created_to,
++            total_field="Gibtsnicht",
++        )
++    with pytest.raises(PaperlessConfigurationError):
++        reader.count_outside_types(("Gibtsnicht",))
++
++    # History actors.
++    entries = history_reader.history(world.history_document)
++    assert {entry.actor for entry in entries} == world.history_actors
++    assert all(entry.timestamp.tzinfo is not None for entry in entries)
++
++    # The visibility probe.
++    assert reader.count_outside_types(world.allowed_types) == world.outside_allowed
+diff --git a/tests/fakes/paperless_world.py b/tests/fakes/paperless_world.py
+new file mode 100644
+index 0000000..ab24c45
+--- /dev/null
++++ b/tests/fakes/paperless_world.py
+@@ -0,0 +1,173 @@
++"""The synthetic paperless world the fake and the loopback server both serve.
++
++It reuses the invented names, amounts and dates of the test environment's seed
++(`testenv/seed/seed_paperless.py`, `PLAN`), so the fake and the testenv describe one
++world, and adds what the seed has no document for: totals that must be skipped, a
++second currency, tags, documents just outside January and February 2026 and one with no
++document type. Everything is invented. Standard library only, so it can be imported
++without the production code.
++"""
++
++from __future__ import annotations
++
++import datetime
++from collections.abc import Mapping
++from dataclasses import dataclass, field
++from types import MappingProxyType
++
++DOCUMENT_TYPES: Mapping[str, int] = MappingProxyType(
++    {"Kontoauszug": 1, "Rechnung": 2, "Gutschrift": 3, "Privat": 4}
++)
++CUSTOM_FIELDS: Mapping[str, tuple[int, str]] = MappingProxyType(
++    {"Betrag": (1, "monetary"), "Rechnungsdatum": (2, "date")}
++)
++MARKET, ENERGY, BANK = 2, 3, 1  # correspondent ids
++
++
++@dataclass(frozen=True)
++class SyntheticDocument:
++    """One document as the test's paperless user sees it.
++
++    ``amounts`` maps a custom field name to its stored value; a field that is not in it
++    is not set on the document. ``history`` is newest first, as paperless gives it, as
++    ``(ISO 8601 timestamp, actor user name or None)``.
++    """
++
++    id: int
++    created: datetime.date
++    document_type: int | None
++    correspondent: int | None = None
++    tags: tuple[int, ...] = ()
++    amounts: Mapping[str, str | None] = field(default_factory=dict)
++    original_checksum: str = "0" * 64
++    history: tuple[tuple[str, str | None], ...] = ()
++    history_allowed: bool = True
++
++
++def _day(month: int, day: int, year: int = 2026) -> datetime.date:
++    return datetime.date(year, month, day)
++
++
++def _checksum(digit: str) -> str:
++    return digit * 64
++
++
++_RECHNUNG = DOCUMENT_TYPES["Rechnung"]
++_GUTSCHRIFT = DOCUMENT_TYPES["Gutschrift"]
++
++BILL_MARKET = SyntheticDocument(
++    id=3,
++    created=_day(1, 2),
++    document_type=_RECHNUNG,
++    correspondent=MARKET,
++    tags=(7, 9),
++    amounts={"Betrag": "EUR42.90", "Rechnungsdatum": "2026-01-02"},
++    original_checksum=_checksum("3"),
++    history=(
++        ("2026-12-03T20:59:18.348718Z", "admin"),
++        ("2026-12-03T20:58:43.240684Z", None),
++        ("2026-12-03T20:58:42.751098Z", "autobook"),
++    ),
++)
++BILL_ENERGY = SyntheticDocument(
++    id=4,
++    created=_day(1, 1),
++    document_type=_RECHNUNG,
++    correspondent=ENERGY,
++    amounts={"Betrag": "EUR59.00", "Rechnungsdatum": "2026-01-10"},
++    original_checksum=_checksum("4"),
++)
++BILL_ENERGY_DUP = SyntheticDocument(
++    id=5,
++    created=_day(1, 1),
++    document_type=_RECHNUNG,
++    correspondent=ENERGY,
++    amounts={"Betrag": "EUR59", "Rechnungsdatum": "2026-01-10"},
++    original_checksum=_checksum("4"),
++)
++BILL_NO_CORR = SyntheticDocument(
++    id=6,
++    created=_day(2, 14),
++    document_type=_RECHNUNG,
++    amounts={"Betrag": "EUR59.00", "Rechnungsdatum": "2026-02-14"},
++    original_checksum=_checksum("6"),
++)
++CREDIT_NOTE = SyntheticDocument(
++    id=7,
++    created=_day(1, 5),
++    document_type=_GUTSCHRIFT,
++    correspondent=MARKET,
++    amounts={"Betrag": "EUR4.90", "Rechnungsdatum": "2026-01-05"},
++    original_checksum=_checksum("7"),
++)
++BILL_USD = SyntheticDocument(
++    id=10,
++    created=_day(2, 28),
++    document_type=_RECHNUNG,
++    correspondent=MARKET,
++    amounts={"Betrag": "USD10.00"},
++    original_checksum=_checksum("a"),
++)
++
++# Documents of a bill type in January and February 2026 whose total must not be guessed.
++UNUSABLE_TOTALS: tuple[tuple[int, Mapping[str, str | None]], ...] = (
++    (20, {}),  # the field is not set
++    (21, {"Betrag": None}),
++    (22, {"Betrag": ""}),
++    (23, {"Betrag": "42.90"}),  # no currency
++    (24, {"Betrag": "EUR42,90"}),  # does not parse
++    (25, {"Betrag": "EUR1.005"}),
++    (26, {"Betrag": "EUR-5.00"}),
++    (27, {"Betrag": "EUR0.00"}),
++)
++EXPECTED_SKIPS: Mapping[str, int] = MappingProxyType(
++    {
++        "missing_total": 3,
++        "no_currency": 1,
++        "unparseable_total": 1,
++        "too_many_decimals": 1,
++        "not_positive": 2,
++    }
++)
++
++# Statements, one document of a type outside the bills, one with no type at all.
++STATEMENT_JAN = SyntheticDocument(
++    id=1, created=_day(1, 31), document_type=DOCUMENT_TYPES["Kontoauszug"], correspondent=BANK
++)
++UNOWNED = SyntheticDocument(id=9, created=_day(1, 15), document_type=DOCUMENT_TYPES["Privat"])
++UNTYPED = SyntheticDocument(id=11, created=_day(1, 20), document_type=None)
++HISTORY_FORBIDDEN = SyntheticDocument(
++    id=12,
++    created=_day(1, 3, year=2025),
++    document_type=_RECHNUNG,
++    history=(("2025-01-03T10:00:00Z", "admin"),),
++    history_allowed=False,
++)
++# Bills one day outside January and February 2026.
++BEFORE_RANGE = SyntheticDocument(
++    id=13, created=_day(12, 31, year=2025), document_type=_RECHNUNG, amounts={"Betrag": "EUR1"}
++)
++AFTER_RANGE = SyntheticDocument(
++    id=14, created=_day(3, 1), document_type=_RECHNUNG, amounts={"Betrag": "EUR2.50"}
++)
++
++DOCUMENTS: tuple[SyntheticDocument, ...] = (
++    STATEMENT_JAN,
++    BILL_MARKET,
++    BILL_ENERGY,
++    BILL_ENERGY_DUP,
++    BILL_NO_CORR,
++    CREDIT_NOTE,
++    UNOWNED,
++    BILL_USD,
++    UNTYPED,
++    HISTORY_FORBIDDEN,
++    BEFORE_RANGE,
++    AFTER_RANGE,
++    *(
++        SyntheticDocument(
++            id=number, created=_day(2, 1), document_type=_RECHNUNG, amounts=amounts
++        )
++        for number, amounts in UNUSABLE_TOTALS
++    ),
++)
+diff --git a/tests/live/test_paperless_client.py b/tests/live/test_paperless_client.py
+new file mode 100644
+index 0000000..ccb59f0
+--- /dev/null
++++ b/tests/live/test_paperless_client.py
+@@ -0,0 +1,164 @@
++"""The paperless read client against the test environment's paperless-ngx 3.3.0.
++
++It reads with the seed's restricted `autobook` token. Synthetic documents only. The
++code under test is imported inside the test bodies, as in `tests/test_paperless.py`.
++"""
++
++# ruff: noqa: PLC0415
++
++from __future__ import annotations
++
++import datetime
++import json
++import os
++import urllib.request
++from pathlib import Path
++from typing import Any
++
++import pytest
++
++pytestmark = [
++    pytest.mark.live_paperless,
++    pytest.mark.skipif(
++        "AUTOBOOK_PAPERLESS_TOKENS" not in os.environ, reason="needs the testenv paperless-ngx"
++    ),
++]
++
++FIRST = datetime.date(2026, 1, 1)
++LAST = datetime.date(2026, 2, 28)
++BILL_TYPES = ("Rechnung", "Gutschrift")
++
++
++@pytest.fixture(scope="module")
++def seed() -> dict[str, Any]:
++    data: dict[str, Any] = json.loads(Path(os.environ["AUTOBOOK_PAPERLESS_TOKENS"]).read_text())
++    return data
++
++
++def _client(token: str) -> Any:
++    from autobook.pipeline.paperless import PaperlessClient
++
++    return PaperlessClient(os.environ["AUTOBOOK_PAPERLESS_URL"], token)
++
++
++def _checksum(seed: dict[str, Any], key: str) -> str:
++    """Read apart from the client, with the admin token, to compare its records with."""
++    request = urllib.request.Request(
++        f"{os.environ['AUTOBOOK_PAPERLESS_URL']}/api/documents/{seed['documents'][key]}/metadata/",
++        headers={
++            "Accept": "application/json; version=10",
++            "Authorization": f"Token {seed['admin']}",
++        },
++    )
++    with urllib.request.urlopen(request, timeout=30) as response:
++        return str(json.load(response)["original_checksum"])
++
++
++def _expected_bills(seed: dict[str, Any]) -> tuple[Any, ...]:
++    from autobook.pipeline.paperless import Bill
++
++    def bill(
++        key: str, cents: int, created: str, correspondent: str | None, document_type: str
++    ) -> Bill:
++        return Bill(
++            document_id=seed["documents"][key],
++            total_cents=cents,
++            currency="EUR",
++            created=datetime.date.fromisoformat(created),
++            correspondent_id=None
++            if correspondent is None
++            else seed["correspondents"][correspondent],
++            document_type_id=seed["document_types"][document_type],
++            tag_ids=(),
++            original_checksum=_checksum(seed, key),
++        )
++
++    market, energy = "Beispielmarkt GmbH", "Muster Energie AG"
++    return (
++        bill("bill_market", 4290, "2026-01-02", market, "Rechnung"),
++        bill("bill_energy", 5900, "2026-01-01", energy, "Rechnung"),
++        bill("bill_energy_dup", 5900, "2026-01-01", energy, "Rechnung"),
++        bill("bill_no_corr", 5900, "2026-02-14", None, "Rechnung"),
++        bill("credit_note", 490, "2026-01-05", market, "Gutschrift"),
++    )
++
++
++def test_the_restricted_user_finds_the_bills_and_no_statement(seed: dict[str, Any]) -> None:
++    result = _client(seed["autobook"]).bills(
++        document_types=BILL_TYPES,
++        created_from=FIRST,
++        created_to=LAST,
++        total_field="Betrag",
++    )
++
++    found = {bill.document_id: bill for bill in result.bills}
++    assert found == {bill.document_id: bill for bill in _expected_bills(seed)}
++    assert len(result.bills) == len(found)
++    assert result.skipped == {}
++    assert not {seed["documents"]["statement_jan"], seed["documents"]["statement_feb"]} & set(
++        found
++    )
++    energy, copy = (found[seed["documents"][k]] for k in ("bill_energy", "bill_energy_dup"))
++    assert energy.document_id != copy.document_id
++    assert energy.original_checksum == copy.original_checksum
++
++
++def test_the_client_follows_paperless_next_links(
++    seed: dict[str, Any], monkeypatch: pytest.MonkeyPatch
++) -> None:
++    from autobook.pipeline import paperless
++
++    # Five bills, two to a page: three pages of paperless's own `next` links.
++    monkeypatch.setattr(paperless, "_PAGE_SIZE", 2)
++    result = _client(seed["autobook"]).bills(
++        document_types=BILL_TYPES,
++        created_from=FIRST,
++        created_to=LAST,
++        total_field="Betrag",
++    )
++
++    assert {bill.document_id for bill in result.bills} == {
++        bill.document_id for bill in _expected_bills(seed)
++    }
++
++
++def test_history_is_read_by_the_owner_and_refused_to_the_restricted_user(
++    seed: dict[str, Any],
++) -> None:
++    from autobook.pipeline.paperless import PaperlessRefusedError
++
++    doc = seed["documents"]["bill_market"]
++
++    actors = {entry.actor for entry in _client(seed["admin"]).history(doc)}
++    assert "admin" in actors
++    # The 3.3.0 rule: history needs `auditlog.view_logentry` and a document that is
++    # unowned or the user's own (testenv/README.md).
++    with pytest.raises(PaperlessRefusedError) as raised:
++        _client(seed["autobook"]).history(doc)
++    assert raised.value.status == 403
++
++
++def test_the_probe_finds_the_one_unowned_private_document(seed: dict[str, Any]) -> None:
++    probe = _client(seed["autobook"]).count_outside_types
++
++    assert probe(("Rechnung", "Gutschrift", "Kontoauszug")) == 1
++
++
++def test_the_live_client_keeps_the_fakes_contract(seed: dict[str, Any]) -> None:
++    from tests.fakes.paperless_contract import ExpectedWorld, assert_reader_contract
++
++    world = ExpectedWorld(
++        bill_types={name: seed["document_types"][name] for name in BILL_TYPES},
++        total_field="Betrag",
++        created_from=FIRST,
++        created_to=LAST,
++        bills=_expected_bills(seed),
++        skipped={},
++        history_document=seed["documents"]["bill_market"],
++        # `None` is paperless's own change when it files the consumed document.
++        history_actors=frozenset({"admin", None}),
++        allowed_types=("Rechnung", "Gutschrift", "Kontoauszug"),
++        outside_allowed=1,
++    )
++
++    assert_reader_contract(_client(seed["autobook"]), _client(seed["admin"]), world)
+diff --git a/tests/live/test_testenv_paperless.py b/tests/live/test_testenv_paperless.py
+index d575d0e..39ffbb6 100644
+--- a/tests/live/test_testenv_paperless.py
++++ b/tests/live/test_testenv_paperless.py
+@@ -119,6 +119,30 @@ def test_custom_field_query_on_a_monetary_amount(seed: dict[str, Any]) -> None:
+     assert docs["bill_market"] not in found
+ 
+ 
++def test_custom_field_query_on_a_date_range(seed: dict[str, Any]) -> None:
++    # The D0 date-field spike: the invoice date a custom field holds can be queried.
++    docs = seed["documents"]
++    # The second range is the two invoice dates themselves: both ends are included.
++    for first, last in (("2026-01-01", "2026-01-09"), ("2026-01-02", "2026-01-05")):
++        query = urllib.parse.quote(json.dumps(["Rechnungsdatum", "range", [first, last]]))
++        page = _get(f"/api/documents/?custom_field_query={query}", seed["autobook"])
++        found = {row["id"] for row in page["results"]}
++        assert found == {docs["bill_market"], docs["credit_note"]}, (first, last)
++
++
++def test_document_list_returns_only_the_named_fields_and_an_absolute_next(
++    seed: dict[str, Any],
++) -> None:
++    page = _get("/api/documents/?fields=id,created&page_size=1", seed["autobook"])
++    assert set(page["results"][0]) == {"id", "created"}
++    assert page["next"].startswith(os.environ["AUTOBOOK_PAPERLESS_URL"] + "/api/documents/?")
++
++
++def test_restricted_user_finds_only_the_granted_document_types(seed: dict[str, Any]) -> None:
++    found = _get("/api/document_types/", seed["autobook"])["results"]
++    assert {row["name"] for row in found} == {"Kontoauszug", "Rechnung", "Gutschrift"}
++
++
+ def test_document_history_names_the_human_actor(seed: dict[str, Any]) -> None:
+     doc = seed["documents"]["bill_market"]
+     history = _get(f"/api/documents/{doc}/history/", seed["admin"])
+diff --git a/tests/test_paperless.py b/tests/test_paperless.py
+new file mode 100644
+index 0000000..b1521c4
+--- /dev/null
++++ b/tests/test_paperless.py
+@@ -0,0 +1,951 @@
++"""The paperless read client (`autobook.pipeline.paperless`) and its fake.
++
++No Docker and no network beyond loopback: the tests start HTTP servers on 127.0.0.1
++that answer in the shapes of paperless-ngx's REST API v10, with synthetic data only
++(`tests/fakes/paperless_world.py`). What the real 3.3.0 does is checked in
++`tests/live/test_paperless_client.py`.
++
++The module under test and the fake are imported inside the test bodies, so that
++without them each test fails on its own instead of the module failing to collect.
++"""
++
++# The imports of the code under test sit in the test bodies and their helpers (below).
++# ruff: noqa: PLC0415
++
++from __future__ import annotations
++
++import datetime
++import decimal
++import json
++import logging
++import socket
++import threading
++import time
++import traceback
++import urllib.parse
++from collections.abc import Callable, Iterator
++from dataclasses import dataclass, field
++from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
++from pathlib import Path
++from typing import Any
++
++import pytest
++
++from tests.fakes import paperless_world as world
++
++TOKEN = "synthetic-token-0123456789abcdef"  # noqa: S105 - invented
++TITLE = "SYNTHETIC-TITLE"
++CONTENT = "SYNTHETIC-CONTENT"
++# What no exception and no log record may ever hold.
++FORBIDDEN = (TOKEN, TITLE, CONTENT)
++ACCEPT = "application/json; version=10"
++BILL_TYPES = ("Rechnung", "Gutschrift")
++ALLOWED_TYPES = ("Rechnung", "Gutschrift", "Kontoauszug")
++FIRST = datetime.date(2026, 1, 1)
++LAST = datetime.date(2026, 2, 28)
++
++
++# --- the loopback paperless -------------------------------------------------------
++
++
++@dataclass
++class Reply:
++    status: int = 200
++    body: bytes = b""
++    headers: dict[str, str] = field(default_factory=dict)
++    raw: bytes | None = None  # sent as it is, instead of an HTTP response
++    delay: float = 0.0
++
++
++def _json_reply(value: object) -> Reply:
++    return Reply(body=json.dumps(value).encode(), headers={"Content-Type": "application/json"})
++
++
++@dataclass(frozen=True)
++class Request:
++    method: str
++    path: str
++    query: dict[str, str]
++    headers: dict[str, str]
++
++
++class _Server(ThreadingHTTPServer):
++    loopback: Loopback
++
++
++class _Handler(BaseHTTPRequestHandler):
++    server: _Server
++
++    def _serve(self) -> None:
++        url = urllib.parse.urlsplit(self.path)
++        query = dict(urllib.parse.parse_qsl(url.query, keep_blank_values=True))
++        request = Request(self.command, url.path, query, dict(self.headers.items()))
++        loopback = self.server.loopback
++        loopback.requests.append(request)
++        reply = loopback.override(request) or loopback.paperless(request)
++        time.sleep(reply.delay)
++        if reply.raw is not None:
++            self.wfile.write(reply.raw)
++            self.close_connection = True
++            return
++        self.send_response(reply.status)
++        for name, value in reply.headers.items():
++            self.send_header(name, value)
++        self.send_header("Content-Length", str(len(reply.body)))
++        self.end_headers()
++        self.wfile.write(reply.body)
++
++    # Every method is recorded, so a request that is not a GET cannot go unseen.
++    do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = _serve
++
++    def log_message(self, format: str, *args: Any) -> None:
++        pass
++
++
++class Loopback:
++    """A paperless-ngx over the synthetic world, on a free port of 127.0.0.1."""
++
++    page_size = 7  # small, so the bill query needs two pages
++
++    def __init__(self) -> None:
++        self.requests: list[Request] = []
++        self.override: Callable[[Request], Reply | None] = lambda request: None
++        self.audit_log_enabled = True
++        self.prefix = ""
++        self._server = _Server(("127.0.0.1", 0), _Handler)
++        self._server.loopback = self
++        self.port = self._server.server_address[1]
++        self.url = f"http://127.0.0.1:{self.port}"
++        self._thread = threading.Thread(
++            target=self._server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
++        )
++        self._thread.start()
++
++    def close(self) -> None:
++        self._server.shutdown()
++        self._server.server_close()
++        self._thread.join()
++
++    def paperless(self, request: Request) -> Reply:
++        api = f"{self.prefix}/api/"
++        route = request.path.removeprefix(api) if request.path.startswith(api) else ""
++        reply = Reply(404)
++        match route.strip("/").split("/"):
++            case ["document_types"]:
++                reply = self._named(request, dict(world.DOCUMENT_TYPES), {})
++            case ["custom_fields"]:
++                ids = {name: number for name, (number, _) in world.CUSTOM_FIELDS.items()}
++                kinds = {
++                    name: {"data_type": kind} for name, (_, kind) in world.CUSTOM_FIELDS.items()
++                }
++                reply = self._named(request, ids, kinds)
++            case ["documents"]:
++                reply = self._documents(request)
++            case ["documents", number, "metadata"]:
++                reply = self._metadata(int(number))
++            case ["documents", number, "history"]:
++                reply = self._history(int(number))
++        return reply
++
++    def _named(
++        self, request: Request, ids: dict[str, int], more: dict[str, dict[str, str]]
++    ) -> Reply:
++        wanted = request.query.get("name__iexact", "").casefold()
++        results = [
++            {"id": number, "name": name, **more.get(name, {})}
++            for name, number in ids.items()
++            if not wanted or name.casefold() == wanted
++        ]
++        return _json_reply({"count": len(results), "next": None, "results": results})
++
++    def _documents(self, request: Request) -> Reply:
++        query = request.query
++        found = sorted(world.DOCUMENTS, key=lambda document: document.id)
++        if "document_type__id__in" in query:
++            wanted = {int(n) for n in query["document_type__id__in"].split(",")}
++            found = [d for d in found if d.document_type in wanted]
++        if "document_type__id__none" in query:
++            unwanted = {int(n) for n in query["document_type__id__none"].split(",")}
++            found = [d for d in found if d.document_type not in unwanted]
++        if "created__gte" in query:
++            first = datetime.date.fromisoformat(query["created__gte"])
++            found = [d for d in found if d.created >= first]
++        if "created__lte" in query:
++            last = datetime.date.fromisoformat(query["created__lte"])
++            found = [d for d in found if d.created <= last]
++        size = min(int(query.get("page_size", "25")), self.page_size)
++        page = int(query.get("page", "1"))
++        link = None
++        if page * size < len(found):
++            following = urllib.parse.urlencode({**query, "page": str(page + 1)})
++            link = f"{self.url}{request.path}?{following}"
++        rows = []
++        for document in found[(page - 1) * size : page * size]:
++            row: dict[str, object] = {
++                "id": document.id,
++                "title": f"{TITLE}-{document.id}",
++                "content": f"{CONTENT}-{document.id}",
++                "created": document.created.isoformat(),
++                "correspondent": document.correspondent,
++                "document_type": document.document_type,
++                "tags": list(document.tags),
++                "custom_fields": [
++                    {"field": world.CUSTOM_FIELDS[name][0], "value": value}
++                    for name, value in document.amounts.items()
++                ],
++            }
++            if "fields" in query:
++                row = {key: row[key] for key in query["fields"].split(",")}
++            rows.append(row)
++        return _json_reply({"count": len(found), "next": link, "results": rows})
++
++    def _metadata(self, number: int) -> Reply:
++        for document in world.DOCUMENTS:
++            if document.id == number:
++                return _json_reply(
++                    {
++                        "original_checksum": document.original_checksum,
++                        "original_filename": f"{TITLE}-{number}.pdf",
++                    }
++                )
++        return Reply(404)
++
++    def _history(self, number: int) -> Reply:
++        if not self.audit_log_enabled:
++            return Reply(400, b"Audit log is disabled")
++        for document in world.DOCUMENTS:
++            if document.id != number:
++                continue
++            if not document.history_allowed:
++                return Reply(403, b"Insufficient permissions")
++            return _json_reply(
++                [
++                    {
++                        "id": position,
++                        "timestamp": when,
++                        "action": "update",
++                        "changes": {"title": [TITLE, TITLE], "content": [CONTENT, CONTENT]},
++                        "actor": None if actor is None else {"id": 2, "username": actor},
++                    }
++                    for position, (when, actor) in enumerate(document.history)
++                ]
++            )
++        return Reply(404)
++
++
++@pytest.fixture
++def server() -> Iterator[Loopback]:
++    loopback = Loopback()
++    yield loopback
++    loopback.close()
++
++
++@pytest.fixture
++def elsewhere() -> Iterator[Loopback]:
++    """A second origin, which must never be sent the token."""
++    loopback = Loopback()
++    yield loopback
++    loopback.close()
++
++
++# --- helpers; the production code is imported inside them, from test bodies -------
++
++
++def _client(url: str, **options: Any) -> Any:
++    from autobook.pipeline.paperless import PaperlessClient
++
++    return PaperlessClient(url, TOKEN, **options)
++
++
++def _bills(reader: Any, **changes: Any) -> Any:
++    arguments: dict[str, Any] = {
++        "document_types": BILL_TYPES,
++        "created_from": FIRST,
++        "created_to": LAST,
++        "total_field": "Betrag",
++    }
++    return reader.bills(**(arguments | changes))
++
++
++def _expected_bills() -> tuple[Any, ...]:
++    from autobook.pipeline.paperless import Bill
++
++    def bill(
++        number: int,
++        cents: int,
++        currency: str,
++        created: str,
++        correspondent: int | None,
++        document_type: int,
++        checksum: str,
++        tags: tuple[int, ...] = (),
++    ) -> Bill:
++        return Bill(
++            document_id=number,
++            total_cents=cents,
++            currency=currency,
++            created=datetime.date.fromisoformat(created),
++            correspondent_id=correspondent,
++            document_type_id=document_type,
++            tag_ids=tags,
++            original_checksum=checksum * 64,
++        )
++
++    return (
++        bill(3, 4290, "EUR", "2026-01-02", 2, 2, "3", (7, 9)),
++        bill(4, 5900, "EUR", "2026-01-01", 3, 2, "4"),
++        bill(5, 5900, "EUR", "2026-01-01", 3, 2, "4"),
++        bill(6, 5900, "EUR", "2026-02-14", None, 2, "6"),
++        bill(7, 490, "EUR", "2026-01-05", 2, 3, "7"),
++        bill(10, 1000, "USD", "2026-02-28", 2, 2, "a"),
++    )
++
++
++def _expected_world() -> Any:
++    from autobook.pipeline.paperless import SkipReason
++    from tests.fakes.paperless_contract import ExpectedWorld
++
++    return ExpectedWorld(
++        bill_types={name: world.DOCUMENT_TYPES[name] for name in BILL_TYPES},
++        total_field="Betrag",
++        created_from=FIRST,
++        created_to=LAST,
++        bills=_expected_bills(),
++        skipped={SkipReason(reason): count for reason, count in world.EXPECTED_SKIPS.items()},
++        history_document=world.BILL_MARKET.id,
++        history_actors=frozenset({"admin", "autobook", None}),
++        allowed_types=ALLOWED_TYPES,
++        outside_allowed=2,  # the unowned `Privat` document and the one with no type
++    )
++
++
++def _assert_leaks_nothing(error: BaseException, caplog: pytest.LogCaptureFixture) -> None:
++    # The traceback includes chained exceptions that were not suppressed.
++    text = "".join(traceback.format_exception(error)) + repr(error) + caplog.text
++    text += "".join(repr(record.__dict__) for record in caplog.records)
++    for forbidden in FORBIDDEN:
++        assert forbidden not in text
++
++
++def _assert_never_sent_the_token(loopback: Loopback) -> None:
++    assert not [r for r in loopback.requests if "Authorization" in r.headers]
++    assert loopback.requests == []
++
++
++# --- (1) the bill query ------------------------------------------------------------
++
++
++def test_bill_query_returns_the_planted_records_from_both_pages(server: Loopback) -> None:
++    result = _bills(_client(server.url))
++
++    assert sorted(result.bills, key=lambda b: b.document_id) == list(_expected_bills())
++    assert all(type(bill.total_cents) is int for bill in result.bills)
++    pages = [r.query.get("page", "1") for r in server.requests if r.path == "/api/documents/"]
++    assert pages == ["1", "2"]
++    # Checksums are read from each bill's metadata, at the current version, and only
++    # for a document that becomes a record.
++    metadata = [r for r in server.requests if r.path.endswith("/metadata/")]
++    assert sorted(int(r.path.split("/")[3]) for r in metadata) == [3, 4, 5, 6, 7, 10]
++    assert all(r.query == {} for r in metadata)
++
++
++def test_bill_query_resolves_names_ignoring_case(server: Loopback) -> None:
++    result = _bills(
++        _client(server.url + "/"),
++        document_types=("rechnung", "GUTSCHRIFT"),
++        total_field="betrag",
++    )
++
++    assert len(result.bills) == len(_expected_bills())
++
++
++def test_a_base_url_with_a_path_prefix_keeps_it(server: Loopback) -> None:
++    server.prefix = "/paperless"
++
++    result = _bills(_client(f"{server.url}/paperless/"))
++
++    assert len(result.bills) == len(_expected_bills())
++    assert all(r.path.startswith("/paperless/api/") for r in server.requests)
++
++
++# --- (2) totals that are not guessed -----------------------------------------------
++
++
++def test_documents_without_a_usable_total_are_counted_by_reason(server: Loopback) -> None:
++    from autobook.pipeline.paperless import SkipReason
++
++    result = _bills(_client(server.url))
++
++    unusable = {number for number, _ in world.UNUSABLE_TOTALS}
++    assert not unusable & {bill.document_id for bill in result.bills}
++    assert result.skipped == {
++        SkipReason.MISSING: 3,
++        SkipReason.NO_CURRENCY: 1,
++        SkipReason.UNPARSEABLE: 1,
++        SkipReason.TOO_MANY_DECIMALS: 1,
++        SkipReason.NOT_POSITIVE: 2,
++    }
++    assert sum(result.skipped.values()) == len(unusable)
++
++
++@pytest.mark.parametrize(
++    ("value", "expected"),
++    [
++        ("EUR42.90", (4290, "EUR")),
++        ("EUR59", (5900, "EUR")),
++        ("EUR4.9", (490, "EUR")),
++        ("USD10.00", (1000, "USD")),
++        ("CHF0.01", (1, "CHF")),
++        ("EUR999999999999999.99", (99999999999999999, "EUR")),
++    ],
++)
++def test_a_prefixed_total_becomes_exact_cents(value: str, expected: tuple[int, str]) -> None:
++    from autobook.pipeline.paperless import parse_total
++
++    with decimal.localcontext(prec=3):  # a caller's context must not round the cents
++        assert parse_total(value) == expected
++
++
++@pytest.mark.parametrize(
++    ("value", "reason"),
++    [
++        (None, "missing_total"),
++        ("", "missing_total"),
++        ("42.90", "no_currency"),
++        ("-5", "no_currency"),
++        ("EUR1.005", "too_many_decimals"),
++        ("EUR1.500", "too_many_decimals"),
++        ("EUR-5.00", "not_positive"),
++        ("EUR0", "not_positive"),
++        ("EUR-0.00", "not_positive"),
++        ("EUR", "unparseable_total"),
++        ("EUR 42.90", "unparseable_total"),
++        ("EUR42,90", "unparseable_total"),
++        ("EUR1_000", "unparseable_total"),
++        ("EUR1e3", "unparseable_total"),
++        ("EURNaN", "unparseable_total"),
++        ("EURInfinity", "unparseable_total"),
++        ("eur42.90", "unparseable_total"),
++        ("42.90 EUR", "unparseable_total"),
++        ("EUR42.90\n", "unparseable_total"),
++        ("EUR٤٢", "unparseable_total"),  # Arabic-Indic digits
++        (42, "unparseable_total"),
++    ],
++)
++def test_a_total_that_would_have_to_be_guessed_is_a_reason(value: object, reason: str) -> None:
++    from autobook.pipeline.paperless import SkipReason, parse_total
++
++    assert parse_total(value) is SkipReason(reason)
++
++
++# --- (3) read-only, and bound to one origin ----------------------------------------
++
++
++def test_every_request_is_an_authenticated_get_for_metadata_only(
++    server: Loopback, caplog: pytest.LogCaptureFixture
++) -> None:
++    caplog.set_level(logging.DEBUG)
++    client = _client(server.url)
++
++    results = (
++        _bills(client),
++        client.history(world.BILL_MARKET.id),
++        client.count_outside_types(ALLOWED_TYPES),
++    )
++
++    assert len(server.requests) > 10
++    for request in server.requests:
++        assert request.method == "GET"
++        assert request.headers["Authorization"] == f"Token {TOKEN}"
++        assert request.headers["Accept"] == ACCEPT
++    for request in server.requests:
++        if request.path == "/api/documents/":
++            fields = set(request.query["fields"].split(","))
++            assert fields <= {
++                "id",
++                "created",
++                "correspondent",
++                "document_type",
++                "custom_fields",
++                "tags",
++            }
++    # Neither the records nor the log hold a title, content or the token.
++    for forbidden in FORBIDDEN:
++        assert forbidden not in repr(results)
++        assert forbidden not in caplog.text
++
++
++@pytest.mark.parametrize(
++    "other_origin",
++    [
++        "http://127.0.0.1:{elsewhere}",  # another port
++        "http://localhost:{server}",  # another host name
++        "https://127.0.0.1:{server}",  # another scheme
++        "//127.0.0.1:{elsewhere}",  # scheme-relative
++        "http://127.0.0.1:{server}@127.0.0.1:{elsewhere}",  # looks like the origin
++    ],
++)
++def test_a_next_link_to_another_origin_is_not_followed(
++    server: Loopback,
++    elsewhere: Loopback,
++    other_origin: str,
++    caplog: pytest.LogCaptureFixture,
++) -> None:
++    from autobook.pipeline.paperless import PaperlessError
++
++    caplog.set_level(logging.DEBUG)
++    link = other_origin.format(server=server.port, elsewhere=elsewhere.port)
++
++    def override(request: Request) -> Reply | None:
++        if request.path != "/api/documents/":
++            return None
++        return _json_reply({"count": 2, "next": f"{link}/api/documents/?p=2", "results": []})
++
++    server.override = override
++    client = _client(server.url)
++
++    with pytest.raises(PaperlessError) as raised:
++        _bills(client)
++
++    _assert_never_sent_the_token(elsewhere)
++    assert [r.path for r in server.requests].count("/api/documents/") == 1
++    _assert_leaks_nothing(raised.value, caplog)
++
++
++@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
++@pytest.mark.parametrize("path", ["/api/document_types/", "/metadata/", "/history/"])
++def test_a_redirect_to_another_origin_is_not_followed(
++    server: Loopback,
++    elsewhere: Loopback,
++    status: int,
++    path: str,
++    caplog: pytest.LogCaptureFixture,
++) -> None:
++    from autobook.pipeline.paperless import PaperlessRefusedError
++
++    caplog.set_level(logging.DEBUG)
++
++    def override(request: Request) -> Reply | None:
++        if not request.path.endswith(path):
++            return None
++        return Reply(status, headers={"Location": elsewhere.url + request.path})
++
++    server.override = override
++    client = _client(server.url)
++
++    def call() -> object:
++        if path == "/history/":
++            return client.history(world.BILL_MARKET.id)
++        return _bills(client)
++
++    with pytest.raises(PaperlessRefusedError) as raised:
++        call()
++
++    assert raised.value.status == status
++    _assert_never_sent_the_token(elsewhere)
++    _assert_leaks_nothing(raised.value, caplog)
++
++
++def test_proxy_variables_do_not_divert_the_token(
++    server: Loopback, elsewhere: Loopback, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    for name in ("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"):
++        monkeypatch.setenv(name, elsewhere.url)
++    monkeypatch.delenv("no_proxy", raising=False)
++    monkeypatch.delenv("NO_PROXY", raising=False)
++
++    result = _bills(_client(server.url))
++
++    assert len(result.bills) == len(_expected_bills())
++    _assert_never_sent_the_token(elsewhere)
++
++
++def test_pagination_that_loops_is_an_error(server: Loopback) -> None:
++    from autobook.pipeline.paperless import PaperlessError
++
++    def override(request: Request) -> Reply | None:
++        if request.path != "/api/documents/":
++            return None
++        again = f"{server.url}{request.path}?{urllib.parse.urlencode(request.query)}"
++        return _json_reply({"count": 1, "next": again, "results": []})
++
++    server.override = override
++
++    with pytest.raises(PaperlessError):
++        _bills(_client(server.url))
++
++    assert [r.path for r in server.requests].count("/api/documents/") == 1
++
++
++def test_a_document_outside_the_query_is_an_error(server: Loopback) -> None:
++    from autobook.pipeline.paperless import PaperlessError
++
++    def override(request: Request) -> Reply | None:
++        if request.path != "/api/documents/":
++            return None
++        request.query.pop("created__gte")  # as if paperless ignored the filter
++        return server.paperless(request)
++
++    server.override = override
++
++    with pytest.raises(PaperlessError):
++        _bills(_client(server.url), created_from=datetime.date(2026, 1, 2))
++
++
++# --- (4) failures say what happened and leak nothing -------------------------------
++
++
++def test_a_closed_port_is_unreachable(caplog: pytest.LogCaptureFixture) -> None:
++    from autobook.pipeline.paperless import (
++        PaperlessRefusedError,
++        PaperlessUnreachableError,
++    )
++
++    caplog.set_level(logging.DEBUG)
++    with socket.socket() as probe:
++        probe.bind(("127.0.0.1", 0))
++        port = probe.getsockname()[1]
++    client = _client(f"http://127.0.0.1:{port}")
++
++    calls: tuple[Callable[[], object], ...] = (
++        lambda: _bills(client),
++        lambda: client.history(3),
++        lambda: client.count_outside_types(ALLOWED_TYPES),
++    )
++    for call in calls:
++        with pytest.raises(PaperlessUnreachableError) as raised:
++            call()
++        assert not isinstance(raised.value, PaperlessRefusedError)
++        _assert_leaks_nothing(raised.value, caplog)
++
++
++@pytest.mark.parametrize(
++    "broken",
++    [
++        Reply(raw=f"{TITLE} {CONTENT} {TOKEN} is not a status line\r\n\r\n".encode()),
++        Reply(raw=b""),
++        Reply(delay=1.0),
++    ],
++    ids=["not-http", "closed", "timeout"],
++)
++def test_no_usable_http_answer_is_unreachable(
++    server: Loopback, broken: Reply, caplog: pytest.LogCaptureFixture
++) -> None:
++    from autobook.pipeline.paperless import PaperlessUnreachableError
++
++    caplog.set_level(logging.DEBUG)
++    server.override = lambda request: broken
++
++    with pytest.raises(PaperlessUnreachableError) as raised:
++        _bills(_client(server.url, timeout=0.2))
++
++    _assert_leaks_nothing(raised.value, caplog)
++
++
++@pytest.mark.parametrize("status", [400, 401, 403, 404, 500, 503])
++@pytest.mark.parametrize("path", ["/api/custom_fields/", "/api/documents/", "/metadata/"])
++def test_an_error_status_is_refused_and_named(
++    server: Loopback, status: int, path: str, caplog: pytest.LogCaptureFixture
++) -> None:
++    from autobook.pipeline.paperless import (
++        PaperlessRefusedError,
++        PaperlessUnreachableError,
++    )
++
++    caplog.set_level(logging.DEBUG)
++    echo = f"{TOKEN} {TITLE} {CONTENT}".encode()
++
++    def override(request: Request) -> Reply | None:
++        matches = request.path == path or (path == "/metadata/" and request.path.endswith(path))
++        return Reply(status, echo) if matches else None
++
++    server.override = override
++
++    with pytest.raises(PaperlessRefusedError) as raised:
++        _bills(_client(server.url))
++
++    assert raised.value.status == status
++    assert str(status) in str(raised.value)
++    assert not isinstance(raised.value, PaperlessUnreachableError)
++    _assert_leaks_nothing(raised.value, caplog)
++
++
++@pytest.mark.parametrize(
++    "changes",
++    [
++        {"document_types": ("Rechnung", "Gibtsnicht")},
++        {"document_types": ()},
++        {"document_types": ("",)},
++        {"total_field": "Gibtsnicht"},
++        {"total_field": "Rechnungsdatum"},  # not a monetary field
++    ],
++)
++def test_a_name_that_does_not_fit_is_a_configuration_error(
++    server: Loopback, changes: dict[str, Any], caplog: pytest.LogCaptureFixture
++) -> None:
++    from autobook.pipeline.paperless import PaperlessConfigurationError
++
++    caplog.set_level(logging.DEBUG)
++
++    with pytest.raises(PaperlessConfigurationError) as raised:
++        _bills(_client(server.url), **changes)
++
++    assert "/api/documents/" not in [r.path for r in server.requests]
++    assert "Gibtsnicht" not in str(raised.value)  # located, never echoed
++    _assert_leaks_nothing(raised.value, caplog)
++
++
++@pytest.mark.parametrize(
++    "body",
++    [
++        f"<html>{TITLE} {CONTENT} {TOKEN}</html>",
++        json.dumps([TITLE, CONTENT]),
++        json.dumps({"results": [{"id": TITLE}], "next": None}),
++        json.dumps(
++            {
++                "results": [
++                    {
++                        "id": 3,
++                        "created": CONTENT,
++                        "correspondent": None,
++                        "document_type": 2,
++                        "tags": [],
++                        "custom_fields": [],
++                    }
++                ],
++                "next": None,
++            }
++        ),
++    ],
++    ids=["html", "not-a-page", "bad-id", "bad-date"],
++)
++def test_an_answer_that_is_not_v10_is_an_error_that_quotes_none_of_it(
++    server: Loopback, body: str, caplog: pytest.LogCaptureFixture
++) -> None:
++    from autobook.pipeline.paperless import PaperlessError
++
++    caplog.set_level(logging.DEBUG)
++
++    def override(request: Request) -> Reply | None:
++        return Reply(body=body.encode()) if request.path == "/api/documents/" else None
++
++    server.override = override
++
++    with pytest.raises(PaperlessError) as raised:
++        _bills(_client(server.url))
++
++    _assert_leaks_nothing(raised.value, caplog)
++
++
++@pytest.mark.parametrize(
++    ("url", "token"),
++    [
++        ("ftp://127.0.0.1", TOKEN),
++        ("paperless:8000", TOKEN),
++        ("http://", TOKEN),
++        ("http://127.0.0.1:99999", TOKEN),
++        ("http://[", TOKEN),
++        (f"http://user:{TOKEN}@127.0.0.1", TOKEN),
++        (f"http://127.0.0.1/?token={TOKEN}", TOKEN),
++        ("http://127.0.0.1", ""),
++        ("http://127.0.0.1", f"{TOKEN}\n"),
++        ("http://127.0.0.1", f"{TOKEN}\r\nX-Injected: 1"),
++        ("http://127.0.0.1", f"{TOKEN} x"),
++        ("http://127.0.0.1", f"{TOKEN}é"),
++    ],
++)
++def test_an_unusable_url_or_token_is_refused_without_echo(
++    url: str, token: str, caplog: pytest.LogCaptureFixture
++) -> None:
++    from autobook.pipeline.paperless import PaperlessClient, PaperlessConfigurationError
++
++    caplog.set_level(logging.DEBUG)
++
++    with pytest.raises(PaperlessConfigurationError) as raised:
++        PaperlessClient(url, token)
++
++    _assert_leaks_nothing(raised.value, caplog)
++
++
++# --- (5) document history -----------------------------------------------------------
++
++
++def test_history_keeps_the_order_and_names_the_actor_or_none(server: Loopback) -> None:
++    from autobook.pipeline.paperless import HistoryEntry
++
++    entries = _client(server.url).history(world.BILL_MARKET.id)
++
++    utc = datetime.UTC
++    assert entries == (
++        HistoryEntry(datetime.datetime(2026, 12, 3, 20, 59, 18, 348718, utc), "admin"),
++        HistoryEntry(datetime.datetime(2026, 12, 3, 20, 58, 43, 240684, utc), None),
++        HistoryEntry(datetime.datetime(2026, 12, 3, 20, 58, 42, 751098, utc), "autobook"),
++    )
++
++
++def test_a_disabled_audit_log_is_not_a_refusal(
++    server: Loopback, caplog: pytest.LogCaptureFixture
++) -> None:
++    from autobook.pipeline.paperless import AuditLogDisabledError, PaperlessRefusedError
++
++    caplog.set_level(logging.DEBUG)
++    server.audit_log_enabled = False
++
++    with pytest.raises(AuditLogDisabledError) as raised:
++        _client(server.url).history(world.BILL_MARKET.id)
++
++    assert not isinstance(raised.value, PaperlessRefusedError)
++    _assert_leaks_nothing(raised.value, caplog)
++
++
++def test_forbidden_history_is_a_refusal_and_not_a_disabled_log(
++    server: Loopback, caplog: pytest.LogCaptureFixture
++) -> None:
++    from autobook.pipeline.paperless import AuditLogDisabledError, PaperlessRefusedError
++
++    caplog.set_level(logging.DEBUG)
++
++    with pytest.raises(PaperlessRefusedError) as raised:
++        _client(server.url).history(world.HISTORY_FORBIDDEN.id)
++
++    assert raised.value.status == 403
++    assert not isinstance(raised.value, AuditLogDisabledError)
++    _assert_leaks_nothing(raised.value, caplog)
++
++
++def test_another_bad_request_for_history_is_a_refusal(server: Loopback) -> None:
++    from autobook.pipeline.paperless import PaperlessRefusedError
++
++    server.override = lambda request: Reply(400, b'{"detail": "something else"}')
++
++    with pytest.raises(PaperlessRefusedError) as raised:
++        _client(server.url).history(world.BILL_MARKET.id)
++
++    assert raised.value.status == 400
++
++
++# --- (6) the visibility probe -------------------------------------------------------
++
++
++def test_the_probe_counts_documents_of_other_types_and_of_none(server: Loopback) -> None:
++    client = _client(server.url)
++
++    # The unowned `Privat` document and the document with no type.
++    assert client.count_outside_types(ALLOWED_TYPES) == 2
++    assert client.count_outside_types((*ALLOWED_TYPES, "Privat")) == 1
++    assert client.count_outside_types(()) == len(world.DOCUMENTS)
++
++
++def test_the_probe_with_an_unknown_name_is_a_configuration_error(server: Loopback) -> None:
++    from autobook.pipeline.paperless import PaperlessConfigurationError
++
++    with pytest.raises(PaperlessConfigurationError):
++        _client(server.url).count_outside_types((*ALLOWED_TYPES, "Gibtsnicht"))
++
++
++# --- (7) the token from the Secret Service -------------------------------------------
++
++PAPERLESS_URL = "http://paperless.invalid:8000"
++
++
++def _stub_secret_tool(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: str | None
++) -> Path:
++    """Make ``PATH`` hold nothing but a stub ``secret-tool`` (or nothing at all)."""
++    bin_dir = tmp_path / "bin"
++    bin_dir.mkdir()
++    if script is not None:
++        stub = bin_dir / "secret-tool"
++        stub.write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
++        stub.chmod(0o755)
++    monkeypatch.setenv("PATH", str(bin_dir))
++    return bin_dir
++
++
++@pytest.mark.parametrize("base_url", [PAPERLESS_URL, PAPERLESS_URL + "/"])
++@pytest.mark.parametrize("newline", ["\\n", ""])
++def test_the_token_is_looked_up_with_the_pinned_attributes(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, base_url: str, newline: str
++) -> None:
++    from autobook.pipeline.paperless import lookup_token
++
++    seen = tmp_path / "argv"
++    script = f"""
++for argument in "$@"; do printf '%s\\n' "$argument"; done > '{seen}'
++[ "$#" -eq 5 ] && [ "$*" = 'lookup service autobook paperless {PAPERLESS_URL}' ] || exit 3
++printf '%s{newline}' '{TOKEN}'
++"""
++    _stub_secret_tool(tmp_path, monkeypatch, script)
++
++    assert lookup_token(base_url) == TOKEN
++    assert seen.read_text(encoding="utf-8").splitlines() == [
++        "lookup",
++        "service",
++        "autobook",
++        "paperless",
++        PAPERLESS_URL,
++    ]
++
++
++@pytest.mark.parametrize(
++    "script",
++    [
++        "exit 1",  # no such entry
++        "exit 0",
++        f"printf '%s' '{TOKEN}' >&2; exit 1",
++        f"printf '%s' '{TOKEN}'; exit 1",
++        f"printf '\\377%s' '{TOKEN}'",  # not text
++        f"printf '%s' '{TOKEN}'; exec /bin/sleep 5",
++        None,  # secret-tool is not installed
++    ],
++    ids=["no-entry", "empty", "stderr", "stdout", "binary", "timeout", "not-installed"],
++)
++def test_a_token_that_cannot_be_read_is_an_error_without_it(
++    tmp_path: Path,
++    monkeypatch: pytest.MonkeyPatch,
++    script: str | None,
++    caplog: pytest.LogCaptureFixture,
++) -> None:
++    from autobook.pipeline import paperless
++
++    caplog.set_level(logging.DEBUG)
++    monkeypatch.setattr(paperless, "_SECRET_TIMEOUT_SECONDS", 0.5)
++    _stub_secret_tool(tmp_path, monkeypatch, script)
++
++    with pytest.raises(paperless.PaperlessSecretError) as raised:
++        paperless.lookup_token(PAPERLESS_URL)
++
++    _assert_leaks_nothing(raised.value, caplog)
++
++
++# --- (8) the fake keeps the live contract ---------------------------------------------
++
++
++def test_the_fake_keeps_the_contract() -> None:
++    from autobook.pipeline.paperless import PaperlessReader
++    from tests.fakes.paperless import FakePaperless
++    from tests.fakes.paperless_contract import assert_reader_contract
++
++    fake: PaperlessReader = FakePaperless(world.DOCUMENTS)
++
++    assert_reader_contract(fake, fake, _expected_world())
++
++
++def test_the_live_client_keeps_the_same_contract(server: Loopback) -> None:
++    from autobook.pipeline.paperless import PaperlessReader
++    from tests.fakes.paperless_contract import assert_reader_contract
++
++    client: PaperlessReader = _client(server.url)
++
++    assert_reader_contract(client, client, _expected_world())
++
++
++def test_the_fake_refuses_history_as_the_client_does() -> None:
++    from autobook.pipeline.paperless import AuditLogDisabledError, PaperlessRefusedError
++    from tests.fakes.paperless import FakePaperless
++
++    with pytest.raises(PaperlessRefusedError) as raised:
++        FakePaperless(world.DOCUMENTS).history(world.HISTORY_FORBIDDEN.id)
++    assert raised.value.status == 403
++    with pytest.raises(AuditLogDisabledError):
++        FakePaperless(world.DOCUMENTS, audit_log_enabled=False).history(world.BILL_MARKET.id)
+diff --git a/tests/test_skeleton.py b/tests/test_skeleton.py
+index 7daa1f8..62ee346 100644
+--- a/tests/test_skeleton.py
++++ b/tests/test_skeleton.py
+@@ -24,6 +24,7 @@ IMPLEMENTED = {
+     "autobook.book.reader",
+     "autobook.pipeline.classifier",
+     "autobook.pipeline.normaliser",
++    "autobook.pipeline.paperless",
+     "autobook.pipeline.trial",
+ }
+ 

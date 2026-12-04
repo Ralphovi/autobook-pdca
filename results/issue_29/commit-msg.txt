@@ -1,0 +1,39 @@
+feat(pipeline): linkage backtest measures what linked bills resolve
+
+Proposal 0002 is accepted or reworked on one question: do the bills in
+paperless resolve a meaningful share of the bank rows the classifier
+cannot book? Until now nothing measured it. trial.py listed the linkage
+backtest as still to come.
+
+`python -m autobook.pipeline.trial linkage` now answers it on a corpus
+export. It reads paperless read-only and matches the rows against the
+bills one calendar month at a time, as a monthly run would. A bill paired
+in an earlier month is not offered again. The report gives the paired,
+ambiguous and unmatched counts and rates, per month and in total. It also
+gives the lag between payment and bill date, the documents the reader
+skipped and the duplicates it dropped, and how many documents lie outside
+the configured types. Its residual block counts the rows the kNN abstains
+on, month by month as the backtest tests them, and how many of those gain
+a bill. It splits them by whether the bill's correspondent agrees with the
+row, judged only on earlier months. An all-months agreement table is
+labelled as an upper bound. The residual is the kNN's abstentions only, a
+proxy for the full cascade, since the rule tiers do not exist yet; the
+report says so.
+
+The report holds counts, rates, versions, thresholds and month labels,
+never a memo, amount, date, document or name. Every input, the paperless
+URL and the report path are checked before the token is read from the
+Secret Service. A failure writes nothing, and the message never quotes a
+value, the token or the URL. The report is written to a new file and moved
+over --out, so a failed write leaves an earlier report intact; backtest
+now writes the same way.
+
+Two small changes to the modules from #27 and #28: paperless gains a
+public check_base_url, and the bill matcher accepts an empty credit-note
+type list for an installation that has none. Chapters 5, 6 and 9 and the
+threat model describe the command.
+
+The run over real data, and the decision on proposal 0002, stay with the
+maintainer.
+
+Fixes #29

@@ -1,0 +1,27 @@
+feat(pipeline): bill matcher pairs bank rows with paperless bills
+
+Until now nothing paired a bank row with the bill or credit note it pays:
+bill_matcher was a stub that raised NotImplementedError. The matcher now
+takes one batch of bank rows and the bills read from paperless, and gives
+each row one of four results: linked, weak, ambiguous or none.
+
+A row links only when the pairing is certain. The amount in cents and the
+currency must be equal, the kind must match the row's direction (bill for
+money out, credit note for money in), the bill date must lie in a
+configured window around the posting date, and the correspondent must be
+compatible with the row's merchant token. The row must have exactly one
+candidate and that bill must fit no other row. The whole batch is matched
+at once, so the order of rows or bills never changes the result.
+
+Paperless keeps duplicate uploads, so copies are grouped into one invoice
+by checksum or document id. If the copies disagree, or a document changes
+between the two queries, the invoice never links; it can only leave a row
+ambiguous. A bill linked by an earlier batch is not offered again. A link
+is evidence only: it changes no amount, date, account or posting.
+
+Nothing calls the matcher yet. Chapters 5 and 6 and the threat model
+describe the rules and list what the matcher cannot see on today's reader
+(documents the reader skips or that change between queries). Those gaps
+must be closed before #41 writes links.
+
+Fixes #28
