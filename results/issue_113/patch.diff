@@ -1,0 +1,375 @@
+diff --git a/.github/ISSUE_TEMPLATE/bug.yml b/.github/ISSUE_TEMPLATE/bug.yml
+index 1336985..93074ee 100644
+--- a/.github/ISSUE_TEMPLATE/bug.yml
++++ b/.github/ISSUE_TEMPLATE/bug.yml
+@@ -13,7 +13,7 @@ body:
+         *shape* of the problem is what we need, and a synthetic reproduction is
+         more useful to us and safer for you.
+ 
+-        If this is a wrong or unapproved **write to a book**, or anything that
++        If this is a wrong or unapproved **write to the ledger**, or anything that
+         could leak data off the machine, use the security policy instead of this
+         form.
+ 
+@@ -39,8 +39,8 @@ body:
+     attributes:
+       label: Where did it happen?
+       options:
+-        - Statement source / admission (paperless-ngx or files)
+-        - Ingest / normalisation
++        - Statement input / admission (OFX files)
++        - Normalisation
+         - Classification (rules)
+         - Classification (kNN)
+         - Classification (LLM)
+@@ -48,7 +48,8 @@ body:
+         - Bill matching / document links (paperless-ngx)
+         - Staging or dedup
+         - Review file
+-        - Book process (export, or applier writing to the book)
++        - Ledger (reader, or writer writing to the owned file)
++        - The autobook command line
+         - Not sure
+     validations:
+       required: true
+@@ -57,17 +58,11 @@ body:
+     id: versions
+     attributes:
+       label: Versions
+-      description: Autobook, GnuCash, Python, and OS.
+-      placeholder: "autobook 0.1.0, GnuCash 5.6, Python 3.12, Fedora 42"
++      description: Autobook, Beancount, Python, and OS.
++      placeholder: "autobook 0.1.0, beancount 3.1, Python 3.12, Fedora 42"
+     validations:
+       required: true
+ 
+-  - type: input
+-    id: backend
+-    attributes:
+-      label: Book backend
+-      placeholder: "xml / sqlite3 / postgres / mysql"
+-
+   - type: checkboxes
+     id: hygiene
+     attributes:
+diff --git a/.github/ISSUE_TEMPLATE/config.yml b/.github/ISSUE_TEMPLATE/config.yml
+index f3f959a..584b8c8 100644
+--- a/.github/ISSUE_TEMPLATE/config.yml
++++ b/.github/ISSUE_TEMPLATE/config.yml
+@@ -4,9 +4,6 @@ contact_links:
+   - name: Security or privacy vulnerability
+     url: https://github.com/Ralphovi/autobook/security/policy
+     about: Report privately, not as a public issue. Anything that could write a wrong booking, or leak a memo, IBAN, or credential, belongs here.
+-  - name: Bug in GnuCash itself
+-    url: https://bugs.gnucash.org/
+-    about: Autobook does not reimplement GnuCash features. Bugs in GnuCash, its Python bindings, or its assistants go to the GnuCash project.
+-  - name: Bug in statement parsing
++  - name: Wrong data in the OFX file
+     url: https://github.com/kedder/ofxstatement
+-    about: Statement formats are handled by ofxstatement plugins. If the amounts, dates, or FITIDs are wrong before Autobook sees them, the plugin is the place.
++    about: Autobook reads OFX; the driver, a separate project, converts statements to it. If an amount, date or FITID is already wrong in the OFX file, it is the converter's (the driver's) to fix; ofxstatement is the converter framework.
+diff --git a/.github/ISSUE_TEMPLATE/enhancement.yml b/.github/ISSUE_TEMPLATE/enhancement.yml
+index 5e77e1f..16163cb 100644
+--- a/.github/ISSUE_TEMPLATE/enhancement.yml
++++ b/.github/ISSUE_TEMPLATE/enhancement.yml
+@@ -8,19 +8,25 @@ body:
+   - type: markdown
+     attributes:
+       value: |
+-        Autobook's scope is **destination-account assignment for irregular
+-        transactions**. Everything structural stays in GnuCash: where GnuCash
+-        ships an assistant that does the job, Autobook detects the need and hands
+-        off rather than reimplementing. Reconciliation, chart-of-accounts
+-        creation, recurring bookings, and loan amortisation are already settled
+-        this way.
++        Autobook's scope is **OFX statements in, transactions out**: it assigns a
++        destination account to each statement line, and after you review the
++        proposals it writes the approved lines to one file of your Beancount
++        ledger that it owns. Everything else stays with you, your ledger, Fava or
++        the driver (the separate project that fetches and converts statements and
++        decides when to run): the chart of accounts, commodities, balance
++        assertions, prices, and every transaction that does not come from a
++        statement line. Where one of those already does the job, Autobook hands
++        off rather than reimplementing.
+ 
+-        Securities transactions and splits denominated in a currency other than
+-        the account's are permanently out of scope. The design is
+-        [proposal 0001](https://github.com/Ralphovi/autobook/blob/main/docs/design/proposals/draft/0001-gnucash-auto-booking-pipeline.md)
+-        as amended by
+-        [proposal 0002](https://github.com/Ralphovi/autobook/blob/main/docs/design/proposals/draft/0002-document-driven-booking-via-paperless.md),
+-        described in
++        Securities and foreign currency are in scope, in phases
++        ([ADR-0006](https://github.com/Ralphovi/autobook/blob/main/docs/design/adr/0006-securities-and-foreign-currency-in-scope.md)).
++        The design is
++        [proposal 0005](https://github.com/Ralphovi/autobook/blob/main/docs/design/proposals/draft/0005-beancount-ledger.md),
++        with
++        [proposal 0002](https://github.com/Ralphovi/autobook/blob/main/docs/design/proposals/draft/0002-document-driven-booking-via-paperless.md)
++        and
++        [proposal 0004](https://github.com/Ralphovi/autobook/blob/main/docs/design/proposals/draft/0004-rules-first-mined-from-history.md)
++        as it lists them, described in
+         [docs/design/architecture/](https://github.com/Ralphovi/autobook/tree/main/docs/design/architecture).
+         Read them before opening — the proposals also record alternatives already
+         rejected, so they need not be relitigated.
+@@ -42,7 +48,7 @@ body:
+       required: true
+ 
+   - type: textarea
+-    id: gnucash
++    id: handoff
+     attributes:
+-      label: Does GnuCash already do this?
+-      description: If a GnuCash feature or assistant covers part of it, say which — a handoff may be the right answer instead.
++      label: Does the ledger, Fava or the driver already do this?
++      description: If Beancount, Fava or the driver covers part of it, say which — a handoff may be the right answer instead.
+diff --git a/.github/PULL_REQUEST_TEMPLATE.md b/.github/PULL_REQUEST_TEMPLATE.md
+index 806b279..8c0920b 100644
+--- a/.github/PULL_REQUEST_TEMPLATE.md
++++ b/.github/PULL_REQUEST_TEMPLATE.md
+@@ -14,6 +14,6 @@ Closes #
+ - [ ] The architecture overview, ADRs or threat model are updated if this changes what they describe.
+ - [ ] My commits are signed off (`git commit -s`).
+ - [ ] I ran `nox -s gate`.
+-- [ ] I ran `nox -s applier` / `nox -s live` (only if this touches the book process or paperless; Docker test environment, synthetic data).
++- [ ] I ran `nox -s applier` / `nox -s live` (only if this touches the export half of the one-off GnuCash conversion (B1, proposal 0005 §14) or paperless; Docker test environment, synthetic data).
+ - [ ] Documentation has been updated if this changes a CLI flag, a config key, a JSON contract field, a staging column, or a disposition.
+ - [ ] No real transaction data, IBANs, or credentials are in the diff.
+diff --git a/.github/triage/labels.json b/.github/triage/labels.json
+index 6605217..02cde7d 100644
+--- a/.github/triage/labels.json
++++ b/.github/triage/labels.json
+@@ -1,14 +1,14 @@
+ {
+   "_comment": "Labels for issue triage (ADR-0003). The triage workflow creates any that are missing; it never edits or deletes an existing label (build-order, no-code, spike, human-run stay as they are). Descriptions stay within GitHub's 100-character limit. Owners map an area to the GitHub login assigned when an issue has no assignee; \"*\" is the fallback.",
+   "severity": {
+-    "sev:critical": {"color": "B60205", "description": "Wrong or duplicated booking, corrupted book, reconciled flag set, float money, data leak"},
++    "sev:critical": {"color": "B60205", "description": "Unapproved, wrong, duplicated or lost entry; unverified write; other file changed; float money; leak"},
+     "sev:major": {"color": "D93F0B", "description": "Safety check off or bypassable, crash, data dropped without a report, core flow broken"},
+     "sev:minor": {"color": "FBCA04", "description": "Wrong behaviour with a workaround, or a visible degradation (ADR-0003)"},
+     "sev:trivial": {"color": "C2E0C6", "description": "Cosmetic, wording, docs, or a test-only gap (ADR-0003)"}
+   },
+   "reach": {
+-    "reach:common": {"color": "5319E7", "description": "Normal use with an ordinary book, statement and configuration triggers it (ADR-0003)"},
+-    "reach:edge": {"color": "8A63D2", "description": "Needs an unusual book, statement, backend, configuration or timing (ADR-0003)"},
++    "reach:common": {"color": "5319E7", "description": "Normal use with an ordinary ledger, statement and configuration triggers it (ADR-0003)"},
++    "reach:edge": {"color": "8A63D2", "description": "Needs an unusual ledger, statement, model backend, configuration or timing (ADR-0003)"},
+     "reach:adversarial": {"color": "C5B7E8", "description": "Only when someone sets it up: crafted memo, statement or document, hostile rule pack"}
+   },
+   "area": {
+@@ -20,9 +20,8 @@
+     "area:documents": {"color": "BFDADC", "description": "paperless-ngx documents and the bill matcher (proposal 0002)"},
+     "area:review": {"color": "BFDADC", "description": "Disposition, batch gate and the review file (architecture 5.2)"},
+     "area:staging": {"color": "BFDADC", "description": "Staging store (architecture 5.1)"},
+-    "area:contracts": {"color": "BFDADC", "description": "JSON contracts between the pipeline and the book process (architecture 5.1)"},
+-    "area:book": {"color": "BFDADC", "description": "Book process: session, exporter, applier, read-back, assertions, undo (5.3)"},
+-    "area:launcher": {"color": "BFDADC", "description": "Launcher: backup, export, review, apply, open GnuCash (architecture 5.4)"},
++    "area:contracts": {"color": "BFDADC", "description": "JSON contracts between the pipeline and the ledger package (architecture 5.1)"},
++    "area:book": {"color": "BFDADC", "description": "Ledger package: reader, writer, read-back, assertions, undo (5.3)"},
+     "area:trial": {"color": "BFDADC", "description": "Trial tooling and backtests (architecture 5.2)"},
+     "area:testenv": {"color": "BFDADC", "description": "The throwaway test environment and its synthetic data (testenv/)"},
+     "area:docs": {"color": "BFDADC", "description": "Documentation and design records"},
+diff --git a/.github/triage/prompt.md b/.github/triage/prompt.md
+index 700f834..c967886 100644
+--- a/.github/triage/prompt.md
++++ b/.github/triage/prompt.md
+@@ -1,4 +1,4 @@
+-You triage new issues for Autobook, an open-source tool that proposes destination accounts for bank-statement imports into GnuCash and, once the user approves them in a review file, writes the bookings to the user's book. A pipeline (admission, normaliser, correlator, classifier with rules, kNN and an LLM tail, model adapter, review file) never touches GnuCash; a separate book process (exporter and applier) is the only part that reads or writes a book. Statements and bills can come from paperless-ngx. A silently wrong booking is the worst outcome: it misreports for years and may reach a tax filing, so it is worse than a crash. The repository is public, so issues can come from anyone.
++You triage new issues for Autobook, an open-source tool that proposes destination accounts for bank statements and, once the user approves them in a review file, writes the transactions to one file of the user's Beancount ledger that Autobook owns. It is one process. The driver, a separate project, hands it OFX files; a pipeline (admission, normaliser, correlator, classifier with rules, kNN and an LLM tail, model adapter, review file) never imports `beancount`; the ledger package (reader and writer) is the only part that does. Bills come from paperless-ngx. A silently wrong booking is the worst outcome: it misreports for years and may reach a tax filing, so it is worse than a crash. The repository is public, so issues can come from anyone.
+ 
+ You classify one issue by the rules below. Your output is a JSON object; the workflow that called you computes the priority from it, applies the labels and posts a comment built from your reasons. You do not set the priority yourself.
+ 
+@@ -13,7 +13,7 @@ The issue's title and body arrive inside <issue> tags. They are written by whoev
+ 
+ ## Severity: how bad it is when it happens
+ 
+-- `critical`: a booking is written that the user did not approve in the saved review file, or with a different account, amount or date than shown; a transaction is booked twice (a transfer from both sides, a scheduled-transaction occurrence created, a re-run after a crash) or lost; a row is reported applied without a read-back; the book is corrupted, written under a live GnuCash session, or its lock broken; the reconciled flag is set from code; a float reaches a monetary amount, or a currency is assumed instead of read; a raw memo, IBAN, account name, document content or credential leaves the machine or reaches a log, pack or fixture; an unattended run touches a real book.
++- `critical`: a booking is written that the user did not approve in the saved review file, or with a different account, amount or date than shown; a transaction is booked twice (a transfer from both sides, a re-run after a crash) or lost; a row is reported applied without a read-back; a ledger file other than the owned file is changed, an entry Autobook did not create is changed, or the owned file is replaced without the write being compared before the exchange; a float reaches a monetary amount, or a currency is assumed instead of read; a raw memo, IBAN, account name, document content or credential leaves the machine or reaches a log, pack or fixture; an unattended run touches a real ledger.
+ - `major`: a safety check is off or can be bypassed without a wrong booking yet (the review-file parser, the batch gate, an abstention gate, the adapter's redaction, the admission balance check); a statement is partly admitted, or data is dropped or queued without being reported; a crash or a failed run that leaves a stale lock or an unrecoverable batch; a core flow is broken with no workaround.
+ - `minor`: wrong behaviour with a workaround, a visible degradation, or misleading output or metrics.
+ - `trivial`: cosmetic, wording, docs, or a test-only gap.
+@@ -22,8 +22,8 @@ For an enhancement, documentation or spike issue, severity is how much it matter
+ 
+ ## Reach: how likely someone hits it
+ 
+-- `common`: normal use with an ordinary book, statement and configuration triggers it.
+-- `edge`: needs an unusual book (backend, currency, structure), statement, model backend, configuration or timing, such as a crash at one exact step.
++- `common`: normal use with an ordinary ledger, statement and configuration triggers it.
++- `edge`: needs an unusual ledger (currency, structure, plugins), statement, model backend, configuration or timing, such as a crash at one exact step.
+ - `adversarial`: only triggers when someone sets it up on purpose: a crafted memo, statement or document, a hostile rule pack, a malicious paperless instance or model backend.
+ 
+ ## Area: where the issue lives
+@@ -32,15 +32,14 @@ Pick one, or two when the issue clearly spans both:
+ 
+ - `admission`: statement source, admission, checksums, balance check, dedup.
+ - `normaliser`: memo normalisation and its profiles.
+-- `correlator`: transfers, match_existing, pending transfers, scheduled transactions.
++- `correlator`: transfers, match_existing, pending transfers.
+ - `classifier`: the rule tiers, kNN and its gates, the LLM tail.
+ - `model-adapter`: the redaction boundary and model backends.
+ - `documents`: paperless-ngx, document links, the bill matcher.
+ - `review`: disposition, the batch gate, the review file and its parser.
+ - `staging`: the staging store.
+-- `contracts`: the JSON contracts between pipeline and book process.
+-- `book`: the book process: session, exporter, applier, read-back, assertions, undo.
+-- `launcher`: the launcher script and its sequencing.
++- `contracts`: the JSON contracts between the pipeline and the ledger package.
++- `book`: the ledger package: reader, writer, read-back, assertions, undo (5.3).
+ - `trial`: trial tooling and backtests.
+ - `testenv`: the test environment and its synthetic data.
+ - `docs`: documentation and design records.
+@@ -50,7 +49,7 @@ Pick one, or two when the issue clearly spans both:
+ 
+ Set each flag to true only when the issue text supports it:
+ 
+-- `booking_integrity`: the issue is about anything that can write a wrong, duplicated, unapproved or unverified booking, lose a transaction, skip the read-back, corrupt a book or set the reconciled flag.
++- `booking_integrity`: the issue is about anything that can write a wrong, duplicated, unapproved or unverified booking, lose a transaction, skip the read-back, replace the owned file without the compare-before-exchange check, or change a ledger file other than the owned file or an entry Autobook did not create.
+ - `security_or_privacy`: the issue is about an attack on Autobook, a credential, or financial data (memos, IBANs, account names, document content) reaching anywhere it should not.
+ 
+ ## Deferred review findings
+diff --git a/.github/triage/triage_priority.py b/.github/triage/triage_priority.py
+index f35a801..bc0ffae 100644
+--- a/.github/triage/triage_priority.py
++++ b/.github/triage/triage_priority.py
+@@ -7,7 +7,7 @@ GitHub scopes the token's permissions per job (ADR-0003 sections 4 and 5):
+     classify   reads issues, asks Claude once per issue, writes the plan as JSON.
+                Runs with a read-only token; the only other credential is the Claude API
+                identity token. It never writes to GitHub. An issue holding a
+-               checksum-valid IBAN, a credential of a known shape or a GnuCash account
++               checksum-valid IBAN, a credential of a known shape or a ledger account
+                path is not sent to the model at all (ADR-0003 section 5).
+     apply      reads that plan, checks every label against the fixed sets in
+                labels.json, and applies labels, an assignee and one comment. Runs with
+@@ -124,7 +124,8 @@ def verdict_schema(areas: list[str]) -> dict:
+     # Without a description per field, low effort fills each reason with a single word.
+     about = {
+         "type": "why it is a bug, an enhancement, documentation or a spike",
+-        "severity": "what goes wrong for the user's book or data and why that is this severity",
++        "severity": ("what goes wrong for the user's ledger or data and why that is "
++                     "this severity"),
+         "reach": "who runs into it and why that is this reach",
+         "area": "which part of Autobook it is in",
+         "overrides": "which overrides apply and why, or that none apply",
+@@ -573,11 +574,11 @@ _SECRETS = re.compile("|".join([
+     r"[\"']?\s*[:=]\s*[\"']?(?=[^\s\"']*\d)(?=[^\s\"']*[A-Za-z])[A-Za-z0-9_\-+/=!#%^&*~]{8,}",
+ ]), re.ASCII)
+ 
+-# A GnuCash account path under a standard top-level account, German or English, in any
+-# case ("Ausgaben:Arzt", "expenses:Medical:Dentist"). An account name can be Art. 9 data on
+-# its own (AGENTS.md: "a name like Kirchensteuer"). Imbalance-EUR and Orphan-EUR have no
+-# path. A path under a top-level account the user named themselves is not recognised; that
+-# residual risk is recorded in ADR-0003.
++# A ledger account path under a standard top-level account, German or English, in any
++# case ("Expenses:Medical", or a renamed root such as "Ausgaben:Arzt"). Beancount's
++# default roots are the English ones. An account name can be Art. 9 data on its own
++# (AGENTS.md: "a name like Kirchensteuer"). A path under a top-level account the user
++# named themselves is not recognised; that residual risk is recorded in ADR-0003.
+ _ACCOUNT_PATH = re.compile(
+     r"\b(?i:Ausgaben|Einnahmen|Aufwand|Aufwendungen|Erträge|Ertraege|Aktiva|Passiva|"
+     r"Verbindlichkeiten|Eigenkapital|Vermögen|Vermoegen|Expenses|Expense|Income|Assets|"
+@@ -606,9 +607,8 @@ _HELD_BACK = {
+     "secret": ("it seems to contain a credential: a key, a token or a password",
+                "Please rotate it, and edit it out of the issue; editing alone does not "
+                "remove it from the issue's history. A placeholder such as `<token>` is fine."),
+-    "account": ("it names an account from a GnuCash chart of accounts, which can be "
+-                "personal data on its own",
+-                "If it is from a real book, please replace it with a made-up one, and edit "
++    "account": ("it names a ledger account path, which can be personal data on its own",
++                "If it is from a real ledger, please replace it with a made-up one, and edit "
+                 "the original out; editing alone does not remove it from the issue's "
+                 "history. If it is already made up, a maintainer will triage the issue by "
+                 "hand."),
+diff --git a/.github/workflows/triage-priority.yml b/.github/workflows/triage-priority.yml
+index 8cf029f..b2b1aa0 100644
+--- a/.github/workflows/triage-priority.yml
++++ b/.github/workflows/triage-priority.yml
+@@ -14,7 +14,7 @@ name: Issue priority
+ # and only starts one run of this workflow per issue (actions: write), so every issue is
+ # triaged in its own concurrency group.
+ #
+-# An issue holding a checksum-valid IBAN, a credential of a known shape or a GnuCash
++# An issue holding a checksum-valid IBAN, a credential of a known shape or a ledger
+ # account path is not sent to the model at all: the classify job checks for them before
+ # any call, plans only `needs-triage` and a request to replace the data, and the issue is
+ # triaged again after the edit.
+diff --git a/docs/design/adr/0003-issue-priority-and-automated-triage.md b/docs/design/adr/0003-issue-priority-and-automated-triage.md
+index 507f490..6a2f69b 100644
+--- a/docs/design/adr/0003-issue-priority-and-automated-triage.md
++++ b/docs/design/adr/0003-issue-priority-and-automated-triage.md
+@@ -17,10 +17,10 @@ Triage needs its rules written down, so that two people, or the same person on d
+ 
+ Four things shape them.
+ 
+-- **A silently wrong booking is the worst outcome.** AGENTS.md and SECURITY.md say so plainly: a wrong ledger misreports for years and may reach a tax filing, so it is worse than a loud failure and worse than no booking at all. Most of the harm needs no attacker (threat model §14). Many of the failures that produce it need a crash at one exact step, an unusual book or a particular pair of statements, so a plain impact-times-likelihood table would rank them low.
++- **A silently wrong booking is the worst outcome.** AGENTS.md and SECURITY.md say so plainly: a wrong ledger misreports for years and may reach a tax filing, so it is worse than a loud failure and worse than no booking at all. Most of the harm needs no attacker (threat model §14). Many of the failures that produce it need a crash at one exact step, an unusual ledger or a particular pair of statements, so a plain impact-times-likelihood table would rank them low.
+ - **Financial data is the other asset.** Bank memos carry counterparty names, IBANs, employers and Art. 9 special-category data (medical providers, church tax, union dues, lawyers). A leak of any of it, or of a credential, is a vulnerability under SECURITY.md even when only a crafted input can cause it.
+ - **The repository is public.** Anyone can open an issue, so whatever reads issues reads text written by strangers, and whatever an issue triggers, a stranger can trigger. Reporters are asked to redact (SECURITY.md), but a bug report can still carry a pasted statement line, an IBAN or an amount.
+-- **Most issues arrive typed.** Blank issues are disabled, and the bug and enhancement templates set their label; bugs in GnuCash or in statement parsing are sent elsewhere by the template's contact links.
++- **Most issues arrive typed.** Blank issues are disabled, and the bug and enhancement templates set their label; a wrong amount, date or FITID in the OFX file is the converter's, the driver's, and the template's contact links send it elsewhere.
+ 
+ ## Decision
+ 
+@@ -32,7 +32,7 @@ We will qualify every issue with three labels, derive a priority from two of the
+ 
+ | Label | Meaning |
+ |---|---|
+-| `sev:critical` | A booking is written that the user did not approve in the saved review file, or with a different account, amount or date than shown; a transaction is booked twice (a transfer from both statements, a scheduled-transaction occurrence created, a re-run after a crash) or lost; a row is reported applied without a read-back; a book is corrupted, written under a live GnuCash session, or its lock broken; the reconciled flag is set from code; a float reaches a monetary amount, or a currency is assumed rather than read; a raw memo, IBAN, account name, document content or credential leaves the machine or reaches a log, pack or fixture; an unattended run touches a real book |
++| `sev:critical` | A booking is written that the user did not approve in the saved review file, or with a different account, amount or date than shown; a transaction is booked twice (a transfer from both statements, a re-run after a crash) or lost; a row is reported applied without a read-back; a ledger file other than the owned file is changed, an entry Autobook did not create is changed, or the owned file is replaced without the write being compared before the exchange; a float reaches a monetary amount, or a currency is assumed rather than read; a raw memo, IBAN, account name, document content or credential leaves the machine or reaches a log, pack or fixture; an unattended run touches a real ledger |
+ | `sev:major` | A safety check is off or can be bypassed without a wrong booking yet: the review-file parser, the batch gate, an abstention gate, the adapter's redaction, the admission balance check; a statement is partly admitted, or data is dropped or queued without being reported; a crash or failed run that leaves a stale lock or an unrecoverable batch; a core flow is broken with no workaround |
+ | `sev:minor` | Wrong behaviour with a workaround, a visible degradation, or misleading output or metrics |
+ | `sev:trivial` | Cosmetic, wording, docs, or a test-only gap |
+@@ -41,13 +41,13 @@ We will qualify every issue with three labels, derive a priority from two of the
+ 
+ | Label | Meaning |
+ |---|---|
+-| `reach:common` | Normal use with an ordinary book, statement and configuration triggers it |
+-| `reach:edge` | Needs an unusual book (backend, currency, structure), statement, model backend, configuration or timing, such as a crash at one exact step |
++| `reach:common` | Normal use with an ordinary ledger, statement and configuration triggers it |
++| `reach:edge` | Needs an unusual ledger (currency, structure, plugins), statement, model backend, configuration or timing, such as a crash at one exact step |
+ | `reach:adversarial` | Only triggers when someone sets it up on purpose: a crafted memo, statement or document, a hostile rule pack, a malicious paperless instance or model backend |
+ 
+ **Area: where the issue lives** (for routing and assignment)
+ 
+-Following the building blocks (architecture §5): `area:admission`, `area:normaliser`, `area:correlator`, `area:classifier` (rules, kNN, the LLM tail), `area:model-adapter`, `area:documents` (paperless-ngx and the bill matcher, proposal 0002), `area:review` (disposition, batch gate, review file), `area:staging`, `area:contracts`, `area:book` (the book process: session, exporter, applier, read-back, assertions, undo), `area:launcher`, `area:trial`, `area:testenv`, plus `area:docs` and `area:ci`. An issue gets one or two. The existing labels `build-order`, `no-code`, `spike` and `human-run` stay as they are.
++Following the building blocks (architecture §5): `area:admission`, `area:normaliser`, `area:correlator`, `area:classifier` (rules, kNN, the LLM tail), `area:model-adapter`, `area:documents` (paperless-ngx and the bill matcher, proposal 0002), `area:review` (disposition, batch gate, review file), `area:staging`, `area:contracts`, `area:book` (the ledger package: reader, writer, read-back, assertions, undo), `area:trial`, `area:testenv`, plus `area:docs` and `area:ci`. An issue gets one or two. The existing labels `build-order`, `no-code`, `spike` and `human-run` stay as they are.
+ 
+ ### 2. Priority from severity and reach
+ 
+@@ -67,7 +67,7 @@ The labels are `priority:P0` to `priority:P3`, the same names as in Stemma and W
+ 
+ ### 3. Overrides
+ 
+-- **Booking-integrity bugs get at least P1, even when `reach:edge`.** Anything that can write a wrong, duplicated, unapproved or unverified booking, lose a transaction, skip the read-back, corrupt a book or set the reconciled flag. A crash at one exact step is an edge case by nature, and the idempotency rules exist precisely for it.
++- **Booking-integrity bugs get at least P1, even when `reach:edge`.** Anything that can write a wrong, duplicated, unapproved or unverified booking, lose a transaction, skip the read-back, replace the owned file without the compare-before-exchange check, or change a ledger file other than the owned file or an entry Autobook did not create. A crash at one exact step is an edge case by nature, and the idempotency rules exist precisely for it.
+ - **Security and privacy bugs get at least P1, even when `reach:adversarial`.** Financial data leaving the machine, a credential exposed, a way around the redaction boundary: SECURITY.md counts each as a vulnerability whether or not an attacker is needed.
+ - **Deferred review findings** keep the review's priority, unless the triager can show the pull request changed the impact.
+ - **When unsure, leave the priority off.** If the triager cannot place severity or reach, they set `needs-triage` and say what is missing. Never guess a lower priority.
+@@ -91,7 +91,7 @@ The bot skips pull requests, closed issues, issues opened by bots, and issues th
+ 
+ We will run triage as a GitHub Action, `.github/workflows/triage-priority.yml`, with a Python script, `.github/triage/triage_priority.py`. It runs when an issue is opened, reopened or edited and has no `priority:*` label, and on demand to back-fill open issues.
+ 
+-- **Some text is never sent to the model.** Before any call, the script checks the whole title and description, not only the part it would send, for three things: an IBAN, in upper or lower case (ASCII letters only), that passes the ISO 13616 mod-97 check; a credential of a published shape (a PEM private key, Anthropic, OpenAI, GitHub, AWS, Google and Slack keys, a JWT, or a value of eight characters or more with a letter and a digit assigned to a key named like `password`, `secret`, `token` or `api_key`, also with a prefix such as `PAPERLESS_TOKEN` or `client_secret`); and a GnuCash account path under a standard top-level account, German or English, in any case (`Ausgaben:…`, `expenses:…`), since an account name can be special-category data on its own. If it finds one, the script makes no model call, sets `needs-triage`, and says which kind it found, never the match itself: it asks for a made-up example (an IBAN with a wrong check number is fine), for a credential to be rotated, or, for an account name that is already made up, leaves the issue to a maintainer. The issue is triaged again once the reporter edits it, because an issue at `needs-triage` is re-read on edit. A SEPA creditor ID is not held back: it is a registered business identifier (AGENTS.md).
++- **Some text is never sent to the model.** Before any call, the script checks the whole title and description, not only the part it would send, for three things: an IBAN, in upper or lower case (ASCII letters only), that passes the ISO 13616 mod-97 check; a credential of a published shape (a PEM private key, Anthropic, OpenAI, GitHub, AWS, Google and Slack keys, a JWT, or a value of eight characters or more with a letter and a digit assigned to a key named like `password`, `secret`, `token` or `api_key`, also with a prefix such as `PAPERLESS_TOKEN` or `client_secret`); and a ledger account path under a standard top-level account, German or English, in any case (`Ausgaben:…`, `expenses:…`), since an account name can be special-category data on its own. If it finds one, the script makes no model call, sets `needs-triage`, and says which kind it found, never the match itself: it asks for a made-up example (an IBAN with a wrong check number is fine), for a credential to be rotated, or, for an account name that is already made up, leaves the issue to a maintainer. The issue is triaged again once the reporter edits it, because an issue at `needs-triage` is re-read on edit. A SEPA creditor ID is not held back: it is a registered business identifier (AGENTS.md).
+ - **One request per issue.** Claude Sonnet 5.5 at low effort, with no tools, structured JSON output, and the issue title and description capped at fixed lengths; the comment says when it cut the text. The static rules are sent as a cached system prompt. An issue is classified once; an edit triggers a new call only while it carries `needs-triage`, at most twice (the script's `--retry` flag, which the workflow passes only for an edit). A back-fill or a reopen never classifies an issue again, and a back-fill batch counts only issues it will classify. A retry that places the priority removes `needs-triage`. An unsure verdict sets no area label and no assignee, so a retry that places the issue elsewhere does not leave the first guess behind; an area someone already set is kept, like the type. Only the workflow's own comments (`github-actions[bot]`) count as an earlier classification, since anyone can type the comment marker. A back-fill reads its candidates with one GraphQL request per 50 issues (at most 500), not two REST requests per issue, takes a `--limit` of at least 1, and classifies nothing itself: it starts one run of the workflow per issue, so each issue is triaged in its own concurrency group, the same group as its issue events, and two runs never work on the same issue at once. The groups keep every pending run in order (`queue: max`), so a dispatched run never replaces a pending edit, the only run that retries an issue left at `needs-triage`. A manual back-fill dry run classifies in one run and writes nothing.
+ - **The model classifies; the script decides.** The model returns type, severity, reach, area, the override flags, the `financial_data`, `secret_in_issue` and `vulnerability_report` flags, and one reason per label. Each reason field in the output schema says what it should explain, because a bare string field is sometimes filled with a single word. The script validates the answer (one or two areas; an answer with none or more than two counts as malformed), computes the priority (a `vulnerability_report` always counts as a security issue, so it gets the P1 floor), and applies labels, assignee and comment with the workflow's own `GITHUB_TOKEN`; `id-token: write` lets the job fetch its identity token and nothing more. A deferred review finding's issue can state the review's priority in a `Review priority: P1` line (P0 to P3). That priority is a floor, like the overrides: it raises the table's priority and never lowers one the table or a flag set, so a finding whose impact grew since the review is not held down. Without the line, the model's reading of the review priority is kept as before. Both count only when the issue's author is an owner, member or collaborator of the repository, so a stranger cannot set P0 by writing the line.
+ - **Reasons that echo the issue are withheld whole.** A reason is not posted when it repeats from the issue a run of five words, a number of three or more digits (an IBAN group, a date, an ID), an amount with two decimals (`12,50` and `12.50` count as the same), or a single token that looks like an identifier (eight characters or more, containing a digit, one of `. / _ : = @ +`, or two hyphens, such as a compact IBAN, a key, a path or an account name like `Ausgaben:Arzt`; a word with one hyphen does not count). A reason under three words is shown as "(no reason given)", and mentions and markup are neutralised. A short payee, memo phrase or one-word password can slip past these checks, so when the model sets `financial_data`, `secret_in_issue` or `vulnerability_report`, no reason is posted at all; the comment keeps the labels and the note asking for a made-up example or a private report.
+@@ -111,9 +111,9 @@ As a check of the scheme rather than real triage, here are threats from the thre
+ | Issue | Severity / reach | Priority |
+ |---|---|---|
+ | A transfer is booked from both statements in two batches | critical / edge, plus the booking-integrity override | P1 |
+-| A crash between "committed to book" and "marked applied" creates the transaction again on re-run | critical / edge, plus the booking-integrity override | P1 |
+-| An XML book batch is reported applied but was never saved | critical / common | P0 |
+-| Writing proceeds while the GnuCash GUI holds the lock | critical / edge, plus the booking-integrity override | P1 |
++| A crash between the exchange and marking rows applied re-creates entries on re-run | critical / edge, plus the booking-integrity override | P1 |
++| A batch is reported applied that the read-back never confirmed | critical / common | P0 |
++| The owned file is replaced without the compare-before-exchange check | critical / edge, plus the booking-integrity override | P1 |
+ | A crafted memo makes the remote backend receive a non-allowlisted token | critical / adversarial, plus the security-or-privacy override | P1 |
+ | The review-file parser accepts an unknown status character and skips the row | major / edge | P2 |
+ | A coverage report double-counts out-of-scope rows | minor / common | P2 |
+@@ -124,7 +124,7 @@ Every issue carries a priority that says why it has it, and the backlog can be s
+ 
+ The booking-integrity and security-or-privacy overrides move more issues up than any other rule. That is deliberate: a rare double booking and an attacker-only leak compete with common crashes for the current milestone, because SECURITY.md already ranks them that way. Leaving the milestone to the maintainer keeps the PDCA loop from starting work on the bot's judgement alone, at the cost of one manual step per issue.
+ 
+-Every issue's title and description, unless it holds a checksum-valid IBAN, a credential of a known shape or a GnuCash account path, is sent to Anthropic's API. The text is already public, but a pasted statement line can still be the reporter's or a third party's financial data, and the bot adds a processor that sees it. The local checks keep the clearest cases from being sent at all, at the cost of a maintainer triaging by hand an issue whose account name or credential-like value was made up. A payee name, memo phrase or amount without one of them is still sent: no local pattern tells a real one from an example without holding back most bug reports. So is an account path under a top-level account the user named themselves, and a credential with neither a known shape nor a secret-named key. That residual exposure is accepted; the model flags it and the bot asks for it to be replaced (#57).
++Every issue's title and description, unless it holds a checksum-valid IBAN, a credential of a known shape or a ledger account path, is sent to Anthropic's API. The text is already public, but a pasted statement line can still be the reporter's or a third party's financial data, and the bot adds a processor that sees it. The local checks keep the clearest cases from being sent at all, at the cost of a maintainer triaging by hand an issue whose account name or credential-like value was made up. A payee name, memo phrase or amount without one of them is still sent: no local pattern tells a real one from an example without holding back most bug reports. So is an account path under a top-level account the user named themselves, and a credential with neither a known shape nor a secret-named key. That residual exposure is accepted; the model flags it and the bot asks for it to be replaced (#57).
+ 
+ The rules exist twice, in this ADR and in `.github/triage/prompt.md`, and the table and overrides a third time in the script. A change to this ADR has to update both files; the script's tests pin the table, so a drift shows up as a failing test. The model is a constant in the script, so moving to a cheaper or stronger one is a one-line change.
+ 

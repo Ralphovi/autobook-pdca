@@ -1,0 +1,10 @@
+{
+  "mode": "new-pr",
+  "branch": "fix/113-github-setup-onto-ledger",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/162",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-06",
+  "id_pending": false
+}

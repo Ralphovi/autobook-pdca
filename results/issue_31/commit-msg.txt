@@ -1,0 +1,42 @@
+feat(staging): admit overlapping and re-exported statements once
+
+Bank exports overlap. A new export usually repeats the last few days of the
+previous one, and a statement downloaded again has a new checksum but the same
+lines. Until now admission refused both: any statement that shared a day with
+an admitted one was rejected "overlaps an admitted statement", and any line
+whose bank ID was already staged was rejected "bank ID already staged". So the
+normal monthly handoff could not be admitted at all.
+
+Admission now applies the dedup and overlap rules of proposal 0005 section 5.
+Each bank line is still staged exactly once, however many statements carry it:
+
+- A re-export or an overlapping statement is admitted when its lines on the
+  shared days match the staged ones both ways, counting repeats, per
+  currency. The reused lines are recorded as members of every statement that
+  carries them, and the balance check counts each of them once.
+- A known bank ID with the same date, amount and currency reuses its
+  proposal; a different memo is stored and is not a conflict. A differing
+  fact rejects the whole statement "conflicting line for a known bank ID".
+- A line in a currency the statement only observes must be held by a covering
+  statement that carries that currency; otherwise the statement is rejected.
+  A line staged under a generated key before the source switched to bank IDs
+  is never staged a second time.
+- When only name and memo differ and the producer strings carry different
+  memo-format versions, the reason says "memo format changed from N to M".
+  The version is the producer string's last space-separated token, a
+  non-negative integer; the driver must emit it last.
+
+Any other disagreement rejects the statement whole with "overlap with an
+admitted statement is incomplete"; nothing is merged.
+
+The staging store moves to schema version 2 with every table and column of
+proposal 0005 section 11. A version-1 store is upgraded in place, adding only,
+with every row kept; an unknown version is refused. The proposals table keys
+on (source_account, line_key), so a line is staged once at the storage level.
+Rows dispositioned out_of_scope are left out of the pending queue and the
+status counts.
+
+ch.5, ch.6, proposal 0005 sections 4.1 and 5 and the threat model's admission
+bullet are updated to match.
+
+Fixes #31

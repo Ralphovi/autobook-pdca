@@ -1,0 +1,130 @@
+diff --git a/docs/design/architecture/diagrams/booking-run-sequence.mermaid b/docs/design/architecture/diagrams/booking-run-sequence.mermaid
+index 2f32fd1..2f0740a 100644
+--- a/docs/design/architecture/diagrams/booking-run-sequence.mermaid
++++ b/docs/design/architecture/diagrams/booking-run-sequence.mermaid
+@@ -3,26 +3,33 @@
+ sequenceDiagram
+     actor U as User
+     participant D as Driver (separate project)
+-    participant A as Autobook commands
+-    participant PL as paperless-ngx
+-    participant S as Staging
+-    participant L as Ledger package
++    box Autobook
++        participant A as Autobook commands
++        participant S as Staging
++        participant L as Ledger package
++    end
+     participant F as Ledger files
++    participant PL as paperless-ngx
+ 
+     D->>D: get the statement, convert it to OFX (outside Autobook)
+     D->>A: autobook propose FILE…
++    A->>A: check the arguments, before anything is read or locked<br/>(a malformed one is exit 2, nothing written)
++    A->>A: take the writer lock, held until staging is updated<br/>(a run that cannot take it is exit 4, nothing written)
++    A->>A: look for a batch journal (propose never recovers one,<br/>it refuses with exit 4 while one exists, staging unchanged)
++    A->>A: check kept pre-images (a changed or missing one is exit 4, staging unchanged)
++    A->>A: read each OFX file once, into memory
+     A->>L: read coa, corpus, existing
+     L->>F: load the main file and its includes
+     L-->>A: contracts
+-    A->>A: parse OFX; admit each statement whole or not at all (identity, currencies, dedup, overlap, balance check)
++    A->>A: parse OFX, then admit each statement whole or not at all<br/>(identity, currencies, line keys, dedup, overlap, balance check)
+     A->>A: normalise, correlate (transfers, match_existing)
+     A->>PL: bill metadata for the batch window
+     A->>A: link bills, classify, disposition, batch gate, version gate
+     alt batch gate or version gate refuses
+-        A->>S: record only the source holds admission would raise under the last validated configuration (balance conflicts only against statements admitted before this call)
++        A->>S: record only the source holds admission would raise under the last validated configuration<br/>(balance conflicts only against statements admitted before this call)
+         A-->>D: exit 3, nothing else written
+     else a statement is rejected at admission (the gates pass)
+-        A->>S: record the rejection and any source hold it raises; stage the other statements' proposals (a periodless source's first call: all or none, and a hold raised only against a statement it discards is discarded too)
++        A->>S: record the rejection and any source hold it raises, and stage the other statements' proposals<br/>(a periodless source's first call: all or none,<br/>and a hold raised only against a statement it discards is discarded too)
+         A-->>D: exit 7, reason per file, no line staged from that statement
+     else every statement admitted
+         A->>S: record the statements (a statement without lines too) and stage proposals
+@@ -32,22 +39,23 @@ sequenceDiagram
+         D->>U: open the review file in an editor
+         U-->>D: saved = approval of rows marked a
+         D->>A: autobook apply --from FILE
++        A->>A: check the review file before the lock<br/>(anything but a private regular file is exit 5, nothing recorded, no journal recovered)
+         A->>A: take the writer lock, recover any journal, check kept pre-images (a refusal is exit 4, staging unchanged)
+-        A->>A: strict parse by ID (a parse error is exit 5, nothing applied)
++        A->>A: strict parse by ID<br/>(a parse error is exit 5, nothing applied, a journal recovery that ran stands)
+         A->>S: approve / correct / reject
+         Note over D,L: until build step 5 the driver calls autobook decide instead. Decisions recorded, nothing written
+         A->>L: apply-in with the approved rows
+         L->>F: 1 read, SHA-256 of every file (owned file not included or root names differ is exit 4)
+-        L->>L: 2 filter, drop rows whose proposal ID is in the ledger and matched rows whose applied_entry is still present
+-        L->>L: 3 check each row (no held source on its source account or on a create's legs, accounts open, currency, exact zero sum), a failing row is queued
++        L->>L: 2 filter, drop rows whose proposal ID is in the ledger<br/>and matched rows whose applied_entry is still present
++        L->>L: 3 check each row (no held source on its source account or on a create's legs,<br/>accounts open, currency, exact zero sum), a failing row is queued
+         alt only matched rows
+-            L->>F: skip render, journal and exchange; load again, steps 6 and 7 against the fresh load
++            L->>F: skip render, journal and exchange, then load again and run steps 6 and 7 against the fresh load
+         else created rows
+             L->>L: 4 render the entries
+-            L->>F: 5 compare all hashes and kept pre-images (a change is exit 4), write the journal and the temporary file, compare again, checked atomic exchange with the owned file
+-            L->>F: 6 read back, every created ID exactly once as approved, every matched entry still the only candidate
++            L->>F: 5 compare all hashes and kept pre-images (a change is exit 4), write the journal<br/>and the temporary file, compare again, checked atomic exchange with the owned file
++            L->>F: 6 read back, every created ID exactly once as approved,<br/>every matched entry still the only candidate
+         end
+-        L->>L: 7 assert (no new load error, nothing else changed, balances moved by the postings written, each stated closing balance unless deferred, kept pre-images unchanged)
++        L->>L: 7 assert (no new load error, nothing else changed,<br/>balances moved by the postings written,<br/>each stated closing balance unless deferred, kept pre-images unchanged)
+         alt the owned file was saved after the exchange
+             L-->>A: conflict, the save stays at the owned path, every version kept
+             A-->>D: exit 4
+diff --git a/docs/design/architecture/diagrams/c4-container.mermaid b/docs/design/architecture/diagrams/c4-container.mermaid
+index afbf4ff..e1e000b 100644
+--- a/docs/design/architecture/diagrams/c4-container.mermaid
++++ b/docs/design/architecture/diagrams/c4-container.mermaid
+@@ -8,12 +8,11 @@ graph TB
+ 
+         subgraph inp["Input — never imports ofxstatement"]
+             ofx["OFX parser<br/>(standard library only)"]
+-            adm["Admission<br/>(whole statement or nothing; dedup, overlap rule, then balance check)"]
++            adm["Admission<br/>(whole statement or nothing: line keys, dedup, overlap rule, then balance check;<br/>line key = bank ID | statement checksum + ordinal)"]
+         end
+ 
+         subgraph pipeline["Pipeline — never imports beancount"]
+             norm["Normaliser<br/>(profile per source account)"]
+-            dedup["Line keys<br/>(bank ID | statement checksum + ordinal; resolved in admission)"]
+             corr["Correlator<br/>(transfers incl. transfers_pending, match_existing,<br/>payment providers per mode)"]
+             docs["Bill matcher<br/>(exact amount, confirmed correspondent, batch-wide)"]
+             cls["Classifier<br/>rules → kNN → LLM (one precedence table)"]
+@@ -24,11 +23,11 @@ graph TB
+             trial["Trial tooling<br/>rolling-origin backtest · rule mining · rule builder<br/>· pack validator · linkage backtest"]
+         end
+ 
+-        staging[("Staging store<br/>SQLite by default<br/>statements · proposals · transfers_pending · preimages")]
++        staging[("Staging store<br/>SQLite by default<br/>statements · proposals · correction_holds · clearing_accounts<br/>· transfers_pending · statement_lines · reviews · operations · preimages")]
+ 
+         subgraph ledgerpkg["Ledger package — the only code that imports beancount (src/autobook/book/ today)"]
+             reader["Reader<br/>accounts · corpus · existing entries with content hashes<br/>· root-name options · SHA-256 of every file · load errors"]
+-            writer["Writer<br/>init · apply: check rows, render, compare, atomic replace,<br/>read back, assert, restore on failure · undo"]
++            writer["Writer<br/>init · apply: check rows, render, compare, checked atomic exchange,<br/>read back, assert, restore on failure · undo"]
+         end
+     end
+ 
+@@ -39,7 +38,7 @@ graph TB
+ 
+     driver --> cli
+     cli --> ofx
+-    ofx --> dedup --> adm --> norm --> corr --> docs --> cls --> disp --> gate --> staging
++    ofx --> adm --> norm --> corr --> docs --> cls --> disp --> gate --> staging
+     cls --> adapter
+     staging --> review
+     review --> staging
+diff --git a/docs/design/architecture/diagrams/c4-context.mermaid b/docs/design/architecture/diagrams/c4-context.mermaid
+index be8f145..1b26ba6 100644
+--- a/docs/design/architecture/diagrams/c4-context.mermaid
++++ b/docs/design/architecture/diagrams/c4-context.mermaid
+@@ -18,7 +18,7 @@ graph TB
+     user -->|"starts or schedules"| driver
+     driver -->|"shows the review file, notifies"| user
+     user -->|"approves by saving the review file"| driver
+-    driver -->|"OFX files, optional producer string,<br/>the saved review file"| sys
++    driver -->|"OFX files, optional producer string and original checksum,<br/>the saved review file"| sys
+     sys -->|"exit code, --json output, review file"| driver
+     sys -->|"reads every file; writes transactions<br/>to the owned file only"| ledger
+     user -->|"reads and edits the ledger"| viewer

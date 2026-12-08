@@ -1,0 +1,10 @@
+{
+  "mode": "new-pr",
+  "branch": "fix/145-threat-model-onto-0005",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/164",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-06",
+  "id_pending": false
+}

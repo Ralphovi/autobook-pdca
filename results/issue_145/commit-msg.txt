@@ -1,0 +1,33 @@
+docs: move the threat model onto the Beancount ledger design
+
+The reviewer-facing threat model (.oss-scanner/threat_model.md) is what
+security reviews of every change are graded against. Apart from the
+paperless client, bill matcher and linkage backtest sections, it still
+described the retired GnuCash design last written down in
+2baf4d63b49b0d109de5ca7cc75f62ee57dea8bd: a GnuCash book and book
+process, statement downloads, ofxstatement run at admission, a review
+file opened in $EDITOR. Reviews graded against it could miss real
+problems in new ledger code and flag correct code.
+
+It also promised that no-AI mode makes no network connection. The
+paperless read client already opens one, and keeping bill reading in
+no-AI mode is intended, so the promise was false for the shipped code.
+
+Rewrite the file onto proposal 0005 and chapter 14, keeping its
+structure. The design reference, pipeline sketch, components (each
+marked built or designed only), untrusted inputs, must-hold rules, known
+gaps, how to exercise it and the severity scale now follow 0005. The
+remaining GnuCash mentions are deliberate: the one-off conversion, the
+import rule and its export-half exception, the driver's converters, the
+superseded proposal 0001, and the leftovers in the tree, marked
+historical, do not extend.
+
+State the no-AI promise as the code keeps it, in the threat model and in
+SECURITY.md: no-AI mode sends nothing to a model backend, and its only
+network connection is to the configured paperless-ngx instance, none
+when none is configured. The rest of SECURITY.md is left for a
+follow-up.
+
+Refs #140
+
+Fixes #145

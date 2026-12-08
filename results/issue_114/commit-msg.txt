@@ -1,0 +1,42 @@
+docs(diagrams): make the architecture diagrams render and match 0005
+
+The booking-run sequence diagram did not render at all: Mermaid ends a
+sequence statement at ';', so the admission step failed with a parse error
+and readers saw an error box where ch.6 points to the diagram. None of the
+three diagrams had been rendered since the ledger rewrite in
+e9983e330831169b1a685a51aa1ef9bb1fbdf235.
+
+The diagrams also showed an order the design forbids. `propose` read the
+ledger before taking the writer lock, before the batch-journal check and
+before re-hashing the kept pre-images. `apply` skipped the review-file
+check that 0005 puts before the lock. Its decisions were recorded before
+the FX-leg gate on the step 1 snapshot, which must refuse with nothing
+recorded.
+
+Sequence diagram:
+- drop the ';' from message text; use one font for measuring and drawing
+  messages, so arrows no longer cross long message text;
+- group the commands, the ledger package and staging in a box labelled
+  Autobook, with the driver, the user, paperless and the ledger files
+  outside it;
+- draw the propose preconditions in the order 0005 gives them: argument
+  check (exit 2), lock, journal check (exit 4), kept pre-images (exit 4),
+  then a single read of each OFX file and the ledger;
+- in propose, run the match search before classification and pair
+  transfers only after the FX-leg gate;
+- in apply, draw the review-file check (exit 5), the version gate
+  (exit 3), the step 1 read, the FX-leg gate on the snapshot, and only then
+  the recorded decisions and the full apply-in. The build-step-5 `decide`
+  note now sits before anything that needs the writer.
+
+Container diagram: admission now owns line keys, dedup and the overlap
+rule ahead of its balance check (0005 §5). The command list gains
+`resolve`, staging lists all nine §11 tables, and the writer does a
+checked atomic exchange. Context diagram: the driver also hands over the
+original checksum.
+
+All three render with mermaid-cli 12.2.0, exit 0, with no label lost or
+clipped. Proposal 0005 and the chapters are unchanged; the places where
+their text disagrees are listed in the PR as follow-ups.
+
+Fixes #114

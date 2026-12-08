@@ -1,0 +1,21 @@
+Review #160, which adds `autobook propose` to ingest OFX 1.0.2 statements, record rejections and holds, and stage whole accepted statements without writing the ledger.
+
+| Item | Verdict | Basis |
+|------|---------|-------|
+| C1 Spec | PASS | Whole-statement admission, the driver handover and the interim fail-closed rules are testable without pulling #161, #31 or #38 into this slice (brief.md:19, brief.md:23, brief.md:73). |
+| C2 Reproduction (red pre-fix) | PASS | With the same tests and only pre-fix production code on the import path, 586 failed and 5 passed. The frozen run confirms zero setup or collection errors (tests/test_admission.py:207, gate-logs/C4-verify.log:63764). |
+| C3 Change | PASS | The patch confines writes to staging and keeps the accepted split. The path-based check for merged and closed-unmerged prior art was already confirmed at sign-off (src/autobook/cli.py:323, brief.md:119, brief.md:224). |
+| C4 Verification (red→green) | PASS | Independently reproduced 586 failures before and 591 passes after the fix with real Beancount. Frozen logs confirm the full CI gate and 1,352 container collections (gate-logs/C4-verify.log:63765, gate-logs/C4-ci.log:111, gate-logs/C4-testenv-collect.log:41). |
+| C5 Causal adequacy | NEEDS-HUMAN [impl] | Reject an intraday `DTASOF` on an available balance before it can count as whole-day coverage. `propose` admitted it with exit 0 and used it to bridge a USD gap that otherwise rejected March (src/autobook/pipeline/admission.py:433, src/autobook/pipeline/admission.py:551, docs/design/proposals/draft/0005-beancount-ledger.md:426). |
+| T1 Structure | PASS | Admission uses the ledger reader rather than opening a second path into ledger internals. The rollback test checks that a failure after the first write leaves no partial staging (AGENTS.md:102, src/autobook/cli.py:323, tests/test_admission.py:2410). |
+| T2 Shape | PASS | The threat model now distinguishes implemented staging and hold behavior from deferred writer features. The touch check agrees with the changed paths (\`.oss-scanner/threat_model.md:50\`, \`.oss-scanner/threat_model.md:86\`, gate-logs/T2-threat-model.log:10). |
+| T3 Runtime | PASS | Local regression runs passed the bounded staging-read check and the malformed-input memory checks. The rejected-file scan does not reread admitted history for each embedded statement in the tested case (tests/test_admission.py:1393, tests/test_ofx.py:1587). |
+| T4 Contribution | N/A | The contribution artifacts are absent by design at Check. The gate runs its substantive audit at publish (gate-logs/T4-contribution.log:10). |
+| T5 Judgment | PASS | The carried-forward cross-kind depth matrix checks both hold types against the right source and prior checksum, and checks that no lines stage. The targeted replay passed (tests/test_admission.py:1284, tests/test_admission.py:1363). |
+| Validation — fitness-to-purpose | NEEDS-HUMAN | Confirm this intake-only slice is usable with the agreed deferrals — operators must retain and resubmit overlap, out-of-order and periodless files until #161/#31 land, and `propose` never writes the ledger (brief.md:17, brief.md:19, brief.md:224, tests/test_admission.py:2551). |
+
+**Independent evidence.** I replayed the tests against the target's committed baseline through a scratch import path and then against the supplied patched tree without modifying it. Ruff formatting and lint, targeted mypy, typos, docs checks, the licence checker on locally installed runtime metadata, and the licence unit tests passed. The wider local replay could not bind Paperless test sockets, local full typing lacked Fava, and the Docker socket was unavailable. The frozen CI and container logs supply that evidence. The target has one snapshot commit and no remote, so it cannot independently repeat the already confirmed prior-art search.
+
+**C5 observation.** A synthetic file using a noon `AVAILBAL.DTASOF` returned exit 0 and staged two lines and two proposals. The same time on `LEDGERBAL.DTASOF` returned exit 7 and staged nothing. In a separate three-file run, February consisted of a EUR statement with a noon USD available balance. March's USD statement changed from `previous statement not admitted` to admitted because February was recorded as carrying USD.
+
+<!-- pdca:leaf-complete -->

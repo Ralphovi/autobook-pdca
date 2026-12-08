@@ -1,0 +1,40 @@
+feat: admit statements out of order and chain periodless sources
+
+`autobook propose` as built in 81108169c93354e0034edc786baafbefc2d7d588
+took a source's statements only in order and only from sources that
+print a period. A statement handed over before an earlier one was
+rejected, every statement of a `periodless = true` source was rejected,
+and a closing balance dated after the period end was rejected. The user
+had to hand files over in exactly the right order, and some banks'
+exports could not be taken in at all.
+
+This builds the full balance chain of proposal 0005 section 5:
+
+- A statement may arrive before its predecessor. It is admitted as the
+  source's first statement, and when the predecessor arrives, the later
+  statement's balance check is rewritten in that same transaction. If
+  the newcomer leaves days uncovered behind an admitted statement, that
+  statement stays admitted and its check is recorded as not possible.
+- A closing balance dated after the period end is admitted; its check
+  waits until the days in between are covered.
+- Any two end-of-day closing balances whose days are fully covered must
+  agree with the lines between them. A statement that breaks this is
+  rejected, every statement it disagrees with is named, and the source
+  is held. A rejected file's balances are compared against the admitted
+  coverage as well. Each currency has its own chain.
+- Periodless sources chain in closing-date order. A source's first call
+  admits all of its files or none, and a call holding a file that cannot
+  be attributed to one source starts no periodless chain.
+- Within one call, a file rejected as a missing statement is tried again
+  after the others, until a pass admits nothing.
+- Changing a source's `periodless` setting after statements have been
+  admitted refuses the run with exit 3 and writes nothing, until a chain
+  restart exists.
+
+Three child-1 rejection cases in tests/test_admission.py are retired or
+changed because their outcome is now the opposite: balance after period
+end and earlier than an admitted statement are admitted, and the
+periodless case now pins the periodless date shape. Chapter 5, proposal
+0005 and the threat model describe what is built.
+
+Fixes #161

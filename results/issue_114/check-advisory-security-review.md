@@ -1,0 +1,15 @@
+# Advisory security review — issue 114 / render-architecture-diagrams
+
+**Attacker-reachable inputs this diff touches: none.** The patch changes only three Mermaid design diagrams (`docs/design/architecture/diagrams/{booking-run-sequence,c4-container,c4-context}.mermaid`). None of the threat model's untrusted inputs reach these files: statement contents, plugin output, FITID, model output, rule packs, review-file read-back, paperless metadata and downloaded originals (`.oss-scanner/threat_model.md:137-162`). No code path parses or runs them. The T2 gate agrees: "no security-relevant path touched" (`gate-logs/T2-threat-model.log`). C4-ci passes (typos, docs lint and links included; `gate-logs/C4-ci.log`).
+
+What I checked anyway, since a design diagram can mislead the people who build from it:
+
+- **Privacy rubric (synthetic data only):** the added diagram text has no memo, IBAN, payee, correspondent name, document content, account name or credential. The only new data item is "original checksum" in the driver→system label (`c4-context.mermaid:21`). A checksum is not sensitive, and it matches the threat model's own entry 8 (downloaded originals checked by checksum). No finding.
+- **Boundary invariants drawn correctly:** the new step "the ledger text stays in the ledger package" (`booking-run-sequence.mermaid`, the step-1 contracts message, patch line 85) matches the rubric's *Boundary* class: ledger text is parsed only inside the ledger package. In the sequence diagram, the driver, the user, paperless and the ledger files now sit outside the `box Autobook`, which shows the trust boundary more clearly than before. The model adapter is still drawn as the "redaction boundary" (`c4-container.mermaid:19`, unchanged). No finding.
+- **Ledger-write and idempotency invariants:** the patch adds the writer lock, the journal refusal ("propose never recovers one"), the kept-pre-image check before any read, and the review-file check (exit 5) before the lock. It also changes "atomic replace" to "checked atomic exchange" (`c4-container.mermaid:30`). Each change brings the diagram closer to the rubric's *Ledger writes* / *Idempotency* classes ("a replace … that is a plain rename instead of a checked exchange"; "an `apply` or `undo` that runs without the writer lock"). None of them weakens an invariant. Whether the order matches 0005 exactly (FX-leg gate, version gate, the `decide` note) is a correctness question for the reviewer and code-review lenses, not a security finding.
+- **Rendering surface:** the new YAML front-matter sets only `fontFamily` / `sequence.messageFontFamily` / `messageAlign` (patch lines 6-12). It adds no `securityLevel`, `click`, `%%{init}%%` script hook or HTML beyond `<br/>`, so it opens no script or HTML-injection path when the docs host renders the diagrams. No finding.
+- **Test coverage of an attacker-reachable case:** not applicable. The patch is docs-only and ships no behavioural change. C4-verify's UNVERIFIABLE (77) is expected for docs and is not a security gap.
+
+No findings. Nothing here needs human adjudication from the security lens.
+
+<!-- pdca:leaf-complete -->
