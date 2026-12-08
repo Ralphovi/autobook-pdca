@@ -1,0 +1,2305 @@
+diff --git a/.oss-scanner/threat_model.md b/.oss-scanner/threat_model.md
+index 2b0fb8a..244ee24 100644
+--- a/.oss-scanner/threat_model.md
++++ b/.oss-scanner/threat_model.md
+@@ -47,16 +47,17 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+ - **Pipeline** (Python; one process; designed only except the blocks named below): the
+   stages from an admitted statement to an approved row. It stages proposals in SQLite
+   (or PostgreSQL; proposal 0005 §11).
+-  - The **staging store** (`src/autobook/staging.py`) is built in part (#160), as far
+-    as `autobook propose` needs it: SQLite at schema version 1, with the `statements`,
+-    `statement_lines`, `proposals` and `correction_holds` tables of proposal 0005 §11
+-    and only the columns admission writes (a proposal is staged `pending`, with the
+-    line's facts and an `AB-` ULID). It is private (directory 0700, file 0600; a store
+-    with wider permissions, another owner or another schema version is refused), and
++  - The **staging store** (`src/autobook/staging.py`) is built in part (#160, #31):
++    SQLite at schema version 2, with every table and column of proposal 0005 §11. Only
++    `statements`, `statement_lines`, `proposals` and `correction_holds` are written, by
++    admission (a proposal is staged `pending`, with the line's facts and an `AB-` ULID);
++    the others are empty. A version 1 store is upgraded in place, additively, in one
++    transaction when it is opened. It is private (directory 0700, file 0600; a store
++    with wider permissions, another owner or an unknown schema version is refused), and
+     one `propose` call is one `BEGIN IMMEDIATE` transaction, committed once or not at
+     all (*Statement admission*, below). PostgreSQL, and what apply, undo, the journal
+-    and the review file need of the store (`applied`, revisions, claims, pre-images),
+-    are designed only.
++    and the review file do with the store (`applied`, revisions, claims, pre-images),
++    are designed only: their columns and tables exist, and nothing writes them.
+   - Built under `pipeline/`: the **normaliser** (`normaliser`), and the OFX parser
+     (`statement_source`) and `admission`, which `autobook propose` runs (*Statement
+     admission*, below). Nothing runs the normaliser on admitted lines yet.
+@@ -83,7 +84,7 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+     program Autobook starts); it is never on a command line, in a file or in an error,
+     nor on an error's `__context__`.
+   - It downloads no statement, and stamping does not exist yet.
+-- **Statement admission** (built in part, #160 and #161: `pipeline/statement_source`,
++- **Statement admission** (built in part, #160, #161 and #31: `pipeline/statement_source`,
+   `pipeline/admission`, `staging` and `config` exist and `autobook propose` runs them; what
+   is still designed only is named below; proposal 0005 §5): parses each OFX file the driver
+   hands over with Autobook's own standard-library parser (§4.1) and takes the account
+@@ -92,15 +93,15 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+   whole, with the reason recorded and no line staged (exit 7). A statement is never
+   "repaired" to make it admissible: a line that rejects it is not dropped or changed
+   instead (AGENTS.md, *Autobook does not second-guess a well-formed statement*).
+-  - **As built (#160, #161).** Every reason below that needs one statement, the configuration
+-    and the ledger's `coa` is built, with the balance chain (the check, out-of-order
+-    rechecks, the pair rule, periodless chains, the retry within a call), the hold scan of
+-    every file not skipped, and these rejections in place of rules that come later: a
+-    statement sharing a covered day with an admitted one of its source ("overlaps an
+-    admitted statement"), and a line key already staged for its source (a bank ID, or the
++  - **As built (#160, #161, #31).** Every reason below that needs one statement, the
++    configuration and the ledger's `coa` is built, with dedup and the overlap rule (each
++    line is staged once; a statement that contradicts the staged lines on days both cover,
++    in a currency either carries or observes, is rejected whole), the balance chain (the
++    check, out-of-order rechecks, the pair rule, periodless chains, the retry within a
++    call) and the hold scan of every file not skipped. A new line key already staged (the
+     `(checksum, ordinal)` key of a source whose `ids` changed, which a FITID staged before
+-    can be written as: one file's rejection, never a failed write that ends the call). Each
+-    is fail-closed and judged again on the next handover. The pair rule's scan of a rejected
++    can be written as) is one file's rejection, never a failed write that ends the call.
++    Each rejection is judged again on the next handover. The pair rule's scan of a rejected
+     file compares a closing balance with the nearest admitted one covered between (the
+     admitted ones agree among themselves), and leaves a date an admitted statement states a
+     balance on to the same-day comparison. A changed `periodless` setting refuses the run (exit 3) with
+@@ -157,11 +158,12 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+     number of times while the call holds the store (the admitted identities' sources once,
+     each matching source's admitted statements once, each distinct hold written once), so
+     a file of many statements cannot stretch the time the store is held per statement.
+-    A reason is fixed text, and so is every line of standard error `propose` writes about a statement
++    A reason is fixed text (but for the two memo-format version numbers, which are ASCII
++    digits taken from the producer strings), and so is every line of standard error `propose` writes about a statement
+     (its argument position and the reason, followed at most by argument positions or by the
+     checksums of statements it does not reconcile with): a memo, name, account or institution ID, amount or
+     path never reaches either, or a stored reason. The store directory is mode 0700 and the
+-    file 0600, and a store with wider permissions, another owner or another schema version is
++    file 0600, and a store with wider permissions, another owner or an unknown schema version is
+     refused. There is no writer lock yet (#38): one call is one SQLite `BEGIN IMMEDIATE`
+     transaction, committed once or not at all; a recheck's rewritten record and a periodless
+     first call's withdrawal are part of it.
+@@ -205,7 +207,8 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+     statement*). Of the uncovered days, only a **missing predecessor** rejects the
+     statement ("previous statement not admitted"), whether or not it states a balance:
+     in a currency it carries, an uncovered day between the latest day admitted
+-    statements of the source cover in that currency and the first day this one covers.
++    statements of the source cover in that currency and the first day this one newly
++    covers (one no admitted statement already covers).
+     The file is checked again from the start when handed over again, so it is admitted
+     once the missing statement is. Any other uncovered day does not reject: a day
+     further back in the chain, or after the period end (up to a later as-of date),
+@@ -288,9 +291,11 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+     tuple), not only the incoming lines, whether or not either states a balance. A
+     currency only **observed** on a line, and not carried, fails closed: in either
+     arrival order, a statement that carries it over the same days must contain each line
+-    the other only observes, and where both only observe it and the IDs are
+-    synthesised, any line in it rejects the incoming statement, since neither can show
+-    whether two such lines are one.
++    the other only observes, and where neither carries it, any line in it, in either
++    statement, rejects the incoming statement unless an admitted statement carrying the
++    currency holds it, or both sides key it by a bank ID, since neither can show whether
++    two such lines are one. A line staged under a synthesised key before the source
++    turned to bank-supplied IDs is not trusted by its bank ID.
+   - A rejection can raise a **source hold** (a correction record, a conflicting or
+     failed-recheck balance): nothing more is booked into that source until the user
+     resolves it, also for rows approved before the hold.
+@@ -909,7 +914,7 @@ that their financial data stays on their machine.
+   - a statement is admitted although a reason *What this project does* lists rejects
+     it: in particular over a **missing predecessor** (an uncovered day between the
+     latest day admitted statements of the source cover in a currency it carries and the
+-    first day it covers), over an overlap that does not match both ways (the lines of a
++    first day it newly covers), over an overlap that does not match both ways (the lines of a
+     currency only observed included), over a failed balance check (anchored and
+     counted as the admission bullet says: an anchor whose statement covers its as-of
+     day, this statement's own lines on the days it covers) or recheck, or over
+diff --git a/docs/design/architecture/05-building-block-view.md b/docs/design/architecture/05-building-block-view.md
+index f0b98e7..5a3254f 100644
+--- a/docs/design/architecture/05-building-block-view.md
++++ b/docs/design/architecture/05-building-block-view.md
+@@ -174,6 +174,9 @@ job (section 5.4).
+   name, version and memo-format version. It is recorded with the statement and is part of
+   the version tuple (section 8.3): a changed producer string means a converter
+   was updated, which can change every memo without any Autobook code changing.
++  **The memo-format version comes last** (proposal 0005 §4.1): it is the string's last
++  space-separated token, where that is a non-negative integer in ASCII digits. A producer
++  string of any other shape has an unknown version.
+ - The **configuration** binds a file to the ledger. Per source it names the
+   qualified OFX account identity (the account ID with its institution
+   qualifier, for a credit card the configured issuer matched against the
+@@ -387,7 +390,7 @@ proposal and is recorded for every statement it appears in
+ (`statement_lines`), so each statement's closing-balance assertion knows which
+ of its lines are not yet applied.
+ 
+-**As built (#160, #161).** `pipeline/admission.py` judges the files of one call one at a time
++**As built (#160, #161, #31).** `pipeline/admission.py` judges the files of one call one at a time
+ in the fixed order of proposal 0005 §5 (the last day each covers, its closing date, its
+ checksum; a file whose order cannot be read last; a closing balance without an amount
+ dates nothing, so it moves no file ahead), each against staging as the files before
+@@ -438,19 +441,43 @@ order the checks run:
+ - "conflicting closing balance" (the same as-of date, another amount), with its hold. It is
+   judged before the chain: such a statement would mostly share a covered day with the
+   admitted one, or not come after it, and that reason would otherwise always be given first;
+-- **what is rejected instead of resolved** (decisions D1 and D3 of #160): for a source that
+-  is not periodless, a statement that shares a covered day with an admitted statement of its
+-  source ("overlaps an admitted statement"), also across currencies and also when it would
+-  have matched count-aware both ways; and for any source a line key already staged for it: a
+-  bank ID ("bank ID already staged"), or the `(checksum, ordinal)` key of a source whose
+-  `ids` turned to synthesised, which a bank ID staged before was written as ("line key
+-  already staged"), one file's rejection and never a failed write. All are fail-closed and
+-  judged again on the next handover. The memo-format reason is a sub-case of the overlap
+-  rejection, and no memo-format version is recorded;
++- **dedup**, so that each line is staged once however many statements carry it. With
++  bank-supplied IDs, a line whose ID is staged is that proposal if its date, amount and
++  currency agree, else "conflicting line for a known bank ID"; the proposal is not changed,
++  and a different name or memo is recorded on the statement's `statement_lines` row. With
++  synthesised IDs the lines of one `(post_date, amount, currency, name, raw_memo)` take,
++  one each, the proposals of that tuple the source's admitted statements hold, and what is
++  left over is new, keyed `(checksum, ordinal)`. A new key already staged (the
++  `(checksum, ordinal)` key of a source whose `ids` turned to synthesised, which a bank ID
++  staged before was written as) is "line key already staged", one file's rejection and
++  never a failed write;
++- **the overlap rule**, for a source that is not periodless, against each admitted
++  statement of the source on the days both cover, each currency on its own. In a currency
++  both carry, the lines on those days match count-aware **both ways**, on the bank's ID
++  where the IDs are bank-supplied and else on the tuple above, so the same number in
++  another currency is another line and separate statements per currency are both admitted.
++  In a currency one carries and the other only observes (a line's own `CURRENCY`), the
++  carrying statement holds every line the other has in it on those days, whichever arrived
++  first. In a currency neither carries, neither can show whether two lines in it are one,
++  so every line in it in either statement, on a shared day or not, must be shown to be
++  one line or another by something else: it is a proposal that an admitted statement
++  carrying the currency holds (and so covers its day; one each, counting repeats), or it
++  is keyed by a bank ID on both sides. A line an admitted statement staged under a
++  synthesised `(checksum, ordinal)` key, before its source's `ids` turned to bank, is
++  not found by the bank ID it now comes with, so it needs a carrier too. Any other line
++  rejects the incoming statement, whichever arrived first; a statement with no line in
++  the currency is not rejected for one a carrier holds. A failure is "overlap with an
++  admitted statement is incomplete";
++- "memo format changed from N to M" in its place (synthesised IDs only), where the overlap
++  would match with names and memos left out, this statement's producer string states
++  memo-format version M, and every admitted statement it fails against states another
++  one, N (the first of them in coverage order names it). The two numbers are the only part
++  of any reason that comes from the input. The original-checksum reason is checked first;
+ - "previous statement not admitted": **in each currency the statement carries**, an
+-  uncovered day before the first day it covers, after the latest earlier day admitted
+-  statements of the source carrying that currency cover, with or without movement in it. A
+-  statement with no earlier covered day (it arrives before the ones admitted) is not rejected
++  uncovered day before the first day it covers that no admitted statement already covers,
++  after the latest earlier day admitted statements of the source carrying that currency
++  cover, with or without movement in it. A statement with no earlier covered day (it
++  arrives before the ones admitted), or whose first day is already covered, is not rejected
+   for it. A statement and a staged statement carry their `CURDEF` and the currency of every balance they state with an
+   amount and a usable date (section 5): an undated balance carries nothing, and neither does
+   one whose amount is empty, which dates nothing (§4.6 rule 2). Staging records
+@@ -459,7 +486,9 @@ order the checks run:
+   `no_closing_balance`, `undated_balance`, `no_predecessor` or `uncovered_day` (a day of the
+   interval, a day after the period end up to a later as-of date included, that no statement
+   carrying the currency covers), and "lines do not reconcile with the previous statement's
+-  closing balance", without a hold. The lines between are summed exactly, past 64 bits. There
++  closing balance", without a hold. The lines between are summed exactly, past 64 bits,
++  each proposal once however many statements hold it; on the days this statement covers the
++  overlap rule has made them its own. There
+   is no ledger seeding and no declared gap: a source's first statement records
+   `no_predecessor`;
+ - **the pair rule**, once the statement's own check has not failed: in each currency, any two
+@@ -489,8 +518,11 @@ on its admitted statements refuses the run with exit code 3 (proposal 0005 §9.3
+ is recorded: not yet the holds §9.3 has a refused run keep, which come with the rest of the
+ version gate (#46).
+ 
+-The lines of an admitted statement are staged once, each as a `pending` proposal keyed by
+-its bank ID, or by `(checksum, ordinal)`, and recorded in `statement_lines`.
++Each line of an admitted statement is recorded in `statement_lines`, pointing at its one
++proposal: a new `pending` one keyed by its bank ID, or by `(checksum, ordinal)`, or the one
++an earlier statement staged. What v1 does not resolve stays rejected (decision D3 of #160):
++a changed memo format, a replaced or corrected statement, a declared gap, a ledger seed and
++a restarted chain.
+ 
+ ### Normaliser
+ 
+@@ -1237,6 +1269,7 @@ proposals(source_account, line_key,       -- PK (source_account, line_key)
+           matched_entry,                  -- match_existing: the candidate found at proposal
+           released_entry,                 -- the matched_entry an undo released; audit only
+           match_source,                   -- search | rebound (orphaned row) | chosen (trade-screen choice, proposal 0005 §18.1)
++          revision,                       -- incremented on every re-proposal of the row
+           status,                         -- pending|approved|skipped|rejected|applied|unverified
+                                           -- skipped releases the row's claim; it returns as `?` next time;
+                                           -- unverified keeps its claim and approval evidence until resolved (proposal 0005 §10.4)
+@@ -1260,7 +1293,9 @@ transfers_pending(counterpart_account, amount, currency, window_start, window_en
+                   proposal_id)            -- first side of a cross-batch transfer
+ 
+ statement_lines(statement_checksum, ordinal,  -- PK; every line of every admitted statement
+-                source_account, line_key) -- its proposal, also when an earlier statement staged it
++                source_account, line_key, -- its proposal, also when an earlier statement staged it
++                name, raw_memo)           -- what this statement says where it differs from
++                                          -- the proposal's (bank-supplied IDs); else NULL
+ 
+ operations(operation_id PK,              -- a ULID per apply or undo attempt, also in its journal
+            batch, operation,              -- apply | undo
+@@ -1291,15 +1326,32 @@ passed.
+ 
+ Amounts are integer cents. Document fields are IDs and counts, never content.
+ 
+-**As built (#160).** `staging.py` creates or opens SQLite at
++**As built (#160, #31).** `staging.py` creates or opens SQLite at
+ `$XDG_DATA_HOME/autobook/staging.sqlite3` (`~/.local/share/…` without it) with `PRAGMA
+-user_version = 1`, and holds four tables, each as above but with only the columns
+-`propose` writes: `statements` (no `assertion` columns), `proposals` (the line facts, `name`,
+-`raw_memo`, `status = pending`, `proposal_id` = `AB-` and a ULID made from the standard
+-library, and `ts`), `statement_lines` and `correction_holds` (its `hold_id` is derived from
+-the kind, the file and the identity, so a hold raised again is the same row). The store
+-directory is mode 0700 and the file 0600; a store that is another user's, or that group or
+-others can reach, or whose schema version is not 1, is refused (exit 2).
++user_version = 2`, and holds every table and column of the block above except the three
++document columns (`doc_id`, `doc_match`, `doc_candidates`), which come with proposal 0002's
++linking. `proposals` has the primary key `(source_account, line_key)`, so a line cannot be
++staged twice. `propose` writes `statements`, `statement_lines`, `proposals` (the line facts,
++`name`, `raw_memo`, `status = pending`, `proposal_id` = `AB-` and a ULID made from the
++standard library, `revision` 0 and `ts`; no disposition yet) and `correction_holds` (its
++`hold_id` is derived from the kind, the file and the identity, so a hold raised again is the
++same row). `clearing_accounts`, `transfers_pending`, `reviews`, `operations` and `preimages`
++are created empty and nothing writes them yet, and no assertion is recorded.
++
++**Upgrade.** A version 1 store (the four tables `propose` wrote first) is upgraded in place
++when it is opened: columns and tables are added in one transaction, and no row is dropped or
++changed. That upgrade is committed before the call judges any file, so it stands even if
++the call then fails. A new store has the same schema as an upgraded one.
++
++**Queries.** `pending_queue(store)` is the pending review queue and `status_counts(store)`
++the number of proposals per status. Both leave out rows dispositioned `out_of_scope`
++(proposal 0005 §8). No command calls them yet, and nothing writes that disposition yet.
++The coverage and drift metrics do not exist yet; whatever builds them **must** leave
++`out_of_scope` rows out too.
++
++The directory is mode 0700 and the file 0600; a store that is another user's, or that group
++or others can reach, or whose schema version is unknown, is refused (exit 2). The
++PostgreSQL URI below is not built yet.
+ 
+ **One transaction per call (D4).** The writer lock, the journal and the pre-image checks are
+ #38's. Until then a `propose` call holds SQLite's `BEGIN IMMEDIATE` from before its first
+@@ -1539,7 +1591,8 @@ starts no editor or other program.
+ - **Exit codes:** 0 when nothing is rejected (a call whose files are all skipped included); 7
+   when any statement is rejected, the others of the call proceeding and every decision
+   committed once; 2 for a usage, configuration or store error and for a ledger that does not
+-  load (provisional, above). In exit 2 the store is left as it was.
++  load (provisional, above). In exit 2 the store's rows are left as they were (a version 1
++  store may already have been upgraded, *Staging store*).
+ 
+ ### `autobook export`
+ 
+diff --git a/docs/design/architecture/06-runtime-view.md b/docs/design/architecture/06-runtime-view.md
+index 1ea4a7f..068e0c6 100644
+--- a/docs/design/architecture/06-runtime-view.md
++++ b/docs/design/architecture/06-runtime-view.md
+@@ -144,8 +144,9 @@ Admission is then the first thing `autobook propose` does with each OFX file.
+    whole days an admitted statement also covers, the lines must match both
+    ways in a currency both carry; in a currency only one carries, its lines
+    must include every line the other only observes; in a currency both
+-   only observe, with synthesised IDs, any observed line in the overlap
+-   rejects the incoming statement (proposal 0005 §5).
++   only observe, any line in it in either statement rejects the incoming
++   one unless an admitted statement carrying the currency holds it, or a
++   bank ID keys it on both sides (proposal 0005 §5).
+ 5. Missing statement, then the balance check. For a source that is not
+    periodless (a periodless source chains instead, below), whether or not
+    the statement states a balance, in each currency it carries, an uncovered day between
+diff --git a/docs/design/proposals/draft/0005-beancount-ledger.md b/docs/design/proposals/draft/0005-beancount-ledger.md
+index 4eb4a7d..cecbc32 100644
+--- a/docs/design/proposals/draft/0005-beancount-ledger.md
++++ b/docs/design/proposals/draft/0005-beancount-ledger.md
+@@ -219,7 +219,7 @@ ordinary dependency with wheels for Linux, macOS and Windows on Python
+ | In | Notes |
+ |---|---|
+ | One or more OFX files | Bank and credit-card statements; from S2 also investment statements (`INVSTMTRS`, §18.2). Parsed by Autobook's own parser (standard library only). It reads the account ID, the currency, the statement period, the ledger balance, and per line the ID, date, amount, name and memo. The memo must arrive unmodified: normalisation is Autobook's. |
+-| Optionally, a producer string per file | The converter plugin's name, version and memo-format version (§4.6). Recorded with the statement and part of the version tuple (§9.3). |
++| Optionally, a producer string per file | The converter plugin's name, version and memo-format version (§4.6). Recorded with the statement and part of the version tuple (§9.3). Whatever comes before it, the driver writes the **memo-format version last**: Autobook reads it as the string's last space-separated token, where that is a non-negative integer in ASCII digits. A string of any other shape has an unknown version (§4.6 rule 7). |
+ | Optionally, an original checksum per file | The checksum of the original statement the file was converted from (the PDF or CSV the converter read), as the driver states it: an opaque string of 1 to 128 printable ASCII characters without spaces, compared only for equality. The driver must compute it the same way on every run (one algorithm, one encoding, for example the lower-case hex SHA-256 of the original file's bytes); a value in another form is simply a different value, and only the overlap rule then catches a repeat. Recorded with the statement. It lets admission recognise a statement **converted twice** (§5): a new converter version or different whitespace changes the OFX file's checksum but not the original's. Autobook never sees the original and cannot verify the value, so it is used only to reject a file, never to admit or skip one. |
+ | The saved review file | To `autobook decide` or `autobook apply`, only after the editor that saved it has exited; checked when it is parsed (§12). |
+ 
+@@ -405,9 +405,9 @@ breaking it is rejected at admission (§5).
+    ("memo format changed from N to M", unless an original-checksum match
+    is recorded instead, §5), not as an unresolved overlap; how
+    such a statement is then admitted is settled for v1 (milestone 3a, D3 of
+-   #160): it stays rejected, as a sub-case of "overlaps an admitted
+-   statement" until the overlap rule is built, *Open questions*. Without a
+-   producer string the version is unknown, and such a statement fails as an
++   #160): it stays rejected, *Open questions*. Without a
++   producer string, or with one that does not end in the version (§4.1), the
++   version is unknown, and such a statement fails as an
+    ordinary unresolved overlap.
+ 8. **Line IDs.** Every current converter synthesises its `FITID` (a hash of
+    the line), so every current source is configured with synthesised IDs
+@@ -785,10 +785,15 @@ statements for one month are both admitted. A currency merely **observed**
+ on a line is not carried, and fails closed: in either arrival order, a
+ statement that carries it over the same days must contain each observed
+ line on the days it covers (§5; by bank ID where the IDs are
+-bank-supplied, count-aware by the tuple otherwise), and where two
+-overlapping statements only observe a currency and the IDs are
+-synthesised, any observed line in it rejects the incoming statement, since
+-neither can show whether two such lines are one. Investment records are
++bank-supplied, count-aware by the tuple otherwise). Where two
++overlapping statements only observe a currency, neither can show whether
++two lines in it are one, so each line in it, in either statement, must be
++a staged line that an admitted statement carrying the currency holds (one
++each, counting repeats), or be keyed by a bank ID on both sides; any other
++observed line rejects the incoming statement, in either arrival order. A
++line staged under a synthesised key before the source's IDs turned to
++bank-supplied is not found by its bank ID, so it needs such a carrier
++too. Investment records are
+ compared across every overlapping statement of the account, whatever their
+ cash currency, on every booking fact (§18.2).
+ 
+@@ -2428,8 +2433,11 @@ transfers_pending(
+ 
+ statement_lines(
+   statement_checksum, ordinal,                 -- PK; every line of every admitted statement
+-  source_account, line_key                     -- the proposal it is, also when an earlier
++  source_account, line_key,                    -- the proposal it is, also when an earlier
+                                                -- statement staged it (overlap)
++  name, raw_memo                               -- what this statement says where it differs from
++                                               -- the proposal's (a bank-supplied ID repeated
++                                               -- with another memo, §5); else NULL
+ )
+ 
+ reviews(
+@@ -3681,11 +3689,8 @@ What misreports silently if this is subtly wrong:
+   - A line dated before `DTSTART` rejects the statement (§4.6 rule 3, §5).
+   - An intraday cutoff (a time on `DTSTART`, `DTEND` or `DTASOF` other than
+     `000000` or, for the cutoffs, `235959`) rejects the statement (§4.6 rule 9).
+-  - A memo-format change stays rejected (§4.6 item 7). Admission as built
+-    (#160) records no memo-format version: every statement that overlaps an
+-    admitted one is rejected as "overlaps an admitted statement" (D1), and
+-    the memo-format reason and its version comparison come with the overlap
+-    rule (#31).
++  - A memo-format change stays rejected (§4.6 item 7), with the reason
++    "memo format changed from N to M" where the producer strings say so.
+   - An admitted statement is never replaced by a corrected conversion (§5).
+   - No hold is cleared: a `balance_conflict` or `cash_correction` hold has no
+     clearing path (§5).
+diff --git a/src/autobook/pipeline/admission.py b/src/autobook/pipeline/admission.py
+index 8afebb8..cc0aeb7 100644
+--- a/src/autobook/pipeline/admission.py
++++ b/src/autobook/pipeline/admission.py
+@@ -30,15 +30,33 @@ The balance chain of section 5:
+   periodless setting cannot change once it has an admitted statement
+   (:class:`GateRefused`).
+ 
+-What is rejected instead of resolved (decisions D1 and D3 of #160, split of #30): a
+-statement that shares a covered day with an admitted statement of its source ("overlaps
+-an admitted statement"), and one repeating a staged bank ID, or one whose ``(checksum,
+-ordinal)`` key a source with changed ``ids`` staged as a bank ID ("line key already
+-staged"). All fail closed and are checked again on the next handover. There is no
+-declared gap, no ledger seeding and no chain restart.
+-
+-A reason is fixed text. It never holds a memo, a name, an account or institution ID,
+-an amount or a path, so it can be recorded and shown as it is.
++**Dedup and overlap** (section 5), so that each bank line is staged once, however many
++statements carry it:
++
++* where the IDs are bank-supplied, a line whose ID is staged is that proposal if its
++  date, amount and currency agree (a different name or memo is recorded, and is no
++  conflict), else the statement is rejected ("conflicting line for a known bank ID");
++* otherwise a line takes the key ``(checksum, ordinal)``, unless it repeats a staged
++  line of the same ``(date, amount, currency, name, memo)``, counting repeats;
++* on the days a statement and an admitted one both cover, the lines of a currency both
++  carry match count-aware **both ways** (on the bank's ID, else on that tuple); the
++  statement that carries a currency the other only observes holds every line the other
++  has in it; and where neither carries a currency, every line in it, in either, must be
++  a proposal an admitted statement carrying it holds, or be keyed by a bank ID on both
++  sides (synthesised IDs cannot tell two such lines apart). A failure is "overlap with an
++  admitted statement is incomplete", or "memo format changed from N to M" where only
++  the names and memos differ and the producer strings say the format changed;
++* every admitted statement's lines, the reused ones included, are recorded in
++  ``statement_lines``, and the balance check counts each once.
++
++What is rejected instead of resolved: a changed memo format (decision D3 of #160), and a
++``(checksum, ordinal)`` key that a source with changed ``ids`` staged as a bank ID
++("line key already staged"). Both fail closed and are checked again on the next handover.
++There is no declared gap, no ledger seeding and no chain restart (D3).
++
++A reason is fixed text, but for the two version numbers of the memo-format reason,
++which are digits of the producer strings. It never holds a memo, a name, an account or
++institution ID, an amount or a path, so it can be recorded and shown as it is.
+ 
+ Pipeline module: must never import `beancount` or `gnucash`; the ledger reaches it as
+ the ``coa`` contract.
+@@ -49,9 +67,11 @@ from __future__ import annotations
+ import datetime
+ import hashlib
+ import itertools
++import re
+ from bisect import bisect_left, bisect_right
+-from collections.abc import Sequence
+-from dataclasses import dataclass
++from collections import Counter, deque
++from collections.abc import Callable, Hashable, Sequence
++from dataclasses import dataclass, replace
+ from typing import Final, Literal
+ 
+ from autobook import staging
+@@ -88,8 +108,9 @@ LINE_AFTER_CUTOFF: Final = "line dated after the period end or the closing balan
+ LINE_BEFORE_PERIOD: Final = "line dated before the period starts"
+ BANK_ID_MISSING: Final = "bank ID missing"
+ BANK_ID_DUPLICATE: Final = "duplicate bank ID in the statement"
+-OVERLAP: Final = "overlaps an admitted statement"
+-BANK_ID_STAGED: Final = "bank ID already staged"
++OVERLAP_INCOMPLETE: Final = "overlap with an admitted statement is incomplete"
++MEMO_FORMAT_CHANGED: Final = "memo format changed from {} to {}"
++CONFLICTING_LINE: Final = "conflicting line for a known bank ID"
+ LINE_KEY_STAGED: Final = "line key already staged"
+ CONFLICTING_BALANCE: Final = "conflicting closing balance"
+ MISSING_STATEMENT: Final = "previous statement not admitted"
+@@ -105,6 +126,10 @@ PERIODLESS_UNLINKED: Final = "previous statement not admitted, or lines do not r
+ 
+ _END_OF_DAY: Final = (None, "000000", "235959")
+ _DAY: Final = datetime.timedelta(days=1)
++_VERSION: Final = re.compile("[0-9]+")
++# A synthesised key, as :func:`_key` writes it: a file's SHA-256 and an ordinal. A bank ID
++# of this shape is taken for one, which fails closed.
++_SYNTHESISED: Final = re.compile("[0-9a-f]{64}:[0-9]+")
+ 
+ Status = Literal["admitted", "skipped", "rejected"]
+ 
+@@ -512,12 +537,12 @@ class _Part:
+     currency: str | None  # of its balances with a usable date
+     closing: int | None  # integer cents
+     day: datetime.date | None  # the closing balance's
+-    lines: Sequence[tuple[datetime.date, str, int]]  # day, currency, cents
++    lines: Sequence[StagedLine]  # every line it holds, under its proposal's key
+ 
+ 
+ def _parts(
+     rows: list[staging.StatementRow],
+-    lines: dict[str, list[tuple[datetime.date, str, int]]],
++    lines: dict[str, list[StagedLine]],
+ ) -> list[_Part]:
+     """The admitted statements of ``rows`` as the chain sees them, in the same order."""
+     parts = []
+@@ -542,8 +567,9 @@ def _parts(
+ 
+ class _View:
+     """One currency of one source: the days the statements carrying it cover, their
+-    lines in it (a statement that only observes it contributes neither), and the dated
+-    closing balances in it, in date order.
++    lines in it (a statement that only observes it contributes neither), each proposal
++    once however many of them hold it, and the dated closing balances in it, in date
++    order.
+ 
+     Days are counted as ordinals, so the day after the last of the calendar is a number
+     like any other. Sums are Python integers, which do not overflow."""
+@@ -557,12 +583,15 @@ class _View:
+             else:
+                 runs.append((first, last))
+         self._runs = runs
+-        lines = sorted(
+-            (day.toordinal(), amount)
++        # By key: a line two statements hold is one line (section 5, the balance check
++        # counts each once, as the overlap rule matched it).
++        proposals = {
++            line.key: (line.date.toordinal(), line.amount)
+             for p in carrying
+-            for day, in_currency, amount in p.lines
+-            if in_currency == currency
+-        )
++            for line in p.lines
++            if line.currency == currency
++        }
++        lines = sorted(proposals.values())
+         self._days = [day for day, _ in lines]
+         self._sums = list(itertools.accumulate((a for _, a in lines), initial=0))
+         # (day, closing balance, statement), for every statement that states one dated
+@@ -713,25 +742,27 @@ def _statement(
+     if source.periodless:
+         _periodless_shape(source, statement, start, end)
+ 
+-    # Judged before the chain: a statement with a conflicting balance would mostly
+-    # share a covered day with the admitted one, or not come after it, and its reason
+-    # could then never be given.
++    # Judged before the overlap rule and the chain: a statement with a conflicting
++    # balance shares a covered day with the admitted one, or does not come after it, and
++    # could then be rejected for that and its reason never given.
+     if conflict:
+         raise _Reject(CONFLICTING_BALANCE)
+     admitted = store.admitted(name)
+     rechecks: list[tuple[str, BalanceCheck]] = []
++    lines = _staged(group.checksum, source, statement)
+     if source.periodless:
++        # Its statements cover successive days, so none repeats a staged line.
+         covers_from, recorded = _periodless_link(
+-            store, group.checksum, source, statement, admitted, start
++            store, source, statement, admitted, start, lines
+         )
+     else:
+-        _overlap(admitted, start, cutoff)
+-        _new_keys(store, group.checksum, source, statement)
+-        _missing(statement, admitted, start)
++        old = _parts(admitted, store.staged_lines(name))
++        lines = _dedup(store, source, lines, old)
++        new = _part(group.checksum, statement, (start, cutoff), lines)
++        _overlap(source, handed.producer, new, admitted, old)
++        _missing(statement, old, start)
+         covers_from = start
+-        recorded, rechecks = _chain(
+-            store, group.checksum, name, statement, admitted, (start, cutoff)
+-        )
++        recorded, rechecks = _chain(store, statement, new, admitted, old)
+     balance = _closing(statement)
+     row = AdmittedStatement(
+         checksum=group.checksum,
+@@ -749,7 +780,7 @@ def _statement(
+         currency=statement.curdef or "",
+         recorded=recorded,
+     )
+-    return row, _staged(group.checksum, source, statement), rechecks
++    return row, lines, rechecks
+ 
+ 
+ def _source(config: Config, statement: ofx.Statement) -> Source:
+@@ -787,20 +818,13 @@ def _dated_currencies(statement: ofx.Statement) -> set[str]:
+ def _carried(statement: ofx.Statement) -> set[str]:
+     """The currencies the statement carries: its ``CURDEF`` and the currency of every
+     balance it states with a usable date (section 5); an undated balance carries
+-    nothing. Counted as :func:`_carries` counts an admitted statement's."""
++    nothing. Counted as :func:`_parts` counts an admitted statement's."""
+     carried = _dated_currencies(statement)
+     if statement.curdef:
+         carried.add(statement.curdef)
+     return carried
+ 
+ 
+-def _carries(row: staging.StatementRow, currency: str) -> bool:
+-    """Whether an admitted statement carries ``currency``: its ``CURDEF``, or the
+-    currency of a balance it states with a usable date (its ``balance_currency``, which
+-    is recorded only for one)."""
+-    return currency in (row.statement_currency, row.balance_currency)
+-
+-
+ def _content(statement: ofx.Statement) -> None:
+     """What the statement states about itself: balances, lines, amounts, currencies."""
+     if len(_stated_currencies(statement)) > 1:
+@@ -922,73 +946,234 @@ def _bank_ids(statement: ofx.Statement) -> None:
+         raise _Reject(BANK_ID_DUPLICATE)
+ 
+ 
++def _tuple(line: StagedLine) -> Hashable:
++    """The overlap rule's tuple (section 5, *Dedup*)."""
++    return (line.date, line.amount, line.currency, line.name, line.memo)
++
++
++def _facts(line: StagedLine) -> Hashable:
++    """The tuple without its name and memo: what a changed memo format leaves alone."""
++    return (line.date, line.amount, line.currency)
++
++
++def _dedup(
++    store: Store, source: Source, lines: list[StagedLine], old: Sequence[_Part]
++) -> list[StagedLine]:
++    """The lines under the keys of the proposals they are (section 5, *Dedup*): a line
++    staged before takes that proposal's key, any other keeps its own.
++
++    Bank-supplied: the ID is the key, and a staged one must agree in date, amount and
++    currency. Synthesised: the lines of one tuple take, one each, the proposals of that
++    tuple that the admitted statements hold; what is left over is new. That the counts
++    are right on both sides is :func:`_overlap`'s to check.
++
++    A new ``(checksum, ordinal)`` key already staged rejects: both kinds of key share the
++    source's, so a source whose ``ids`` changed can meet a staged key of the other kind (a
++    bank ID written as another file's checksum and ordinal). That is one file's
++    rejection, never a failed write."""
++    name = _name(source)
++    if source.ids == "bank":
++        staged = store.line_facts(name, [line.key for line in lines])
++        if any(
++            line.key in staged and staged[line.key] != (line.date, line.amount, line.currency)
++            for line in lines
++        ):
++            raise _Reject(CONFLICTING_LINE)
++        return lines
++    held: dict[Hashable, dict[str, None]] = {}  # the keys of each tuple, in order
++    for part in old:
++        for line in part.lines:
++            held.setdefault(_tuple(line), {})[line.key] = None
++    free = {item: deque(keys) for item, keys in held.items()}
++    taken: set[str] = set()
++    keyed, new = [], []
++    for line in lines:
++        waiting = free.get(_tuple(line), deque())
++        # A proposal is one line of a statement, whatever tuples it is held under.
++        while waiting and waiting[0] in taken:
++            waiting.popleft()
++        if waiting:
++            taken.add(waiting[0])
++            keyed.append(replace(line, key=waiting.popleft()))
++        else:
++            new.append(line.key)
++            keyed.append(line)
++    if store.line_facts(name, new):
++        raise _Reject(LINE_KEY_STAGED)
++    return keyed
++
++
++def _part(
++    checksum: str,
++    statement: ofx.Statement,
++    covers: tuple[datetime.date, datetime.date],
++    lines: Sequence[StagedLine],
++) -> _Part:
++    """The statement being judged, as the overlap rule and the chain see it."""
++    balance = _closing(statement)
++    return _Part(
++        checksum,
++        *covers,
++        frozenset(_carried(statement)),
++        next(iter(_dated_currencies(statement)), None),
++        None if balance is None else balance.amount,
++        _balance_day(balance),
++        lines,
++    )
++
++
+ def _overlap(
+-    admitted: list[staging.StatementRow], start: datetime.date, cutoff: datetime.date
++    source: Source,
++    producer: str | None,
++    new: _Part,
++    admitted: list[staging.StatementRow],
++    old: list[_Part],
+ ) -> None:
+-    """D1: a covered day shared with an admitted statement rejects (fail closed)."""
+-    for row in admitted:
+-        first, last = row.coverage_start, row.coverage_end
+-        if first is not None and last is not None and first <= cutoff and start <= last:
+-            raise _Reject(OVERLAP)
++    """The overlap rule (section 5), against every admitted statement of the source; or
++    :class:`_Reject`.
++
++    Where it fails, but would not if names and memos were left out, and each statement it
++    fails against states another memo-format version than this one, the memo format is
++    the reason given (section 4.6 rule 7). Not for bank-supplied IDs, whose rule compares
++    no memo."""
++    identified = source.ids == "bank"
++    item = (lambda line: line.key) if identified else _tuple
++    held = _held(old)
++    failed = [
++        row
++        for row, part in zip(admitted, old, strict=True)
++        if not _matched(new, part, item, identified, held)
++    ]
++    if not failed:
++        return
++    version = _memo_format(producer)
++    if (
++        not identified
++        and version is not None
++        and all(_matched(new, part, _facts, identified, held) for part in old)
++    ):
++        before = [_memo_format(row.producer) for row in failed]
++        if all(v is not None and v != version for v in before):
++            raise _Reject(MEMO_FORMAT_CHANGED.format(before[0], version))
++    raise _Reject(OVERLAP_INCOMPLETE)
++
++
++def _held(parts: Sequence[_Part]) -> dict[str, set[str]]:
++    """For each currency, the proposals in it that an admitted statement carrying it
++    holds. Every line a statement holds lies in its coverage, so that statement covers
++    the line's day."""
++    found: dict[str, set[str]] = {}
++    for part in parts:
++        for line in part.lines:
++            if line.currency in part.carries:
++                found.setdefault(line.currency, set()).add(line.key)
++    return found
+ 
+ 
+-def _new_keys(store: Store, checksum: str, source: Source, statement: ofx.Statement) -> None:
+-    """D1: a line key already staged rejects (fail closed).
++def _matched(
++    new: _Part,
++    old: _Part,
++    item: Callable[[StagedLine], Hashable],
++    identified: bool,
++    held: dict[str, set[str]],
++) -> bool:
++    """Whether two statements agree on the days both cover, each currency judged on its
++    own (section 5, *Overlap is judged per currency*). ``item`` is what makes two lines
++    the same one; ``identified``, whether that is the bank's ID; ``held``, the proposals
++    of each currency that an admitted statement carrying it holds (:func:`_held`)."""
++    first, last = max(new.first, old.first), min(new.last, old.last)
++    if first > last:
++        return True
++    mine, theirs = _on(new, first, last, item), _on(old, first, last, item)
++    # Every currency either has a line in, not only on the shared days: one neither
++    # carries is judged on the whole of both statements.
++    for currency in {line.currency for line in (*new.lines, *old.lines)}:
++        ours, others = mine.get(currency, Counter()), theirs.get(currency, Counter())
++        if currency in new.carries and currency in old.carries:
++            agreed = ours == others
++        elif currency in new.carries:
++            agreed = others <= ours
++        elif currency in old.carries:
++            agreed = ours <= others
++        else:
++            agreed = _told_apart(new, old, currency, identified, held.get(currency, set()))
++        if not agreed:
++            return False
++    return True
++
++
++def _told_apart(
++    new: _Part, old: _Part, currency: str, identified: bool, held: set[str]
++) -> bool:
++    """Whether every line in a currency neither statement carries, in either of them and
++    on any day, is shown to be one line or another (section 5, *Overlap is judged per
++    currency*): it is a proposal an admitted statement carrying the currency holds, or
++    it is keyed by its bank ID.
++
++    A new line is such a proposal only if dedup gave it that key, one line each, so a
++    repeat is counted. Bank IDs tell lines apart only if both sides have them: a line an
++    admitted statement staged under a synthesised ``(checksum, ordinal)`` key, before its
++    source turned to bank-supplied IDs, cannot be found by the ID the bank gives it now,
++    and staging it again under that ID would book it twice."""
++    return all(
++        line.key in held or (identified and not _SYNTHESISED.fullmatch(line.key))
++        for line in (*new.lines, *old.lines)
++        if line.currency == currency
++    )
+ 
+-    Every key the statement would stage is looked for, a bank ID and a ``(checksum,
+-    ordinal)`` alike: both kinds share the source's keys, so a source whose ``ids``
+-    changed can meet a staged key of the other kind (a bank ID written as another
+-    file's checksum and ordinal). That is one file's rejection, never a failed write."""
+-    keys = [
+-        _key(checksum, source, ordinal, line) for ordinal, line in enumerate(statement.lines)
+-    ]
+-    if store.staged_keys(_name(source), keys):
+-        raise _Reject(BANK_ID_STAGED if source.ids == "bank" else LINE_KEY_STAGED)
++
++def _on(
++    part: _Part,
++    first: datetime.date,
++    last: datetime.date,
++    item: Callable[[StagedLine], Hashable],
++) -> dict[str, Counter[Hashable]]:
++    """The statement's lines dated ``first`` to ``last``, counted per currency."""
++    found: dict[str, Counter[Hashable]] = {}
++    for line in part.lines:
++        if first <= line.date <= last:
++            found.setdefault(line.currency, Counter())[item(line)] += 1
++    return found
+ 
+ 
+-def _missing(
+-    statement: ofx.Statement, admitted: list[staging.StatementRow], start: datetime.date
+-) -> None:
++def _memo_format(producer: str | None) -> str | None:
++    """The memo-format version of a producer string: its last space-separated token, where
++    that is a non-negative integer (section 4.1); else None, an unknown version. Kept as
++    its digits, without leading zeros, so no length of it can fail a conversion."""
++    if producer is None:
++        return None
++    token = producer.split(" ")[-1]
++    if not _VERSION.fullmatch(token):
++        return None
++    return token.lstrip("0") or "0"
++
++
++def _missing(statement: ofx.Statement, old: list[_Part], start: datetime.date) -> None:
+     """A missing statement (section 5): in each currency the statement carries, a day
+     nothing covers between the latest earlier day admitted statements of the source
+-    cover in it and the first day this one covers. No admitted statement shares a day
+-    with this one by now (D1)."""
++    cover in it and the first day this one newly covers. Where an admitted statement
++    covers this one's first day, no such day exists: an older gap only leaves the check
++    not possible."""
+     for currency in _carried(statement):
+-        earlier = [
+-            r.coverage_end
+-            for r in admitted
+-            if r.coverage_end is not None and r.coverage_end < start and _carries(r, currency)
+-        ]
++        carrying = [p for p in old if currency in p.carries]
++        if any(p.first <= start <= p.last for p in carrying):
++            continue
++        earlier = [p.last for p in carrying if p.last < start]
+         if earlier and start - max(earlier) > _DAY:
+             raise _Reject(MISSING_STATEMENT)
+ 
+ 
+ def _chain(
+     store: Store,
+-    checksum: str,
+-    name: str,
+     statement: ofx.Statement,
++    new: _Part,
+     admitted: list[staging.StatementRow],
+-    covers: tuple[datetime.date, datetime.date],
++    old: list[_Part],
+ ) -> tuple[BalanceCheck, list[tuple[str, BalanceCheck]]]:
+     """The balance check, the pair rule and the rechecks (section 5) of a statement of a
+     source that is not periodless: its record, and the changed records of the admitted
+     statements. Raises :class:`_Reject`, having recorded the holds of the pair rule."""
+-    balance = _closing(statement)
+-    new = _Part(
+-        checksum,
+-        *covers,
+-        frozenset(_carried(statement)),
+-        next(iter(_dated_currencies(statement)), None),
+-        None if balance is None else balance.amount,
+-        _balance_day(balance),
+-        [
+-            (line.posted, line.currency, line.amount)
+-            for line in statement.lines
+-            if line.posted is not None and line.currency and line.amount is not None
+-        ],
+-    )
+-    old = _parts(admitted, store.staged_lines(name))
++    checksum = new.checksum
+     views = _views([*old, new])
+ 
+     # The statement's own check first: its failure is a rejection without a hold, since
+@@ -1044,11 +1229,11 @@ def _periodless_shape(
+ 
+ def _periodless_link(
+     store: Store,
+-    checksum: str,
+     source: Source,
+     statement: ofx.Statement,
+     admitted: list[staging.StatementRow],
+     start: datetime.date,
++    lines: list[StagedLine],
+ ) -> tuple[datetime.date, BalanceCheck]:
+     """Chain a periodless statement onto its source's latest (section 5, *A periodless
+     source*): the first day it covers, and its record. The source's first statement
+@@ -1060,7 +1245,7 @@ def _periodless_link(
+     assert closes is not None  # noqa: S101
+     assert balance.amount is not None  # noqa: S101
+     if not admitted:
+-        _new_keys(store, checksum, source, statement)
++        _dedup(store, source, lines, ())
+         return start, BalanceCheck("not_possible", "no_predecessor")
+     previous = max(admitted, key=lambda r: r.closing_balance_date or datetime.date.min)
+     after, opening = previous.closing_balance_date, previous.closing_balance
+@@ -1072,7 +1257,7 @@ def _periodless_link(
+         raise _Reject(PERIODLESS_ORDER)
+     if any(line.posted is not None and line.posted <= after for line in statement.lines):
+         raise _Reject(PERIODLESS_EARLY_LINE)
+-    _new_keys(store, checksum, source, statement)
++    _dedup(store, source, lines, ())  # a staged ID here is on another day: it conflicts
+     if opening + sum(line.amount or 0 for line in statement.lines) != balance.amount:
+         raise _Reject(PERIODLESS_UNLINKED)
+     return after + _DAY, BalanceCheck("passed", None, previous.checksum, opening)
+diff --git a/src/autobook/staging.py b/src/autobook/staging.py
+index 8daafff..2d5d017 100644
+--- a/src/autobook/staging.py
++++ b/src/autobook/staging.py
+@@ -9,11 +9,17 @@ package's writer records there what it applied and what undo may remove (proposa
+ section 10; designed only). **Standard library only, and never `gnucash`.**
+ 
+ What is built: the SQLite store at ``$XDG_DATA_HOME/autobook/staging.sqlite3``
+-(``~/.local/share/…`` without it), ``PRAGMA user_version = 1``, with the four tables
+-``propose`` writes (``statements``, ``statement_lines``, ``proposals``,
+-``correction_holds``), each as section 11 has it but with only the columns written so
+-far. The directory is mode 0700 and the file 0600; a store with group or other
+-permissions, another owner, or another schema version is refused (:class:`StoreError`).
++(``~/.local/share/…`` without it), ``PRAGMA user_version = 2``, with every table and
++column of section 11. ``propose`` writes ``statements``, ``statement_lines``,
++``proposals`` and ``correction_holds``; ``clearing_accounts``, ``transfers_pending``,
++``reviews``, ``operations`` and ``preimages`` are created empty and nothing writes them
++yet. A version 1 store is upgraded in place when it is opened: columns and tables are
++added, and no row is dropped or changed. The directory is mode 0700 and the file 0600; a
++store with group or other permissions, another owner, or an unknown schema version is
++refused (:class:`StoreError`). The PostgreSQL URI is not built.
++
++:func:`pending_queue` and :func:`status_counts` leave out rows dispositioned
++``out_of_scope`` (proposal 0005 section 8).
+ 
+ **One transaction per call** (D4 of the admission work, until the writer lock of #38):
+ :meth:`Store.transaction` starts ``BEGIN IMMEDIATE`` before the first read and commits
+@@ -38,16 +44,21 @@ from typing import Final
+ __all__ = [
+     "SCHEMA_VERSION",
+     "BalanceCheck",
++    "PendingProposal",
+     "StatementRow",
+     "Store",
+     "StoreError",
+     "default_path",
+     "open_store",
++    "pending_queue",
++    "status_counts",
+ ]
+ 
+-SCHEMA_VERSION: Final = 1
++SCHEMA_VERSION: Final = 2
+ 
+-_SCHEMA: Final = """
++# Version 1. A new store is made as version 1 and then upgraded, so a new store and an
++# upgraded one have the same schema.
++_SCHEMA_1: Final = """
+ CREATE TABLE statements (
+     checksum TEXT PRIMARY KEY,
+     source_account TEXT,
+@@ -102,11 +113,82 @@ CREATE TABLE correction_holds (
+ );
+ """
+ 
++# Version 2: the rest of proposal 0005 section 11. Additive only. `statement_lines` gains
++# `name` and `raw_memo` for what a statement says of a line staged before it, where that
++# differs from the proposal's (NULL where it does not).
++_SCHEMA_2: Final = """
++ALTER TABLE statements ADD COLUMN assertion TEXT
++    CHECK (assertion IN ('asserted', 'deferred'));
++ALTER TABLE statements ADD COLUMN assertion_reason TEXT;
++ALTER TABLE statements ADD COLUMN assertion_batch TEXT;
++ALTER TABLE proposals ADD COLUMN normalised_memo TEXT;
++ALTER TABLE proposals ADD COLUMN disposition TEXT
++    CHECK (disposition IN
++        ('create', 'create_split', 'match_existing', 'out_of_scope', 'queue'));
++ALTER TABLE proposals ADD COLUMN queue_reason TEXT;
++ALTER TABLE proposals ADD COLUMN proposed_account TEXT;
++ALTER TABLE proposals ADD COLUMN confidence REAL;
++ALTER TABLE proposals ADD COLUMN method TEXT CHECK (method IN ('rule', 'knn', 'llm'));
++ALTER TABLE proposals ADD COLUMN approved_account TEXT;
++ALTER TABLE proposals ADD COLUMN proposed_splits TEXT;
++ALTER TABLE proposals ADD COLUMN approved_splits TEXT;
++ALTER TABLE proposals ADD COLUMN rule_id TEXT;
++ALTER TABLE proposals ADD COLUMN matched_entry TEXT;
++ALTER TABLE proposals ADD COLUMN match_source TEXT
++    CHECK (match_source IN ('search', 'rebound', 'chosen'));
++ALTER TABLE proposals ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
++ALTER TABLE proposals ADD COLUMN released_entry TEXT;
++ALTER TABLE proposals ADD COLUMN applied_entry TEXT;
++ALTER TABLE proposals ADD COLUMN applied_hash TEXT;
++ALTER TABLE proposals ADD COLUMN batch TEXT;
++ALTER TABLE proposals ADD COLUMN human_correction TEXT;
++ALTER TABLE proposals ADD COLUMN classifier_version TEXT;
++ALTER TABLE proposals ADD COLUMN normaliser_version TEXT;
++ALTER TABLE statement_lines ADD COLUMN name TEXT;
++ALTER TABLE statement_lines ADD COLUMN raw_memo TEXT;
++CREATE TABLE clearing_accounts (
++    account TEXT NOT NULL PRIMARY KEY,
++    source_account TEXT NOT NULL,
++    currency TEXT NOT NULL,
++    state TEXT NOT NULL CHECK (state IN ('active', 'retired'))
++);
++CREATE TABLE transfers_pending (
++    counterpart_account TEXT NOT NULL,
++    amount INTEGER NOT NULL,
++    currency TEXT NOT NULL,
++    window_start TEXT NOT NULL,
++    window_end TEXT NOT NULL,
++    proposal_id TEXT NOT NULL
++);
++CREATE TABLE reviews (
++    review_id TEXT NOT NULL PRIMARY KEY,
++    version_tuple TEXT,
++    row_revisions TEXT,
++    ts TEXT,
++    gate_results TEXT,
++    baselines TEXT
++);
++CREATE TABLE operations (
++    operation_id TEXT NOT NULL PRIMARY KEY,
++    batch TEXT NOT NULL,
++    operation TEXT NOT NULL CHECK (operation IN ('apply', 'undo')),
++    committed_ts TEXT
++);
++CREATE TABLE preimages (
++    path TEXT NOT NULL PRIMARY KEY,
++    batch TEXT NOT NULL,
++    operation TEXT NOT NULL CHECK (operation IN ('apply', 'undo')),
++    kind TEXT NOT NULL CHECK (kind IN ('before', 'rejected')),
++    sha256 TEXT NOT NULL,
++    kept_ts TEXT NOT NULL
++);
++"""
++
+ _SELECT: Final = (
+     "SELECT checksum, source_account, status, reason, period_start, period_end,"
+     " coverage_start, closing_balance, balance_currency, closing_balance_date,"
+     " statement_currency, ofx_identity, original_checksum, periodless, balance_check,"
+-    " balance_check_reason, balance_anchor, opening_balance FROM statements"
++    " balance_check_reason, balance_anchor, opening_balance, producer FROM statements"
+ )
+ _BY_CHECKSUM: Final = _SELECT + " WHERE checksum = ?"
+ _ADMITTED_OF: Final = (
+@@ -153,6 +235,7 @@ class StatementRow:
+     original_checksum: str | None
+     periodless: bool  # the source's mode when it was admitted; False for a rejected one
+     recorded: BalanceCheck
++    producer: str | None  # the driver's producer string
+ 
+     @property
+     def coverage_end(self) -> datetime.date | None:
+@@ -165,6 +248,22 @@ class StatementRow:
+         return min(self.period_end, self.closing_balance_date)
+ 
+ 
++@dataclass(frozen=True)
++class PendingProposal:
++    """A row of the pending review queue."""
++
++    source_account: str
++    line_key: str
++    proposal_id: str
++    post_date: datetime.date
++    amount: int  # integer cents
++    currency: str
++    name: str
++    raw_memo: str
++    disposition: str | None  # None until the line is dispositioned
++    queue_reason: str | None
++
++
+ def default_path() -> Path:
+     """``$XDG_DATA_HOME/autobook/staging.sqlite3``; a relative value is invalid, ignored."""
+     data = os.environ.get("XDG_DATA_HOME", "")
+@@ -173,10 +272,11 @@ def default_path() -> Path:
+ 
+ 
+ def open_store(path: Path | None = None) -> Store:
+-    """Create the store, or open the one at ``path`` (the default location if None).
++    """Create the store, or open the one at ``path`` (the default location if None),
++    upgrading a version 1 store in place.
+ 
+     Raises :class:`StoreError` for a store that is not private, is another user's, or
+-    has another schema version.
++    has an unknown schema version.
+     """
+     path = default_path() if path is None else path
+     directory = path.parent
+@@ -213,19 +313,23 @@ def _check_private(path: Path, what: str) -> None:
+ 
+ 
+ def _check_schema(connection: sqlite3.Connection) -> None:
++    """Make the schema of an empty store, or upgrade a version 1 store, each in one
++    transaction; refuse any other version."""
+     try:
+         version = connection.execute("PRAGMA user_version").fetchone()[0]
+         tables = connection.execute("SELECT count(*) FROM sqlite_master").fetchone()[0]
+-        if version == 0 and tables == 0:
++        empty = version == 0 and tables == 0
++        if empty or version == 1:
+             connection.execute("BEGIN IMMEDIATE")
+-            # Another process may have made it between the check and the lock.
+-            if connection.execute("PRAGMA user_version").fetchone()[0] == 0:
+-                for statement in _SCHEMA.split(";\n"):
+-                    if statement.strip():
+-                        connection.execute(statement)
++            # Another process may have done it between the check and the lock.
++            found = connection.execute("PRAGMA user_version").fetchone()[0]
++            if found == 0:
++                _run(connection, _SCHEMA_1)
++            if found in (0, 1):
++                _run(connection, _SCHEMA_2)
+                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+             connection.execute("COMMIT")
+-            return
++            version = connection.execute("PRAGMA user_version").fetchone()[0]
+     except sqlite3.Error:
+         with contextlib.suppress(sqlite3.Error):
+             connection.execute("ROLLBACK")
+@@ -236,6 +340,14 @@ def _check_schema(connection: sqlite3.Connection) -> None:
+         )
+ 
+ 
++def _run(connection: sqlite3.Connection, script: str) -> None:
++    """Run each statement of ``script`` in the transaction already begun
++    (``executescript`` would commit it first)."""
++    for statement in script.split(";\n"):
++        if statement.strip():
++            connection.execute(statement)
++
++
+ class Store:
+     """The staging store, with its one transaction per call."""
+ 
+@@ -291,34 +403,46 @@ class Store:
+         ).fetchone()
+         return row is not None
+ 
+-    def staged_keys(self, source: str, keys: list[str]) -> set[str]:
+-        """Those of ``keys`` already staged as a line of ``source``."""
+-        found: set[str] = set()
++    def line_facts(
++        self, source: str, keys: list[str]
++    ) -> dict[str, tuple[datetime.date, int, str]]:
++        """Those of ``keys`` already staged as a line of ``source``, each with its date,
++        its amount in cents and its currency."""
++        found: dict[str, tuple[datetime.date, int, str]] = {}
+         for key in keys:
+             row = self._db.execute(
+-                "SELECT 1 FROM proposals WHERE source_account = ? AND line_key = ?",
++                "SELECT post_date, amount, currency FROM proposals"
++                " WHERE source_account = ? AND line_key = ?",
+                 (source, key),
+             ).fetchone()
+             if row is not None:
+-                found.add(key)
++                found[key] = (datetime.date.fromisoformat(row[0]), int(row[1]), row[2])
+         return found
+ 
+-    def staged_lines(self, source: str) -> dict[str, list[tuple[datetime.date, str, int]]]:
+-        """The lines of the source's admitted statements, under their statement's
+-        checksum: each line's day, currency and amount in cents.
++    def staged_lines(self, source: str) -> dict[str, list[StagedLine]]:
++        """The lines of each admitted statement of the source, under its checksum and in
++        its order: every line it holds (``statement_lines``), those staged by an earlier
++        statement included, each under its proposal's key and with the name and memo this
++        statement gave it.
+ 
+         The caller sums them in Python, not by SQLite's ``sum()``: each amount fits its 64
+         bits, but their sum need not, and an overflow must not end the call."""
+         rows = self._db.execute(
+-            "SELECT p.statement_checksum, p.post_date, p.currency, p.amount"
+-            " FROM proposals p WHERE p.source_account = ?"
+-            " AND p.statement_checksum IN (SELECT checksum FROM statements"
+-            "  WHERE status = 'admitted' AND source_account = ?)",
++            "SELECT l.statement_checksum, l.line_key, p.post_date, p.amount, p.currency,"
++            " coalesce(l.name, p.name), coalesce(l.raw_memo, p.raw_memo)"
++            " FROM statement_lines l JOIN proposals p"
++            "  ON p.source_account = l.source_account AND p.line_key = l.line_key"
++            " WHERE l.source_account = ?"
++            " AND l.statement_checksum IN (SELECT checksum FROM statements"
++            "  WHERE status = 'admitted' AND source_account = ?)"
++            " ORDER BY l.statement_checksum, l.ordinal",
+             (source, source),
+         )
+-        found: dict[str, list[tuple[datetime.date, str, int]]] = {}
+-        for checksum, day, currency, amount in rows:
+-            line = (datetime.date.fromisoformat(day), currency, int(amount))
++        found: dict[str, list[StagedLine]] = {}
++        for checksum, key, day, amount, currency, name, memo in rows:
++            line = StagedLine(
++                key, datetime.date.fromisoformat(day), int(amount), currency, name, memo
++            )
+             found.setdefault(checksum, []).append(line)
+         return found
+ 
+@@ -353,6 +477,7 @@ class Store:
+                 original_checksum=r[12],
+                 periodless=bool(r[13]),
+                 recorded=BalanceCheck(r[14], r[15], r[16], r[17]),
++                producer=r[18],
+             )
+             for r in rows
+         ]
+@@ -396,6 +521,10 @@ class Store:
+     ) -> None:
+         """Record the statement as admitted and stage its lines, once, under their keys.
+ 
++        A line whose key is already staged for the source is that proposal, which
++        admission has checked: the proposal is left as it is, and the statement's
++        membership of it is recorded, with its name or memo where they differ.
++
+         This is the one write of an admission: a statement is admitted whole or not at
+         all, so the row and every line go in together or (the transaction rolled back)
+         not at all.
+@@ -429,27 +558,37 @@ class Store:
+             ),
+         )
+         for ordinal, line in enumerate(lines):
+-            self._db.execute(
+-                "INSERT INTO proposals (source_account, line_key, statement_checksum,"
+-                " proposal_id, post_date, amount, currency, name, raw_memo, status, ts)"
+-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
+-                (
+-                    row.source,
+-                    line.key,
+-                    row.checksum,
+-                    new_proposal_id(),
+-                    line.date.isoformat(),
+-                    line.amount,
+-                    line.currency,
+-                    line.name,
+-                    line.memo,
+-                    _now(),
+-                ),
+-            )
++            held = self._db.execute(
++                "SELECT name, raw_memo FROM proposals"
++                " WHERE source_account = ? AND line_key = ?",
++                (row.source, line.key),
++            ).fetchone()
++            name = memo = None
++            if held is None:
++                self._db.execute(
++                    "INSERT INTO proposals (source_account, line_key, statement_checksum,"
++                    " proposal_id, post_date, amount, currency, name, raw_memo, status, ts)"
++                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
++                    (
++                        row.source,
++                        line.key,
++                        row.checksum,
++                        new_proposal_id(),
++                        line.date.isoformat(),
++                        line.amount,
++                        line.currency,
++                        line.name,
++                        line.memo,
++                        _now(),
++                    ),
++                )
++            else:
++                name = None if line.name == held[0] else line.name
++                memo = None if line.memo == held[1] else line.memo
+             self._db.execute(
+                 "INSERT INTO statement_lines (statement_checksum, ordinal, source_account,"
+-                " line_key) VALUES (?, ?, ?, ?)",
+-                (row.checksum, ordinal, row.source, line.key),
++                " line_key, name, raw_memo) VALUES (?, ?, ?, ?, ?, ?)",
++                (row.checksum, ordinal, row.source, line.key, name, memo),
+             )
+ 
+     def recheck(self, checksum: str, recorded: BalanceCheck) -> None:
+@@ -465,7 +604,8 @@ class Store:
+     def withdraw(self, checksum: str) -> None:
+         """Take back an admission this transaction made: the statement's row, its lines,
+         and the holds raised only against it (a periodless source's first call admits all
+-        its files or none). The caller records the rejection that replaces it."""
++        its files or none; its statements share no line, so none of these proposals is
++        another statement's). The caller records the rejection that replaces it."""
+         self._db.execute("DELETE FROM proposals WHERE statement_checksum = ?", (checksum,))
+         self._db.execute(
+             "DELETE FROM statement_lines WHERE statement_checksum = ?", (checksum,)
+@@ -522,6 +662,32 @@ class AdmittedStatement:
+     recorded: BalanceCheck
+ 
+ 
++def pending_queue(store: Store) -> list[PendingProposal]:
++    """The pending review queue, oldest line first. A row dispositioned ``out_of_scope``
++    is never in it (proposal 0005 section 8)."""
++    rows = store._db.execute(
++        "SELECT source_account, line_key, proposal_id, post_date, amount, currency, name,"
++        " raw_memo, disposition, queue_reason FROM proposals"
++        # IS NOT, not !=: a row not yet dispositioned (NULL) is pending too.
++        " WHERE status = 'pending' AND disposition IS NOT 'out_of_scope'"
++        " ORDER BY post_date, proposal_id"
++    )
++    return [
++        PendingProposal(r[0], r[1], r[2], datetime.date.fromisoformat(r[3]), *r[4:])
++        for r in rows
++    ]
++
++
++def status_counts(store: Store) -> dict[str, int]:
++    """The number of proposals of each status, rows dispositioned ``out_of_scope`` left
++    out (proposal 0005 section 8). A status no row has is not listed."""
++    rows = store._db.execute(
++        "SELECT status, count(*) FROM proposals"
++        " WHERE disposition IS NOT 'out_of_scope' GROUP BY status"
++    )
++    return dict(rows.fetchall())
++
++
+ def _day(text: str | None) -> datetime.date | None:
+     return None if text is None else datetime.date.fromisoformat(text)
+ 
+diff --git a/tests/test_admission.py b/tests/test_admission.py
+index 39a6467..eb141d9 100644
+--- a/tests/test_admission.py
++++ b/tests/test_admission.py
+@@ -927,15 +927,17 @@ CASES = [
+         "duplicate bank ID in the statement",
+     ),
+     Case(
+-        "overlap",
+-        file_of(jan(start="20260115", end="20260215", txns=[], balance=None)),
+-        "overlaps an admitted statement",
++        # January's line of the 10th is on a day both cover, and is not in it.
++        "overlap-incomplete",
++        file_of(jan(start="20260108", end="20260215", txns=[], balance=None)),
++        "overlap with an admitted statement is incomplete",
+         _after(JAN),
+     ),
+     Case(
+-        "bank-id-staged",
++        # January's bank ID again, on another day.
++        "bank-id-conflicting",
+         file_of(feb(**SAVINGS, txns=[b.Txn("F-1", "20260203", "-10.00")], balance="980.00")),
+-        "bank ID already staged",
++        "conflicting line for a known bank ID",
+         _after(JAN_SAVINGS),
+     ),
+     Case(
+@@ -1993,13 +1995,15 @@ def test_a_closing_balance_without_an_amount_does_not_move_its_file_ahead(
+     # The first file covers 1 to 31 January; its closing balance is dated 1 January but
+     # states no amount, so it dates nothing (section 4.6 rule 2): the file covers up to
+     # 31 January, and comes after the second, which covers up to 15 January. The second
+-    # is admitted, and the first overlaps it.
++    # is admitted, and the first, without its line of the 5th, overlaps it incompletely.
+     whole_month = WHOLE_MONTH_DATED_WITHOUT_AN_AMOUNT[balamt]
+-    first_half = file_of(jan(end="20260115", txns=[], balance="100.00"))
++    first_half = file_of(
++        jan(end="20260115", txns=[b.Txn("A-1", "20260105", "-10.00")], balance="100.00")
++    )
+     result = world.propose(world.put(whole_month), world.put(first_half), as_json=True)
+     assert result.code == 7, result.err
+     assert [(r["position"], r["status"], r["reason"]) for r in json.loads(result.out)] == [
+-        (1, "rejected", "overlaps an admitted statement"),
++        (1, "rejected", "overlap with an admitted statement is incomplete"),
+         (2, "admitted", None),
+     ]
+     assert world.staged(whole_month) == (0, 0)
+@@ -2611,7 +2615,7 @@ def test_the_store_is_private(world: World) -> None:
+     assert stat.S_IMODE(world.store.stat().st_mode) == 0o600
+ 
+ 
+-@pytest.mark.parametrize("version", [0, 2, 99])
++@pytest.mark.parametrize("version", [0, 3, 99])
+ def test_a_store_with_another_schema_version_is_refused(world: World, version: int) -> None:
+     world.admit(JAN)
+     db = sqlite3.connect(world.store)
+@@ -2624,9 +2628,9 @@ def test_a_store_with_another_schema_version_is_refused(world: World, version: i
+     assert world.snapshot() == before
+ 
+ 
+-def test_a_new_store_has_schema_version_1(world: World) -> None:
++def test_a_new_store_has_schema_version_2(world: World) -> None:
+     world.admit(JAN)
+-    assert world.query("PRAGMA user_version") == [{"user_version": 1}]
++    assert world.query("PRAGMA user_version") == [{"user_version": 2}]
+ 
+ 
+ @pytest.mark.parametrize("mode", [0o640, 0o604, 0o644, 0o660])
+diff --git a/tests/test_balance_chain.py b/tests/test_balance_chain.py
+index 45ca589..f969851 100644
+--- a/tests/test_balance_chain.py
++++ b/tests/test_balance_chain.py
+@@ -25,7 +25,7 @@ checksum = base.checksum
+ world = base.world
+ descriptor_1_restored = base.descriptor_1_restored
+ 
+-OVERLAPS = "overlaps an admitted statement"
++OVERLAPS = "overlap with an admitted statement is incomplete"
+ MISSING = "previous statement not admitted"
+ DOES_NOT_RECONCILE = "does not reconcile with an admitted statement"
+ OWN_CHECK = "lines do not reconcile with the previous statement's closing balance"
+@@ -242,8 +242,13 @@ def test_a_missing_statement_rejection_is_tried_again_after_the_others(world: Wo
+         line("20260212", "-4.00"),
+         line("20260222", "-2.00"),
+     )
+-    assert reasons(world, b_, a) == [None, OVERLAPS]
++    # Judged again once B is in, A repeats B's line of the 12th: it is admitted, and the
++    # line stays B's proposal.
++    assert reasons(world, b_, a) == [None, None]
+     assert holds(world) == []
++    assert world.staged(b_) == (3, 3)
++    assert world.staged(a) == (0, 1)
++    assert recorded(world, a) == passed(JAN, 98500)
+ 
+ 
+ def test_the_retry_ends_once_a_pass_admits_nothing(world: World) -> None:
+@@ -355,7 +360,8 @@ def test_a_rejected_file_is_compared_over_admitted_coverage(
+ ) -> None:
+     world.admit(FIRST_TEN)
+     world.admit(NEXT_TEN)
+-    rejected = st("20260202", closes, balance, line("20260205", "-10.00"))
++    # Rejected by the overlap rule: it lacks the line of the 5th.
++    rejected = st("20260202", closes, balance)
+     assert reasons(world, rejected) == [OVERLAPS]
+     expected = [] if against is None else [conflict(rejected, rejected, against)]
+     assert holds(world) == expected
+diff --git a/tests/test_staging.py b/tests/test_staging.py
+new file mode 100644
+index 0000000..aac97f2
+--- /dev/null
++++ b/tests/test_staging.py
+@@ -0,0 +1,900 @@
++"""Dedup, overlap and the staging schema, through ``autobook propose`` (proposal 0005
++sections 4.1, 4.6 rule 7, 5, 8 and 11).
++
++The world (``config.toml``, ledger and store, all in ``tmp_path``) is
++``tests/test_admission.py``'s, with three accounts added; every statement is built by
++``tests/fixtures/synthetic/ofx_builder.py``, and the store is read back with the standard
++library's ``sqlite3``. Everything is invented. Nothing of Autobook is imported at module
++scope.
++"""
++
++from __future__ import annotations
++
++import importlib
++import json
++import sqlite3
++from typing import Any
++
++import pytest
++
++from tests import test_admission as base
++from tests.fixtures.synthetic import ofx_builder as b
++
++World = base.World
++checksum = base.checksum
++records = base.records
++# Assigned, not imported by name: pytest finds the fixtures in this module's namespace.
++descriptor_1_restored = base.descriptor_1_restored
++
++INCOMPLETE = "overlap with an admitted statement is incomplete"
++CONFLICTING_LINE = "conflicting line for a known bank ID"
++SAME_ORIGINAL = "already admitted from the same original statement"
++
++# Beside test_admission's: a source with synthesised IDs in EUR and GBP, one with
++# bank-supplied IDs in EUR and USD, and a periodless one with bank-supplied IDs.
++ACCOUNTS = """\
++2020-01-01 open Assets:Pounds EUR,GBP
++2020-01-01 open Assets:Banked EUR,USD
++2020-01-01 open Assets:Chained EUR
++"""
++SOURCES = """
++[[sources]]
++account = ["Assets", "Pounds"]
++kind = "bank"
++bankid = "121000"
++acctid = "ACCT-0012"
++accttype = "CHECKING"
++ids = "synthesised"
++currencies = ["EUR", "GBP"]
++
++[[sources]]
++account = ["Assets", "Banked"]
++kind = "bank"
++bankid = "131000"
++acctid = "ACCT-0013"
++accttype = "CHECKING"
++ids = "bank"
++currencies = ["EUR", "USD"]
++
++[[sources]]
++account = ["Assets", "Chained"]
++kind = "bank"
++bankid = "141000"
++acctid = "ACCT-0014"
++accttype = "CHECKING"
++ids = "bank"
++currencies = ["EUR"]
++periodless = true
++"""
++
++MULTI = base.MULTI  # Assets:Multi, EUR and USD, synthesised
++POUNDS = {"bankid": "121000", "acctid": "ACCT-0012"}
++BANKED = {"bankid": "131000", "acctid": "ACCT-0013"}
++CHAINED = {"bankid": "141000", "acctid": "ACCT-0014"}
++
++
++@pytest.fixture
++def world(
++    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
++) -> World:
++    base._environment(tmp_path, monkeypatch)
++    made = World(tmp_path, monkeypatch, capsys)
++    (tmp_path / "ledger.beancount").write_text(base.LEDGER + ACCOUNTS, encoding="utf-8")
++    made.write_config(extra=SOURCES)
++    return made
++
++
++# --- statements ---------------------------------------------------------------------------
++
++
++def txn(day: str, amount: str, memo: str | None = None, **kw: Any) -> b.Txn:
++    """A line. Its ``FITID`` is what a converter would synthesise from it."""
++    memo = f"synthetic {day} {amount}" if memo is None else memo
++    return b.Txn(kw.pop("fitid", f"H-{day}-{amount}"), day, amount, memo=memo, **kw)
++
++
++def st(start: str, end: str, *txns: b.Txn, balance: str | None = None, **kw: Any) -> bytes:
++    """A statement of Assets:Checking (or of the account ``kw`` names)."""
++    return b.ofx(b.Stmt(start=start, end=end, balance=balance, txns=list(txns), **kw))
++
++
++def exported_again(data: bytes) -> bytes:
++    """The same statement exported at another time: only ``DTSERVER`` differs."""
++    again = data.replace(
++        b"<DTSERVER>20260201000000</DTSERVER>", b"<DTSERVER>20260405000000</DTSERVER>"
++    )
++    assert checksum(again) != checksum(data)
++    return again
++
++
++RENT = txn("20260303", "-50.00")
++SHOP = txn("20260326", "-10.00")
++CAFE = txn("20260328", "-5.00")
++APRIL = txn("20260405", "-7.00")
++
++MARCH = st("20260301", "20260331", RENT, SHOP, CAFE, balance="935.00")
++
++
++def late_march(*txns: b.Txn, **kw: Any) -> bytes:
++    """25 March to 30 April: it shares the last week with ``MARCH``."""
++    return st("20260325", "20260430", *txns, **kw)
++
++
++# --- reading the store ----------------------------------------------------------------------
++
++
++def propose(world: World, data: bytes, **kw: Any) -> str | None:
++    """Hand ``data`` over on its own; its reason, None if it was admitted. A rejected
++    one stages nothing and exits 7."""
++    before = world.query("SELECT * FROM proposals ORDER BY proposal_id")
++    path = world.put(data)
++    originals = kw.pop("original", None)
++    producer = kw.pop("producer", None)
++    result = world.propose(
++        path,
++        originals=None if originals is None else records((originals, path)),
++        producers=() if producer is None else ((path, producer),),
++        as_json=True,
++    )
++    [entry] = json.loads(result.out)
++    reason: str | None = entry["reason"]
++    row = world.statement(data)
++    assert (row["status"], row["reason"]) == (entry["status"], entry["reason"])
++    if entry["status"] == "rejected":
++        assert result.code == 7, result.err
++        assert world.staged(data) == (0, 0)
++        assert world.query("SELECT * FROM proposals ORDER BY proposal_id") == before
++    else:
++        assert (entry["status"], result.code) == ("admitted", 0), result.err
++    return reason
++
++
++def admit(world: World, *files: bytes) -> None:
++    for data in files:
++        assert propose(world, data) is None
++
++
++def keys(world: World, data: bytes) -> list[str]:
++    """The proposal each line of an admitted statement is, in the statement's order."""
++    rows = world.query(
++        "SELECT p.proposal_id FROM statement_lines l JOIN proposals p"
++        " ON p.source_account = l.source_account AND p.line_key = l.line_key"
++        " WHERE l.statement_checksum = ? ORDER BY l.ordinal",
++        checksum(data),
++    )
++    return [row["proposal_id"] for row in rows]
++
++
++def proposals(world: World) -> int:
++    return len(world.query("SELECT * FROM proposals"))
++
++
++# --- 1. the issue's two cases -----------------------------------------------------------------
++
++
++def test_the_same_statement_exported_twice_stages_each_line_once(world: World) -> None:
++    admit(world, MARCH)
++    staged = world.query("SELECT * FROM proposals ORDER BY proposal_id")
++
++    again = exported_again(MARCH)
++    assert propose(world, again) is None
++
++    assert world.query("SELECT * FROM proposals ORDER BY proposal_id") == staged
++    assert len(keys(world, MARCH)) == 3
++    assert keys(world, again) == keys(world, MARCH)
++    assert len(world.query("SELECT * FROM statement_lines")) == 6
++    assert world.statement(again)["status"] == "admitted"
++
++
++def test_an_overlapping_statement_reuses_the_lines_of_the_shared_days(world: World) -> None:
++    admit(world, MARCH)
++    newer = late_march(SHOP, CAFE, APRIL)
++    admit(world, newer)
++    assert proposals(world) == 4
++    assert keys(world, newer)[:2] == keys(world, MARCH)[1:]
++
++
++@pytest.mark.parametrize(
++    "changed",
++    [
++        txn("20260328", "-5.01", CAFE.memo),
++        txn("20260329", "-5.00", CAFE.memo),
++        txn("20260328", "-5.00", CAFE.memo, name="ANOTHER SYNTHETIC SHOP"),
++        txn("20260328", "-5.00", "synthetic other memo"),
++    ],
++    ids=["amount", "date", "name", "memo"],
++)
++def test_one_changed_line_in_the_overlap_rejects(world: World, changed: b.Txn) -> None:
++    admit(world, MARCH)
++    assert propose(world, late_march(SHOP, changed, APRIL)) == INCOMPLETE
++
++
++# --- 2. count-aware, both ways, per currency ------------------------------------------------
++
++TWICE = st("20260301", "20260331", CAFE, CAFE)
++
++
++def test_two_identical_lines_match_two_staged_rows(world: World) -> None:
++    admit(world, TWICE)
++    assert proposals(world) == 2
++    again = late_march(CAFE, CAFE)
++    admit(world, again)
++    assert proposals(world) == 2
++    assert sorted(keys(world, again)) == sorted(keys(world, TWICE))
++    assert len(set(keys(world, again))) == 2
++
++
++@pytest.mark.parametrize(
++    "lines",
++    [[CAFE, CAFE, CAFE], [CAFE], [], [CAFE, CAFE, SHOP]],
++    ids=["three-for-two", "one-for-two", "none-for-two", "an-extra-line"],
++)
++def test_another_count_in_the_overlap_rejects(world: World, lines: list[b.Txn]) -> None:
++    admit(world, TWICE)
++    assert propose(world, late_march(*lines)) == INCOMPLETE
++
++
++def test_repeats_outside_the_shared_days_are_new_lines(world: World) -> None:
++    admit(world, TWICE)
++    admit(world, late_march(CAFE, CAFE, APRIL, APRIL))
++    assert proposals(world) == 4
++
++
++def test_the_same_number_in_another_currency_is_a_different_line(world: World) -> None:
++    admit(world, st("20260301", "20260331", CAFE, **MULTI))
++    in_usd = txn("20260328", "-5.00", currency="USD")
++    assert propose(world, late_march(in_usd, **MULTI)) == INCOMPLETE
++    dollars = st("20260301", "20260331", CAFE, **MULTI, curdef="USD")
++    admit(world, dollars)
++    assert proposals(world) == 2
++
++
++@pytest.mark.parametrize("first", ["EUR", "GBP"])
++def test_separate_currency_statements_of_one_month_are_both_admitted(
++    world: World, first: str
++) -> None:
++    euros = st("20260301", "20260331", SHOP, balance="90.00", **POUNDS)
++    pounds = st("20260301", "20260331", SHOP, balance="40.00", curdef="GBP", **POUNDS)
++    admit(world, *((euros, pounds) if first == "EUR" else (pounds, euros)))
++    assert proposals(world) == 2
++    assert set(keys(world, euros)).isdisjoint(keys(world, pounds))
++
++
++# A line in USD on a statement in EUR: it only observes USD. A statement in USD carries it.
++SEEN = txn("20260328", "-5.00", currency="USD")
++HELD = txn("20260328", "-5.00")
++EURO = txn("20260310", "-1.00")
++
++
++def observing(*txns: b.Txn, **kw: Any) -> bytes:
++    return st("20260301", "20260331", *txns, **MULTI, **kw)
++
++
++def carrying(*txns: b.Txn, **kw: Any) -> bytes:
++    return st("20260301", "20260331", *txns, **MULTI, curdef="USD", **kw)
++
++
++def test_an_observed_line_in_the_carrying_statement_is_that_line(world: World) -> None:
++    dollars = carrying(HELD, txn("20260329", "-2.00"))
++    euros = observing(EURO, SEEN)
++    admit(world, dollars, euros)
++    assert proposals(world) == 3
++    assert keys(world, euros)[1] == keys(world, dollars)[0]
++
++
++def test_a_carrying_statement_that_holds_the_observed_line_reuses_it(world: World) -> None:
++    euros = observing(EURO, SEEN)
++    dollars = carrying(HELD, txn("20260329", "-2.00"))
++    admit(world, euros, dollars)
++    assert proposals(world) == 3
++    assert keys(world, dollars)[0] == keys(world, euros)[1]
++
++
++@pytest.mark.parametrize(
++    ("first", "second"),
++    [
++        (carrying(HELD), observing(txn("20260327", "-3.00", currency="USD"))),
++        (carrying(HELD), observing(SEEN, SEEN)),
++        (observing(SEEN), carrying()),
++        (observing(SEEN), carrying(txn("20260328", "-5.01"))),
++        (observing(SEEN, SEEN), carrying(HELD)),
++    ],
++    ids=[
++        "carrier-first-lacks-it",
++        "carrier-first-has-one-of-two",
++        "observer-first-carrier-lacks-it",
++        "observer-first-carrier-differs",
++        "observer-first-carrier-has-one-of-two",
++    ],
++)
++def test_an_observed_line_the_carrying_statement_lacks_rejects(
++    world: World, first: bytes, second: bytes
++) -> None:
++    admit(world, first)
++    assert propose(world, second) == INCOMPLETE
++
++
++def _usd(day: str, amount: str = "-5.00") -> b.Txn:
++    return txn(day, amount, currency="USD")
++
++
++def usd_proposals(world: World) -> int:
++    return len(world.query("SELECT * FROM proposals WHERE currency = 'USD'"))
++
++
++@pytest.mark.parametrize("swapped", [False, True], ids=["one-order", "the-other"])
++@pytest.mark.parametrize(
++    ("one", "other"),
++    [
++        (observing(EURO, SEEN), exported_again(observing(EURO, SEEN))),
++        (observing(EURO, SEEN), observing(EURO, _usd("20260327"))),
++        # Only one of the two lines is on a day both cover.
++        (observing(SEEN), st("20260325", "20260430", _usd("20260405"), **MULTI)),
++        # Neither line is on a day both cover.
++        (observing(_usd("20260305")), st("20260325", "20260430", _usd("20260405"), **MULTI)),
++        # Only one of them observes USD, and nothing carries it: no statement holds
++        # the observed line, so nothing shows it is not one the other will have.
++        (observing(EURO, SEEN), observing(EURO)),
++    ],
++    ids=[
++        "the-same-line",
++        "another-line",
++        "a-line-of-one-on-the-shared-days",
++        "nothing-on-the-shared-days",
++        "one-observes",
++    ],
++)
++def test_where_neither_carries_a_currency_any_line_of_it_rejects(
++    world: World, one: bytes, other: bytes, swapped: bool
++) -> None:
++    first, second = (other, one) if swapped else (one, other)
++    admit(world, first)
++    held = usd_proposals(world)
++    assert propose(world, second) == INCOMPLETE
++    # The rejected statement staged no USD line, nor any other (``propose`` checks).
++    assert usd_proposals(world) == held
++
++
++def test_where_neither_carries_a_currency_a_carrier_holding_its_line_settles_it(
++    world: World,
++) -> None:
++    # The USD statement holds the line the EUR one observes: it is one line, whatever
++    # export of the EUR statement comes next.
++    dollars = carrying(HELD)
++    euros = observing(EURO, SEEN)
++    admit(world, dollars, euros)
++    again = exported_again(euros)
++    assert propose(world, again) is None
++    assert usd_proposals(world) == 1
++    assert keys(world, again) == keys(world, euros)
++    assert keys(world, again)[1] == keys(world, dollars)[0]
++
++
++def test_an_observed_line_a_carrier_holds_rejects_no_statement_without_one(
++    world: World,
++) -> None:
++    # March observes a USD line on the 5th, which a USD statement holds; the next EUR
++    # statement has no USD line at all.
++    on_the_fifth = _usd("20260305")
++    admit(world, carrying(on_the_fifth), observing(EURO, on_the_fifth))
++    newer = st("20260325", "20260430", APRIL, **MULTI)
++    assert propose(world, newer) is None
++    assert usd_proposals(world) == 1
++
++
++def test_a_missing_statement_is_counted_from_the_first_day_not_yet_covered(
++    world: World,
++) -> None:
++    # 4 January is covered by nothing, but lies before a day an admitted statement
++    # already covers: the newcomer's first new day, the 11th, follows on the 10th.
++    later = st("20260105", "20260110")
++    earlier = st("20260101", "20260103")
++    admit(world, later, earlier)
++    admit(world, st("20260105", "20260120"))
++
++
++# --- 3. bank-supplied IDs -------------------------------------------------------------------
++
++
++def bank(fitid: str, day: str, amount: str, **kw: Any) -> b.Txn:
++    return b.Txn(fitid, day, amount, **kw)
++
++
++def banked(*txns: b.Txn, start: str = "20260301", end: str = "20260331") -> bytes:
++    return st(start, end, *txns, **BANKED)
++
++
++KNOWN = banked(bank("F-1", "20260328", "-5.00", memo="synthetic first"))
++
++
++def test_a_repeated_bank_id_reuses_its_proposal_and_records_the_new_memo(
++    world: World,
++) -> None:
++    admit(world, KNOWN)
++    [staged] = world.query("SELECT * FROM proposals")
++    later = banked(
++        bank("F-1", "20260328", "-5.00", memo="synthetic reworded", name="SYNTHETIC SHOP SE"),
++        bank("F-2", "20260405", "-7.00"),
++        start="20260325",
++        end="20260430",
++    )
++
++    admit(world, later)
++
++    assert proposals(world) == 2
++    assert world.query("SELECT * FROM proposals WHERE line_key = 'F-1'") == [staged]
++    assert keys(world, later)[0] == staged["proposal_id"]
++    said = world.query(
++        "SELECT line_key, name, raw_memo FROM statement_lines WHERE statement_checksum = ?"
++        " ORDER BY ordinal",
++        checksum(later),
++    )
++    assert said == [
++        {"line_key": "F-1", "name": "SYNTHETIC SHOP SE", "raw_memo": "synthetic reworded"},
++        {"line_key": "F-2", "name": None, "raw_memo": None},
++    ]
++
++
++@pytest.mark.parametrize(
++    "changed",
++    [
++        bank("F-1", "20260327", "-5.00"),
++        bank("F-1", "20260328", "-5.01"),
++        bank("F-1", "20260328", "-5.00", currency="USD"),
++    ],
++    ids=["date", "amount", "currency"],
++)
++def test_a_changed_fact_of_a_known_bank_id_rejects_the_statement(
++    world: World, changed: b.Txn
++) -> None:
++    admit(world, KNOWN)
++    later = banked(changed, bank("F-2", "20260329", "-1.00"))
++    assert propose(world, later) == CONFLICTING_LINE
++
++
++def test_a_known_bank_id_on_a_later_day_than_any_overlap_conflicts(world: World) -> None:
++    admit(world, KNOWN)
++    april = banked(bank("F-1", "20260405", "-5.00"), start="20260401", end="20260430")
++    assert propose(world, april) == CONFLICTING_LINE
++
++
++@pytest.mark.parametrize(
++    "lines",
++    [[], [bank("F-9", "20260328", "-5.00")]],
++    ids=["missing", "another-id-for-the-same-facts"],
++)
++def test_bank_ids_must_match_both_ways(world: World, lines: list[b.Txn]) -> None:
++    admit(world, KNOWN)
++    assert propose(world, banked(*lines, end="20260330")) == INCOMPLETE
++
++
++def test_an_extra_bank_id_on_a_shared_day_rejects(world: World) -> None:
++    admit(world, KNOWN)
++    extra = banked(
++        bank("F-1", "20260328", "-5.00", memo="synthetic first"),
++        bank("F-2", "20260329", "-1.00"),
++    )
++    assert propose(world, extra) == INCOMPLETE
++
++
++def test_bank_ids_tell_observed_lines_apart(world: World) -> None:
++    data = banked(bank("F-1", "20260328", "-5.00", currency="USD"))
++    admit(world, data, exported_again(data))
++    assert proposals(world) == 1
++
++
++@pytest.mark.parametrize("swapped", [False, True], ids=["one-order", "the-other"])
++def test_with_bank_ids_observed_lines_neither_carries_are_told_apart(
++    world: World, swapped: bool
++) -> None:
++    one = banked(
++        bank("F-1", "20260310", "-1.00"), bank("F-2", "20260328", "-5.00", currency="USD")
++    )
++    other = banked(
++        bank("F-1", "20260310", "-1.00"), bank("F-3", "20260329", "-2.00", currency="USD")
++    )
++    admit(world, *((other, one) if swapped else (one, other)))
++    assert proposals(world) == 3
++    assert usd_proposals(world) == 2
++
++
++def banked_ids(world: World, ids: str) -> None:
++    """Turn Assets:Banked's ``ids`` to ``ids``."""
++    block = 'acctid = "ACCT-0013"\naccttype = "CHECKING"\nids = '
++    was = "synthesised" if ids == "bank" else "bank"
++    text = world.config.read_text(encoding="utf-8")
++    assert text.count(f'{block}"{was}"') == 1
++    world.config.write_text(text.replace(f'{block}"{was}"', f'{block}"{ids}"'), "utf-8")
++
++
++def test_a_line_staged_before_the_source_turned_to_bank_ids_is_not_staged_again(
++    world: World,
++) -> None:
++    # Staged under its (checksum, ordinal) key, the observed line is not found by the
++    # bank ID its next export comes with, and nothing carries USD to hold it.
++    data = banked(bank("F-1", "20260328", "-5.00", currency="USD"))
++    banked_ids(world, "synthesised")
++    admit(world, data)
++    [staged] = world.query("SELECT * FROM proposals")
++    assert staged["line_key"] == f"{checksum(data)}:0"
++    banked_ids(world, "bank")
++
++    assert propose(world, exported_again(data)) == INCOMPLETE
++
++    assert world.query("SELECT * FROM proposals") == [staged]
++    assert usd_proposals(world) == 1
++
++
++def test_a_periodless_chain_refuses_a_known_bank_id_on_a_new_day(world: World) -> None:
++    first = st(
++        "20260110", "20260131", bank("F-1", "20260110", "-5.00"), balance="95.00", **CHAINED
++    )
++    admit(world, first)
++    again = st(
++        "20260210", "20260228", bank("F-1", "20260210", "-5.00"), balance="90.00", **CHAINED
++    )
++    assert propose(world, again) == CONFLICTING_LINE
++
++
++# --- 4. the memo format ----------------------------------------------------------------------
++
++OLD_FORMAT = "synthetic-plugin 1.4.0 1"
++NEW_FORMAT = "synthetic-plugin 1.5.0 2"
++REWORDED = late_march(
++    txn("20260326", "-10.00", "synthetic new format shop"),
++    txn("20260328", "-5.00", "synthetic new format cafe", name="SYNTHETIC CAFE"),
++    APRIL,
++)
++
++
++def test_a_changed_memo_format_is_the_reason_given(world: World) -> None:
++    assert propose(world, MARCH, producer=OLD_FORMAT) is None
++    reason = propose(world, REWORDED, producer=NEW_FORMAT)
++    assert reason == "memo format changed from 1 to 2"
++    assert world.statement(REWORDED)["producer"] == NEW_FORMAT
++
++
++@pytest.mark.parametrize(
++    ("before", "after"),
++    [
++        (None, None),
++        (None, NEW_FORMAT),
++        (OLD_FORMAT, None),
++        (OLD_FORMAT, "synthetic-plugin 1.5.0 1"),
++        (OLD_FORMAT, "synthetic-plugin 2 1.5.0"),
++        ("synthetic-plugin 1.4.0 v1", NEW_FORMAT),
++        (OLD_FORMAT, "synthetic-plugin 1.5.0 2 "),
++        (OLD_FORMAT, "synthetic-plugin 1.5.0 -2"),
++        (OLD_FORMAT, "synthetic-plugin 1.5.0 \u00b2"),
++    ],
++    ids=[
++        "no-producers",
++        "unknown-before",
++        "unknown-after",
++        "the-same-version",
++        "version-not-last",
++        "not-an-integer",
++        "trailing-space",
++        "negative",
++        "no-ascii-digit",
++    ],
++)
++def test_without_two_different_versions_it_is_an_unresolved_overlap(
++    world: World, before: str | None, after: str | None
++) -> None:
++    assert propose(world, MARCH, producer=before) is None
++    assert propose(world, REWORDED, producer=after) == INCOMPLETE
++
++
++def test_a_version_of_any_length_is_read(world: World) -> None:
++    assert propose(world, MARCH, producer=OLD_FORMAT) is None
++    long = "9" * 5000
++    reason = propose(world, REWORDED, producer=f"synthetic-plugin 2 {long}")
++    assert reason == f"memo format changed from 1 to {long}"
++
++
++@pytest.mark.parametrize(
++    "lines",
++    [
++        [txn("20260326", "-10.01"), txn("20260328", "-5.00", "synthetic new format")],
++        [txn("20260328", "-5.00", "synthetic new format")],
++    ],
++    ids=["another-amount-too", "a-line-missing-too"],
++)
++def test_more_than_the_memo_differing_is_an_unresolved_overlap(
++    world: World, lines: list[b.Txn]
++) -> None:
++    assert propose(world, MARCH, producer=OLD_FORMAT) is None
++    assert propose(world, late_march(*lines), producer=NEW_FORMAT) == INCOMPLETE
++
++
++def test_the_original_checksum_is_looked_at_before_the_memo_format(world: World) -> None:
++    assert propose(world, MARCH, producer=OLD_FORMAT, original="ORIGINAL-1") is None
++    reason = propose(world, REWORDED, producer=NEW_FORMAT, original="ORIGINAL-1")
++    assert reason == SAME_ORIGINAL
++
++
++# --- 5. the balance check over an overlap ----------------------------------------------------
++
++FEBRUARY = st("20260201", "20260228", txn("20260210", "-15.00"), balance="1000.00")
++
++
++def test_the_balance_check_counts_each_overlapped_line_once(world: World) -> None:
++    newer = late_march(SHOP, CAFE, APRIL, balance="928.00")
++    admit(world, FEBRUARY, MARCH, newer)
++    row = world.statement(newer)
++    assert (row["balance_check"], row["balance_anchor"], row["opening_balance"]) == (
++        "passed",
++        checksum(FEBRUARY),
++        100000,
++    )
++    assert world.statement(MARCH)["balance_check"] == "passed"
++    assert world.query("SELECT * FROM correction_holds") == []
++    assert proposals(world) == 5  # February's one, March's three, April's one
++
++
++def test_a_line_dropped_from_the_newer_export_is_not_supplied_by_the_older(
++    world: World,
++) -> None:
++    # Its balance is the one the older export's line would make add up.
++    admit(world, FEBRUARY, MARCH)
++    assert propose(world, late_march(SHOP, APRIL, balance="928.00")) == INCOMPLETE
++
++
++def test_a_later_statement_counts_a_line_two_exports_hold_once(world: World) -> None:
++    admit(world, FEBRUARY, MARCH, exported_again(MARCH))
++    # Anchored on February, its interval crosses March, which two statements hold.
++    both = st("20260325", "20260430", SHOP, CAFE, APRIL, balance="928.00")
++    admit(world, both)
++    assert world.statement(both)["balance_check"] == "passed"
++
++
++# --- 6. the schema ---------------------------------------------------------------------------
++
++# Version 1 as admission first wrote it.
++VERSION_1 = """
++CREATE TABLE statements (
++    checksum TEXT PRIMARY KEY, source_account TEXT, producer TEXT, original_checksum TEXT,
++    period_start TEXT, period_end TEXT, periodless INTEGER, coverage_start TEXT,
++    opening_balance INTEGER, closing_balance INTEGER, balance_currency TEXT,
++    closing_balance_date TEXT, ofx_identity TEXT, statement_currency TEXT,
++    status TEXT NOT NULL CHECK (status IN ('admitted', 'rejected')), reason TEXT,
++    admitted_ts TEXT,
++    balance_check TEXT CHECK (balance_check IN ('passed', 'not_possible')),
++    balance_check_reason TEXT, balance_anchor TEXT
++);
++CREATE INDEX statements_original ON statements (original_checksum);
++CREATE TABLE proposals (
++    source_account TEXT NOT NULL, line_key TEXT NOT NULL,
++    statement_checksum TEXT NOT NULL, proposal_id TEXT NOT NULL UNIQUE,
++    post_date TEXT NOT NULL, amount INTEGER NOT NULL, currency TEXT NOT NULL,
++    name TEXT NOT NULL, raw_memo TEXT NOT NULL, status TEXT NOT NULL, ts TEXT NOT NULL,
++    PRIMARY KEY (source_account, line_key)
++);
++CREATE TABLE statement_lines (
++    statement_checksum TEXT NOT NULL, ordinal INTEGER NOT NULL,
++    source_account TEXT NOT NULL, line_key TEXT NOT NULL,
++    PRIMARY KEY (statement_checksum, ordinal)
++);
++CREATE TABLE correction_holds (
++    hold_id TEXT PRIMARY KEY,
++    kind TEXT NOT NULL CHECK (kind IN ('cash_correction', 'balance_conflict')),
++    balance_checksums TEXT, ofx_identity TEXT, checksum TEXT NOT NULL, ts TEXT NOT NULL
++);
++PRAGMA user_version = 1;
++"""
++
++# Proposal 0005 section 11, table by table; statement_lines also keeps the name and memo
++# a statement gives a line staged before it.
++COLUMNS = {
++    "statements": """checksum source_account producer original_checksum period_start
++        period_end periodless coverage_start opening_balance closing_balance
++        balance_currency closing_balance_date ofx_identity statement_currency status reason
++        admitted_ts balance_check balance_check_reason balance_anchor assertion
++        assertion_reason assertion_batch""",
++    "proposals": """source_account line_key statement_checksum proposal_id post_date amount
++        currency name raw_memo normalised_memo disposition queue_reason proposed_account
++        confidence method approved_account proposed_splits approved_splits rule_id
++        matched_entry match_source revision released_entry status applied_entry
++        applied_hash batch human_correction classifier_version normaliser_version ts""",
++    "correction_holds": "hold_id kind balance_checksums ofx_identity checksum ts",
++    "clearing_accounts": "account source_account currency state",
++    "transfers_pending": """counterpart_account amount currency window_start window_end
++        proposal_id""",
++    "statement_lines": """statement_checksum ordinal source_account line_key name
++        raw_memo""",
++    "reviews": "review_id version_tuple row_revisions ts gate_results baselines",
++    "operations": "operation_id batch operation committed_ts",
++    "preimages": "path batch operation kind sha256 kept_ts",
++}
++NOT_YET_WRITTEN = (
++    "clearing_accounts",
++    "transfers_pending",
++    "reviews",
++    "operations",
++    "preimages",
++)
++
++
++def columns(world: World, table: str) -> set[str]:
++    return {row["name"] for row in world.query(f"PRAGMA table_info({table})")}
++
++
++def version(world: World) -> int:
++    [row] = world.query("PRAGMA user_version")
++    return int(row["user_version"])
++
++
++def assert_version_2(world: World) -> None:
++    assert version(world) == 2
++    for table, names in COLUMNS.items():
++        assert columns(world, table) == set(names.split()), table
++    for table in NOT_YET_WRITTEN:
++        assert world.query(f"SELECT * FROM {table}") == []  # noqa: S608
++
++
++def write(world: World, sql: str, *args: object) -> None:
++    db = sqlite3.connect(world.store)
++    try:
++        with db:
++            db.execute(sql, args)
++    finally:
++        db.close()
++
++
++INSERT_PROPOSAL = (
++    "INSERT INTO proposals (source_account, line_key, statement_checksum, proposal_id,"
++    " post_date, amount, currency, name, raw_memo, status, disposition, ts)"
++    " VALUES (?, ?, 'synthetic', ?, '2026-03-01', -100, 'EUR', 'N', 'M', ?, ?,"
++    " '2026-03-01T00:00:00+00:00')"
++)
++
++
++def test_a_fresh_store_has_every_table_and_column_of_version_2(world: World) -> None:
++    admit(world, MARCH)
++    assert world.store == world.root / "autobook" / "staging.sqlite3"
++    assert_version_2(world)
++
++
++def test_a_line_is_staged_once_by_the_primary_key(world: World) -> None:
++    admit(world, MARCH)
++    info = world.query("PRAGMA table_info(proposals)")
++    primary = sorted((row["pk"], row["name"]) for row in info if row["pk"])
++    assert primary == [(1, "source_account"), (2, "line_key")]
++    indexes = world.query("PRAGMA index_list(proposals)")
++    assert [row["unique"] for row in indexes if row["origin"] == "pk"] == [1]
++    [staged, *_] = world.query("SELECT * FROM proposals")
++    with pytest.raises(sqlite3.IntegrityError, match=r"source_account, proposals\.line_key"):
++        write(
++            world,
++            INSERT_PROPOSAL,
++            staged["source_account"],
++            staged["line_key"],
++            "AB-ANOTHER",
++            "pending",
++            None,
++        )
++
++
++def version_1_store(world: World, data: bytes, lines: list[b.Txn]) -> None:
++    """The store version 1 left after admitting ``data``, a March of Assets:Checking."""
++    world.store.parent.mkdir(mode=0o700)
++    db = sqlite3.connect(world.store)
++    try:
++        db.executescript(VERSION_1)
++        with db:
++            db.execute(
++                "INSERT INTO statements VALUES (?, 'Assets:Checking', NULL, NULL,"
++                " '2026-03-01', '2026-03-31', 0, '2026-03-01', NULL, 93500, 'EUR',"
++                " '2026-03-31', ?, 'EUR', 'admitted', NULL, '2026-04-01T00:00:00+00:00',"
++                " 'not_possible', 'no_predecessor', NULL)",
++                (checksum(data), IDENTITY),
++            )
++            for ordinal, one in enumerate(lines):
++                key = f"{checksum(data)}:{ordinal}"
++                day = f"{one.posted[:4]}-{one.posted[4:6]}-{one.posted[6:]}"  # type: ignore[index]
++                db.execute(
++                    "INSERT INTO proposals VALUES ('Assets:Checking', ?, ?, ?, ?, ?, 'EUR',"
++                    " ?, ?, 'pending', '2026-04-01T00:00:00+00:00')",
++                    (
++                        key,
++                        checksum(data),
++                        f"AB-{ordinal:026d}",
++                        day,
++                        int((one.amount or "").replace(".", "")),
++                        one.name,
++                        one.memo,
++                    ),
++                )
++                db.execute(
++                    "INSERT INTO statement_lines VALUES (?, ?, 'Assets:Checking', ?)",
++                    (checksum(data), ordinal, key),
++                )
++            db.execute(
++                "INSERT INTO correction_holds VALUES ('synthetic-hold', 'cash_correction',"
++                " NULL, NULL, 'synthetic', '2026-04-01T00:00:00+00:00')"
++            )
++    finally:
++        db.close()
++    world.store.chmod(0o600)
++
++
++# Stands for the account identity: only the hold scan reads it, and no file here raises one.
++IDENTITY = "synthetic identity"
++VERSION_1_TABLES = ("statements", "proposals", "statement_lines", "correction_holds")
++
++
++def rows(world: World, table: str, names: list[str]) -> list[tuple[Any, ...]]:
++    selected = ", ".join(names)
++    found = world.query(f"SELECT {selected} FROM {table}")  # noqa: S608
++    return sorted((tuple(row.values()) for row in found), key=repr)
++
++
++def test_a_version_1_store_is_upgraded_in_place_with_every_row_kept(world: World) -> None:
++    version_1_store(world, MARCH, [RENT, SHOP, CAFE])
++    names = {
++        table: [r["name"] for r in world.query(f"PRAGMA table_info({table})")]
++        for table in VERSION_1_TABLES
++    }
++    before = {table: rows(world, table, names[table]) for table in VERSION_1_TABLES}
++    inode = world.store.stat().st_ino
++
++    again = exported_again(MARCH)
++    result = world.propose(world.put(again))
++    assert result.code == 0, result.err
++
++    assert_version_2(world)
++    assert world.store.stat().st_ino == inode
++    for table in VERSION_1_TABLES:
++        assert set(before[table]) <= set(rows(world, table, names[table])), table
++    # What version 1 staged is what the overlap rule now matches.
++    assert proposals(world) == 3
++    assert keys(world, again) == keys(world, MARCH) == [f"AB-{n:026d}" for n in range(3)]
++    assert [r["revision"] for r in world.query("SELECT revision FROM proposals")] == [0] * 3
++
++
++def test_a_failed_upgrade_leaves_the_version_1_store_as_it_was(world: World) -> None:
++    version_1_store(world, MARCH, [RENT, SHOP, CAFE])
++    write(world, "CREATE TABLE preimages (something TEXT)")  # the upgrade's last table
++    before = world.query("SELECT type, name, sql FROM sqlite_master ORDER BY name")
++
++    result = world.propose(world.put(exported_again(MARCH)))
++
++    assert result.code == 2, result.err
++    assert "cannot read the staging store" in result.err
++    assert version(world) == 1
++    assert world.query("SELECT type, name, sql FROM sqlite_master ORDER BY name") == before
++
++
++@pytest.mark.parametrize("unknown", [3, 99])
++def test_an_unknown_version_is_refused(world: World, unknown: int) -> None:
++    admit(world, MARCH)
++    write(world, f"PRAGMA user_version = {unknown}")
++    before = world.snapshot()
++    result = world.propose(world.put(exported_again(MARCH)))
++    assert result.code == 2
++    assert "schema version" in result.err
++    assert world.snapshot() == before
++    assert version(world) == unknown
++
++
++def test_out_of_scope_rows_are_in_neither_the_queue_nor_the_counts(world: World) -> None:
++    admit(world, MARCH)  # three pending rows, not yet dispositioned
++    for key, status, disposition in [
++        ("queued", "pending", "queue"),
++        ("outside", "pending", "out_of_scope"),
++        ("outside-skipped", "skipped", "out_of_scope"),
++        ("held-over", "skipped", "queue"),
++    ]:
++        write(world, INSERT_PROPOSAL, "Assets:Checking", key, f"AB-{key}", status, disposition)
++    staging: Any = importlib.import_module("autobook.staging")
++    store = staging.open_store()
++    try:
++        queue = staging.pending_queue(store)
++        counts = staging.status_counts(store)
++    finally:
++        store.close()
++    assert len(queue) == 4
++    assert {row.disposition for row in queue} == {None, "queue"}
++    assert "outside" not in {row.line_key for row in queue}
++    assert counts == {"pending": 4, "skipped": 1}

@@ -1,0 +1,7 @@
+Human overrides the size backstop (206 KB > 100 KB): this is already child 1 of the accepted #30 split and the size was confirmed at Plan; rebuild, do not re-split.
+Fix the fail-closed holes in the whole-or-nothing invariant, each with a red->green test through `propose`:
+1. Refuse any structural aggregate not directly under its profile parent (BANKTRANLIST, LEDGERBAL, BANKACCTFROM/CCACCTFROM only directly under STMTRS/CCSTMTRS; a statement or INVSTMTRS never nested inside a statement). A nested BANKTRANLIST must not drop records; a nested correction record must reject with a `cash_correction` hold; a nested statement counts as "multiple statements". Hold scan must see nested records/LEDGERBAL.
+2. Refuse tag names that are not all-uppercase / match a known name only case-insensitively (`<stmttrn>`, `<correctfitid>`, `<reversalfitid>`, `<ledgerbal>`); first statement with a lower-case record rejects exit 7.
+3. An undated balance must not supply currency coverage for the chain (Jan/Mar USD + Feb EUR with undated USD must still reject March).
+4. Card issuer only from the sign-on FI (SONRS), never an FI inside CCSTMTRS.
+5. Fractional-second DTSTART/DTEND after midnight (e.g. 20260101000000.001) is an intraday cutoff and rejects.

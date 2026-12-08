@@ -1,0 +1,41 @@
+# Security review (advisory): ofx-parser-and-admission-core (#160)
+
+**Untrusted inputs this diff touches:** OFX file contents (item 1: memo, name, FITID, and amounts and structure written by the converter), the producer string and original checksum (item 2, `--producer`, `--originals-from -`), and the FITID as a staging key (item 3). The config file and the ledger are trusted.
+
+Reproducers are in `scratch/` (`probe_amounts.py`, `probe_admit.py`, `probe_shape.py`). They use only the patch's synthetic `ofx_builder` and a `CoaContract` built in code. Beancount is not installed on this host, so I could not run `autobook propose` end to end. I drove `admission.admit_statements` inside `Store.transaction()` directly, the same way `cli._admit` does (`src/autobook/cli.py:299-301`).
+
+## Findings
+
+- NEEDS-HUMAN [impl] — **High on the letter of the scale; low real-world impact.** `src/autobook/pipeline/statement_source.py:80` with `:358-363`. The amount comes from the OFX file (converter output). `_AMOUNT` accepts up to 30 integer digits and 30 fraction digits. `Decimal(text) * 100` then runs in the default 28-digit context, so the product is **rounded** before the whole-cents test, and an amount that is not in whole cents comes back `"ok"`. Confirmed:
+  - `_cents("1.000000000000000000000000000001")` returns `(100, "ok")`;
+  - `_cents("12345678901234567890123456.785")` returns `(1234567890123456789012345678, "ok")`, so the half cent is rounded away;
+  - through admission, a statement with `TRNAMT` `1.000000000000000000000000000001` is **admitted** with its line staged at 100 cents.
+
+  This breaks "the parser never rounds" (module docstring `:11-12`) and admits a statement over the "amount not in whole cents" reason, which is the threat model's High case "a statement is admitted although a reason … rejects it". Only a converter bug or a garbled file can produce such an amount, and the loss in the small case is 10⁻³⁰. Fix: decide whole cents from the digits, not from context arithmetic. For example, use `Decimal(text).as_tuple()` and its exponent, or a `localcontext` with `Inexact` trapped, and cap the digit count. The tests (`tests/test_ofx.py:171-174`, `tests/test_admission.py:362,365`) only cover short friendly fractions (`12.505`, `0.001`, `-10.005`). Add the two strings above as cases.
+
+- NEEDS-HUMAN [impl] — **Low (loud, nothing persists), but it breaks *Each failure stops at its own level*.** `src/autobook/staging.py:392-408` with `src/autobook/cli.py:283`. A `TRNAMT` such as `99999999999999999999` parses as `9999999999999999999900` cents, which is above SQLite's 64-bit INTEGER. `Store.admit` then raises Python's `OverflowError` ("Python int too large to convert to SQLite INTEGER"). That is not a `sqlite3.Error`, so `_propose` does not catch it, and it escapes `main()` as an uncaught traceback with exit 1, which §4.3 does not define. Confirmed: in one call with a valid file 1 and this file 2, the transaction rolls back and `statements` holds 0 rows. File 1's valid admission is lost, and file 2 gets no recorded reason, although a bad statement should be rejected on its own (exit 7) while the others proceed (brief criterion 4, third bullet). The traceback carries no value, so this is not a privacy leak. Fix: reject an amount outside a sane bound (for example `|cents| < 2**63`, or a digit cap shared with the finding above) in the parser or in `_content`, as an ordinary statement-level rejection, and add a test.
+
+- NEEDS-HUMAN [impl] — **High (a statement partly admitted, or "repaired" instead of rejected), when the converter misbehaves.** `src/autobook/pipeline/statement_source.py:226-227` (`_Node.child` returns the first match), `:431` (`BANKTRANLIST`), `:437` (`LEDGERBAL`), `:419` (account aggregate) and `:461-470` (`walk` stops at `STMTRS`). Elements the OFX profile allows once per statement or record are taken first-wins, and the rest are **silently ignored**. Records outside `BANKTRANLIST` are dropped. Confirmed with synthetic files, each **admitted**:
+  - a second `<BANKTRANLIST>` holding one more `STMTTRN`: 1 line parsed, the other dropped;
+  - a `STMTTRN` placed directly under `STMTRS`: dropped;
+  - two `LEDGERBAL`: the first (`999.00`) is used and the real `100.00` is ignored;
+  - a second `<TRNAMT>-99.00` in a record: ignored, and `-10.00` is staged.
+
+  The threat model counts converter bugs as the main cause of harm (*Who or what causes harm*; item 1: "a misparse can change an amount"). AGENTS.md says a malformed statement is rejected, never repaired. On a source's first statement, where the balance check is `not_possible`/`no_predecessor`, nothing else catches the dropped line. Fix: treat a repeated singleton element (`BANKTRANLIST`, `LEDGERBAL`, `BANKACCTFROM`/`CCACCTFROM`, `CURDEF`, and per record `TRNAMT`, `DTPOSTED`, `FITID`, `NAME`, `MEMO`, `CURRENCY`), or a `STMTTRN` outside `BANKTRANLIST`, as "does not parse as OFX". Add one parser test per shape.
+
+- NEEDS-HUMAN [impl] — **Low (resource use out of proportion to the input; only the driver can trigger it).** `src/autobook/pipeline/statement_source.py:263`. `_build` turns every tag match into a list before it walks them. `_MAX_DEPTH` (`:83`) stops deep nesting but not a long flat run of tags. Confirmed: a 28 MB body of `<A></A>` repeated took about 2.1 GB peak RSS and 4.3 s before it was refused "does not parse as OFX", roughly 77 times the input size. All files of a call are read into memory up front (`cli.py` `_handover`). The parse peaks come one file at a time and do not add up. Fix: iterate `_TAG.finditer` lazily with a one-match lookahead, and optionally cap the file size or tag count. No test covers this.
+
+## Checked, no finding
+
+- **What reaches standard error, `--json` and stored reasons.** Every reason is a fixed constant (`admission.py:55-83`, `statement_source.py:50-54`). `_detail` holds positions only. The usage errors (`cli.py` `_handover`, `_originals`) name positions, never a path, checksum or value. A FILE read error shows `strerror` only. `ConfigError` shows a key name only when it is a plain identifier (`config.py:226`). JSON is `ensure_ascii`. No memo, name, ACCTID, BANKID, amount or path reaches any of them.
+- **Entity decoding and memo text.** Tags are split before entities are decoded (`statement_source.py:263-290`), so a memo with `&lt;STMTTRN&gt;` stays text and cannot add a record. Numeric references outside Unicode, and surrogates, are kept literally (`:254`).
+- **Recursion.** `descendants` and `walk` are bounded by `_MAX_DEPTH`.
+- **Only an admitted statement is skipped.** `admission.py:144-147` skips only `status == "admitted"`, and a rejected file is judged again. The original checksum only rejects (`:324-329`), never admits or skips.
+- **Admitted whole or not at all.** One `INSERT` per row plus all lines inside the single `BEGIN IMMEDIATE` transaction (`staging.py:232-244`, `:353-413`). A rejection writes the `statements` row and holds only. Holds are recorded before any reason is chosen (`admission.py:202-203`), so they survive any rejection.
+- **Staging keys.** On a `bank` source a FITID that collides with a synthesised `checksum:ordinal` key is caught by `staged_keys` (`BANK_ID_STAGED`) before the `INSERT`. Duplicates within a statement are rejected (`:488-493`).
+- **Currency.** No currency is assumed. Every currency used, including line `CURRENCY` and balance currencies, must be in both the account's `open` currencies and the configured list (`admission.py:422-431`), and the configured list is regex-checked (`config.py:49`).
+- **Money and float.** No float on any path. Amounts are `Decimal`, then `int`, then SQLite `INTEGER`, apart from the context rounding above.
+- **Store privacy.** The directory is created 0700 and the file `O_EXCL` 0600. Another owner or any group/other bit is refused, and so is another schema version (`staging.py:166-219`). `secrets.randbits` feeds the ULID.
+- **Boundary.** No `beancount`, `ofxstatement` or `gnucash` import in the new modules. No program is started.
+- **Gates.** C4-ci, C4-verify (160 of 165 tests red without the fix, green with it) and C4-testenv-collect pass. T2 confirms the threat model was updated, and the admission bullet's "as built" text matches the code I read.
+<!-- pdca:leaf-complete -->

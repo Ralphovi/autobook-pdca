@@ -30,5 +30,29 @@
     "status": "open",
     "applied_date": null,
     "location": ""
+  },
+  {
+    "signal": "plan advisory: 5 finding(s); brief revised: yes (plan-advisory-*.md)",
+    "raw": "Plan advisory: 5 finding(s); brief revised: yes (plan-advisory-*.md)",
+    "first_seen": "2026-12-06",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "c4 fix verified: bundle test red pre-fix, green",
+    "raw": "C4 fix verified: bundle test red pre-fix, green post-fix (pytest) unverifiable \u2014 patch ships no test (changed: .github/ISSUE_TEMPLATE/bug.yml .github/ISSUE_TEMPLATE/config.yml .github/ISSUE_TEMPLATE/en",
+    "first_seen": "2026-12-06",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "t5 judgment \u2014 confirm prior art by affected",
+    "raw": "T5 Judgment \u2014 Confirm prior art by affected path before handover. The supplied target has one synthetic folded-base commit and no remote, and the brief names design issues but supplies no path-level merged-history or closed/rejected search record (`brief.md:54`, `brief.md:57`).",
+    "first_seen": "2026-12-06",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
   }
 ]

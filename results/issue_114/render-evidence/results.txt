@@ -1,0 +1,160 @@
+# mmdc 12.2.0, Google Chrome 158.0.8127.107 , puppeteer config pp.json
+## renders: mmdc -p pp.json -i docs/design/architecture/diagrams/<name>.mermaid -o <out>/<name>.svg
+c4-context: before (80f10c1) exit 0, after exit 0
+c4-container: before (80f10c1) exit 0, after exit 0
+booking-run-sequence: before (80f10c1) exit 1, after exit 0
+before booking-run-sequence log:
+Generating single mermaid chart
+
+Error: Parse error on line 15:
+...not at all (identity, currencies, dedup,
+-----------------------^
+
+## text comparison, default render (htmlLabels → foreignObject for flowcharts)
+../docs/design/architecture/diagrams/c4-context.mermaid: 22 source labels, 22 equal, 0 equal but a word broken across lines, 0 missing or cut; rendered as {'foreignObject': 22}
+../docs/design/architecture/diagrams/c4-container.mermaid: 36 source labels, 36 equal, 0 equal but a word broken across lines, 0 missing or cut; rendered as {'foreignObject': 36}
+../docs/design/architecture/diagrams/booking-run-sequence.mermaid: 70 source labels, 70 equal, 0 equal but a word broken across lines, 0 missing or cut; rendered as {'svg-text': 77}
+
+## text comparison, SVG-native render (-c svgtext.json: htmlLabels false → <text>/<tspan>)
+../docs/design/architecture/diagrams/c4-context.mermaid: 22 source labels, 21 equal, 1 equal but a word broken across lines, 0 missing or cut; rendered as {'svg-text': 22}
+  MID-WORD BREAK node: rendered 'Model backend (optional, OpenAI-compati ble, local by default)'
+../docs/design/architecture/diagrams/c4-container.mermaid: 36 source labels, 34 equal, 2 equal but a word broken across lines, 0 missing or cut; rendered as {'svg-text': 36}
+  MID-WORD BREAK node: rendered 'Correlator (transfers incl. transfers_pendin g, match_existing, payment providers per mode)'
+  MID-WORD BREAK node: rendered 'Staging store SQLite by default statements · proposals · correction_holds · clearing_account s · transfers_pendin g · statement_lines · reviews · operations · preimages'
+../docs/design/architecture/diagrams/booking-run-sequence.mermaid: 70 source labels, 70 equal, 0 equal but a word broken across lines, 0 missing or cut; rendered as {'svg-text': 77}
+
+## text comparison negative controls (source altered by one word; must report MISSING)
+trial/neg-seq.mermaid: 70 source labels, 69 equal, 0 equal but a word broken across lines, 1 missing or cut; rendered as {'svg-text': 77}
+  MISSING message: 'FX-leg gate on the step one snapshot (a refusal is exit 5, nothing recorded)'
+     rendered: 'FX-leg gate on the step 1 snapshot (a refusal is exit 5, nothing recorded)'
+trial/neg-cont.mermaid: 36 source labels, 35 equal, 0 equal but a word broken across lines, 1 missing or cut; rendered as {'foreignObject': 36}
+  MISSING node: 'Staging store SQLite by default statements · proposals · correction_holds · clearing_accounts · transfers_pending · statement_lines · reviews · operations · preimages · extra'
+     rendered: 'Staging store SQLite by default statements · proposals · correction_holds · clearing_accounts · transfers_pending · statement_lines · reviews · operations · preimages'
+
+## layout check, after
+final/after/c4-context.svg: 22 text elements, 0 layout defects, 1 line crossings
+  crossing: edge: 1
+      Autobook
+final/after/c4-container.svg: 36 text elements, 0 layout defects, 5 line crossings
+  crossing: edge: 5
+      Autobook — one process, one virtual environment
+      Input — never imports ofxstatement
+      Pipeline — never imports beancount
+      Ledger package — the only code that imports beancount (src/autobook/bo
+      Ledger files
+final/after/booking-run-sequence.svg: 138 text elements, 0 layout defects, 67 line crossings
+  crossing: Autobook box border: 7
+      until build step 5 the driver calls autobook decide instead.
+      Decisions recorded, nothing written
+      [read-back or an assertion fails, owned file still the rendered batch]
+      [batch gate or version gate refuses]
+      [a statement is rejected at admission (the gates pass)]
+      exit 7, reason per file, no line staged from that statement
+      review file on standard output (gated rows pre-marked a)
+  crossing: other lifeline: 43
+      [only matched rows]
+      [created rows]
+      2 filter, drop rows whose
+      proposal ID is in the ledger
+      and matched rows whose
+      applied_entry is still present
+      3 check each row (no held source
+      on its source account or on
+      a create's legs, accounts open,
+      currency, exact zero sum),
+      7 assert (no new load error,
+      balances moved by the postings
+      written, each stated closing
+      balance unless deferred,
+      kept pre-images unchanged)
+      [the owned file was saved after the exchange]
+      [read-back or an assertion fails, owned file still the rendered batch]
+      check the arguments, before any file is read
+      and before the lock (a malformed one is exit 2, nothing written)
+      take the writer lock, held until staging is updated
+      (a run that cannot take it is exit 4, nothing written)
+      look for a batch journal: propose never recovers one,
+      it refuses with exit 4 while one exists, staging unchanged
+      (a changed or missing one is exit 4, staging unchanged)
+      parse OFX, then admit each statement whole or not at all
+      (identity, currencies, line keys, dedup, overlap, balance check)
+      normalise, correlate (transfers, match_existing)
+      link bills, classify, disposition, batch gate, version gate
+      (anything but a private regular file is exit 5,
+      take the writer lock, recover any journal,
+      strict parse by ID (a parse error or a file changed
+      since the first check is exit 5, nothing recorded,
+      version gate and current review (tuple, header,
+      row revisions: a refusal is exit 3, nothing recorded)
+      conflict, the save stays at the owned path,
+      apply-out with proposal_id, entry, status
+      until build step 5 the driver calls autobook decide instead.
+      Decisions recorded, nothing written
+      [batch gate or version gate refuses]
+      [a statement is rejected at admission (the gates pass)]
+      [every statement admitted]
+      exit 7, reason per file, no line staged from that statement
+      review file on standard output (gated rows pre-marked a)
+  crossing: lifeline between the endpoints: 17
+      load the main file and its includes
+      (owned file not included,
+      root names differ or a kept
+      pre-image changed is exit 4)
+      skip render, journal and exchange,
+      6 read back, every created ID
+      exactly once as approved,
+      to the previous content,
+      record only the source holds admission would raise
+      under the last validated configuration (balance conflicts
+      only against statements admitted before this call)
+      record the rejection and any source hold it raises,
+      and stage the other statements' proposals
+      (a periodless source's first call: all or none, and a hold raised
+      only against a statement it discards is discarded too)
+      record the statements (a statement without lines too)
+      record the decisions: approve / correct / reject
+
+## layout check, before (80f10c1; the sequence diagram does not render)
+final/before/c4-context.svg: 22 text elements, 0 layout defects, 1 line crossings
+  crossing: edge: 1
+      Autobook
+final/before/c4-container.svg: 37 text elements, 0 layout defects, 4 line crossings
+  crossing: edge: 4
+      Input — never imports ofxstatement
+      Pipeline — never imports beancount
+      Ledger package — the only code that imports beancount (src/autobook/bo
+      Ledger files
+
+## layout check, iteration-1 sequence diagram (checker calibration: must flag the frame overflow the adversary saw)
+v1/seq.svg: 92 text elements, 26 layout defects, 73 line crossings
+  DEFECT {"type":"CLIPPED","in":"actor box","a":"Autobook commands"}
+  DEFECT {"type":"CLIPPED","in":"actor box","a":"Driver (separate project)"}
+  DEFECT {"type":"OUTSIDE-BOX","a":"check the arguments, before anything is read or locked"}
+  DEFECT {"type":"OUTSIDE-BOX","a":"(a malformed one is exit 2, nothing written)"}
+  DEFECT {"type":"OUTSIDE-BOX","a":"take the writer lock, held until staging is updated"}
+  DEFECT {"type":"OUTSIDE-BOX","a":"(a run that cannot take it is exit 4, nothing written)"}
+  DEFECT {"type":"OUTSIDE-BOX","a":"look for a batch journal (propose never recovers one,"}
+  DEFECT {"type":"OUTSIDE-BOX","a":"it refuses with exit 4 while one exists, staging unchanged)"}
+  DEFECT {"type":"OUTSIDE-BOX","a":"check kept pre-images (a changed or missing one is exit 4, staging unc"}
+  DEFECT {"type":"OUTSIDE-BOX","a":"read each OFX file once, into memory"}
+  DEFECT {"type":"OUTSIDE-BOX","a":"parse OFX, then admit each statement whole or not at all"}
+  DEFECT {"type":"OUTSIDE-BOX","a":"(identity, currencies, line keys, dedup, overlap, balance check)"}
+  DEFECT {"type":"OUTSIDE-BOX","a":"normalise, correlate (transfers, match_existing)"}
+  DEFECT {"type":"OUTSIDE-BOX","a":"link bills, classify, disposition, batch gate, version gate"}
+  DEFECT {"type":"OUTSIDE-BOX","a":"check the review file before the lock"}
+  DEFECT {"type":"OUTSIDE-BOX","a":"(anything but a private regular file is exit 5, nothing recorded, no j"}
+  DEFECT {"type":"OUTSIDE-BOX","a":"take the writer lock, recover any journal, check kept pre-images (a re"}
+  DEFECT {"type":"OUTSIDE-BOX","a":"(a parse error is exit 5, nothing applied, a journal recovery that ran"}
+  DEFECT {"type":"OUTSIDE-BOX","a":"2 filter, drop rows whose proposal ID is in the ledger"}
+  DEFECT {"type":"OUTSIDE-BOX","a":"and matched rows whose applied_entry is still present"}
+  DEFECT {"type":"OUTSIDE-BOX","a":"3 check each row (no held source on its source account or on a create'"}
+  DEFECT {"type":"OUTSIDE-BOX","a":"accounts open, currency, exact zero sum), a failing row is queued"}
+  DEFECT {"type":"OUTSIDE-FRAME","frame":"[only matched rows]","a":"skip render, journal and exchange, then load again and run steps 6 and"}
+  DEFECT {"type":"OUTSIDE-BOX","a":"7 assert (no new load error, nothing else changed,"}
+  DEFECT {"type":"OUTSIDE-BOX","a":"balances moved by the postings written,"}
+  DEFECT {"type":"OUTSIDE-BOX","a":"each stated closing balance unless deferred, kept pre-images unchanged"}
+  crossing: Autobook box border: 30
+  crossing: other lifeline: 13
+  crossing: lifeline between the endpoints: 3
+  crossing: own lifeline (self message): 26
+  crossing: alt frame line: 1

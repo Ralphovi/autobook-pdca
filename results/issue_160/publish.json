@@ -1,0 +1,11 @@
+{
+  "mode": "stacked-pr",
+  "branch": "fix/160-ofx-parser-and-admission-core",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/165",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-06",
+  "id_pending": false,
+  "stacks_on": []
+}

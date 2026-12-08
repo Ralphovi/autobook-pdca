@@ -1,0 +1,22 @@
+docs(github): restate issue intake and triage for the Beancount ledger
+
+The issue forms, the pull-request checklist and the triage bot still
+described the GnuCash design. A reporter was asked for a GnuCash version
+and a "book backend", was sent to the GnuCash bug tracker, and read that
+securities and foreign currency are "permanently out of scope", which
+ADR-0006 reversed. The bot classified new issues against a book process
+and a launcher that no longer exist.
+
+The bug, enhancement and contact-link forms now describe the design in
+force (proposal 0005): OFX statements in, approved transactions written
+to one owned file of the user's Beancount ledger. Wrong data in the OFX
+file is routed to the converter, the driver, with no institution named.
+
+The bot's prompt, label descriptions, held-back message and ADR-0003
+(still Proposed) restate severity, reach, areas and the booking-integrity
+override in ledger terms. The priority table, the overrides' floors, the
+account-path regex and the label names do not change. Two definitions do:
+the area:launcher area is removed, and the correlator area no longer
+lists scheduled transactions, which proposal 0005 drops.
+
+Fixes #113

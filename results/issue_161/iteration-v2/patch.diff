@@ -1,0 +1,2008 @@
+diff --git a/.oss-scanner/threat_model.md b/.oss-scanner/threat_model.md
+index 5fc79d0..2b0fb8a 100644
+--- a/.oss-scanner/threat_model.md
++++ b/.oss-scanner/threat_model.md
+@@ -83,7 +83,7 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+     program Autobook starts); it is never on a command line, in a file or in an error,
+     nor on an error's `__context__`.
+   - It downloads no statement, and stamping does not exist yet.
+-- **Statement admission** (built in part, #160: `pipeline/statement_source`,
++- **Statement admission** (built in part, #160 and #161: `pipeline/statement_source`,
+   `pipeline/admission`, `staging` and `config` exist and `autobook propose` runs them; what
+   is still designed only is named below; proposal 0005 §5): parses each OFX file the driver
+   hands over with Autobook's own standard-library parser (§4.1) and takes the account
+@@ -92,17 +92,21 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+   whole, with the reason recorded and no line staged (exit 7). A statement is never
+   "repaired" to make it admissible: a line that rejects it is not dropped or changed
+   instead (AGENTS.md, *Autobook does not second-guess a well-formed statement*).
+-  - **As built (#160).** Every reason below that needs one statement, the configuration and
+-    the ledger's `coa` is built, with the balance check by chaining, the hold scan of every
+-    file not skipped, and these rejections in place of rules that come later: a statement
+-    sharing a covered day with an admitted one of its source ("overlaps an admitted
+-    statement"), a line key already staged for its source (a bank ID, or the `(checksum,
+-    ordinal)` key of a source whose `ids` changed, which a FITID staged before can be
+-    written as: one file's rejection, never a failed write that ends the call), one ending
+-    before an admitted statement of its source in a currency it carries ("earlier than an
+-    admitted statement"), one whose closing balance is dated after its period end, and any
+-    statement of a `periodless` source. Each is fail-closed and judged again on the next
+-    handover; no statement is admitted with an uncovered day. A source account's `open`
++  - **As built (#160, #161).** Every reason below that needs one statement, the configuration
++    and the ledger's `coa` is built, with the balance chain (the check, out-of-order
++    rechecks, the pair rule, periodless chains, the retry within a call), the hold scan of
++    every file not skipped, and these rejections in place of rules that come later: a
++    statement sharing a covered day with an admitted one of its source ("overlaps an
++    admitted statement"), and a line key already staged for its source (a bank ID, or the
++    `(checksum, ordinal)` key of a source whose `ids` changed, which a FITID staged before
++    can be written as: one file's rejection, never a failed write that ends the call). Each
++    is fail-closed and judged again on the next handover. The pair rule's scan of a rejected
++    file compares a closing balance with the nearest admitted one covered between (the
++    admitted ones agree among themselves), and leaves a date an admitted statement states a
++    balance on to the same-day comparison. A changed `periodless` setting refuses the run (exit 3) with
++    nothing recorded, the holds of §9.3 not yet among it, and a periodless statement in
++    another currency than its chain's is rejected (the version gate is #46). A source
++    account's `open`
+     must declare each currency the statement uses: one that names none rejects it. The
+     parser refuses a repeated once-only element, an element it reads
+     standing out of its profile place (a nested list, balance, account aggregate, record or
+@@ -154,12 +158,13 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+     each matching source's admitted statements once, each distinct hold written once), so
+     a file of many statements cannot stretch the time the store is held per statement.
+     A reason is fixed text, and so is every line of standard error `propose` writes about a statement
+-    (its argument position and the reason): a memo, name, account or institution ID, amount or
++    (its argument position and the reason, followed at most by argument positions or by the
++    checksums of statements it does not reconcile with): a memo, name, account or institution ID, amount or
+     path never reaches either, or a stored reason. The store directory is mode 0700 and the
+     file 0600, and a store with wider permissions, another owner or another schema version is
+     refused. There is no writer lock yet (#38): one call is one SQLite `BEGIN IMMEDIATE`
+-    transaction, committed once or not at all. Out-of-order rechecks, the pair rule, periodless
+-    chains and the retry within a call are not built (#161).
++    transaction, committed once or not at all; a recheck's rewritten record and a periodless
++    first call's withdrawal are part of it.
+   - **What rejects a statement** (proposal 0005 §5):
+     - the file does not parse as OFX or is outside the v1 OFX profile (OFX 2.x, for
+       example; proposal 0005 §4.6), or holds more than one statement;
+diff --git a/docs/design/architecture/05-building-block-view.md b/docs/design/architecture/05-building-block-view.md
+index 97b721f..f795855 100644
+--- a/docs/design/architecture/05-building-block-view.md
++++ b/docs/design/architecture/05-building-block-view.md
+@@ -387,16 +387,22 @@ proposal and is recorded for every statement it appears in
+ (`statement_lines`), so each statement's closing-balance assertion knows which
+ of its lines are not yet applied.
+ 
+-**As built (#160).** `pipeline/admission.py` judges the files of one call one at a time
++**As built (#160, #161).** `pipeline/admission.py` judges the files of one call one at a time
+ in the fixed order of proposal 0005 §5 (the last day each covers, its closing date, its
+ checksum; a file whose order cannot be read last; a closing balance without an amount
+ dates nothing, so it moves no file ahead), each against staging as the files before
+-it left it. Every file not skipped on an admitted checksum is also **scanned**, whatever
++it left it. A file rejected as a missing statement is tried again after the others, until a
++pass admits none. Every file not skipped on an admitted checksum is also **scanned**, whatever
+ rejects it, and the holds it raises (`cash_correction`, `balance_conflict`) are recorded;
+ a hold raised again by the same file is the same hold. However many statements a file
+ holds, its scan reads staging a bounded number of times, all while the call holds the
+ store: the sources of the admitted identities once, the admitted statements of each
+ source an identity of the file belongs to once, and each distinct hold is written once.
++A rejected file, refused or not, is also compared by the pair rule over admitted coverage
++alone (not for a periodless source; a balance on a date an admitted statement states one has
++the same-date comparison only, as the admitted ones agree among themselves). That reads the
++admitted statements and lines of each source once more, however many statements the file
++holds, and compares with the nearest admitted balance.
+ A rejection records a fixed, value-free
+ reason: never a memo, name, account or institution ID, amount or path. What is built, in the
+ order the checks run:
+@@ -425,37 +431,62 @@ order the checks run:
+   included), "period ends before it starts", a closing balance dated before the period
+   starts, a line after the period end or the closing balance, a line before `DTSTART`;
+ - bank-supplied IDs: "bank ID missing", "duplicate bank ID in the statement";
++- for a periodless source: "periodless source configured with more than one currency",
++  "periodless statement without an end-of-day closing balance", "periodless statement dates
++  not as the profile writes them" (`DTEND` other than `DTASOF`, or `DTSTART` other than the
++  earliest line's date, without lines that same date);
+ - "conflicting closing balance" (the same as-of date, another amount), with its hold. It is
+-  judged before the overlap: a conflicting balance is dated on a day the admitted statement
+-  covers, so the overlap would otherwise always give its reason first;
+-- **what this milestone rejects instead of resolving** (decisions D1 and D3 of #160): a source
+-  configured `periodless = true` ("periodless sources not supported yet"); a statement
+-  that shares a covered day with an admitted statement of its source ("overlaps an admitted
+-  statement"), also across currencies and also when it would have matched count-aware both ways;
+-  a line key already staged for its source: a bank ID ("bank ID already staged"), or the
+-  `(checksum, ordinal)` key of a source whose `ids` turned to synthesised, which a bank ID
+-  staged before was written as ("line key already staged"), one file's rejection and never
+-  a failed write; a statement whose covered days end
+-  before the latest covered day of an admitted statement of its source in a currency it
+-  carries ("earlier than an admitted statement"); a statement whose closing balance is dated
+-  after its period end ("closing balance after period end not supported yet": the days after
+-  the period would be covered by no statement, section 5's `uncovered_day`, which #161
+-  builds). All are fail-closed and judged again on the next handover. There is no retry
+-  within a call and no pair rule. The memo-format reason is a sub-case of the overlap
++  judged before the chain: such a statement would mostly share a covered day with the
++  admitted one, or not come after it, and that reason would otherwise always be given first;
++- **what is rejected instead of resolved** (decisions D1 and D3 of #160): for a source that
++  is not periodless, a statement that shares a covered day with an admitted statement of its
++  source ("overlaps an admitted statement"), also across currencies and also when it would
++  have matched count-aware both ways; and for any source a line key already staged for it: a
++  bank ID ("bank ID already staged"), or the `(checksum, ordinal)` key of a source whose
++  `ids` turned to synthesised, which a bank ID staged before was written as ("line key
++  already staged"), one file's rejection and never a failed write. All are fail-closed and
++  judged again on the next handover. The memo-format reason is a sub-case of the overlap
+   rejection, and no memo-format version is recorded;
+ - "previous statement not admitted": **in each currency the statement carries**, an
+-  uncovered day before the first day it covers, after the latest day admitted statements of
+-  the source carrying that currency cover, with or without movement in it. A statement and a
+-  staged statement carry their `CURDEF` and the currency of every balance they state with an
++  uncovered day before the first day it covers, after the latest earlier day admitted
++  statements of the source carrying that currency cover, with or without movement in it. A
++  statement with no earlier covered day (it arrives before the ones admitted) is not rejected
++  for it. A statement and a staged statement carry their `CURDEF` and the currency of every balance they state with an
+   amount and a usable date (section 5): an undated balance carries nothing, and neither does
+   one whose amount is empty, which dates nothing (§4.6 rule 2). Staging records
+   `balance_currency` only from such a balance, so both sides count alike;
+ - the balance check by chaining: `passed` with the anchor's checksum, or `not_possible` with
+-  `no_closing_balance`, `undated_balance` or `no_predecessor`, and "lines do not reconcile
+-  with the previous statement's closing balance". No statement is admitted with
+-  `uncovered_day`: an uncovered day of the interval rejects it as a missing statement. The
+-  lines between are summed exactly, past 64 bits. There is no ledger seeding and no declared
+-  gap: a source's first statement records `no_predecessor`.
++  `no_closing_balance`, `undated_balance`, `no_predecessor` or `uncovered_day` (a day of the
++  interval, a day after the period end up to a later as-of date included, that no statement
++  carrying the currency covers), and "lines do not reconcile with the previous statement's
++  closing balance", without a hold. The lines between are summed exactly, past 64 bits. There
++  is no ledger seeding and no declared gap: a source's first statement records
++  `no_predecessor`;
++- **the pair rule**, once the statement's own check has not failed: in each currency, any two
++  dated closing balances with every day after the earlier one's through the later one's
++  covered (this statement's days included) must differ by the lines on those days, from
++  statements carrying the currency. Otherwise "does not reconcile with an admitted
++  statement" (the report on standard error names its checksum), with a `balance_conflict`
++  hold naming the two balances' statements, and nothing of the newcomer is kept. A recheck
++  that fails is such a pair;
++- **the rechecks**: the record of every admitted statement whose check the newcomer changes
++  is overwritten, in the transaction that admits the newcomer. So a statement may arrive
++  before its predecessor, and stays admitted, with `uncovered_day`, if that reveals a gap;
++- **a periodless source** has none of the coverage, overlap, missing-statement, pair or
++  recheck rules: each statement continues the latest admitted one. "currency differs from the
++  periodless chain's", "periodless statement out of order" (a closing date not after the
++  predecessor's, so also one before the source's first), "line before the previous
++  statement's closing date", and a check from the predecessor's closing balance that fails
++  ("previous statement not admitted, or lines do not reconcile", without a hold).
++  `coverage_start` is the day after the predecessor's closing date. A source with no admitted
++  statement starts its chain only from a call in which all its files are admitted, and none
++  from a call holding a rejected file attributed to no single source; what is withdrawn takes
++  with it the holds raised only against it.
++
++Before any file is judged, a source whose `periodless` setting differs from the one recorded
++on its admitted statements refuses the run with exit code 3 (proposal 0005 §9.3), and nothing
++is recorded: not yet the holds §9.3 has a refused run keep, which come with the rest of the
++version gate (#46).
+ 
+ The lines of an admitted statement are staged once, each as a `pending` proposal keyed by
+ its bank ID, or by `(checksum, ordinal)`, and recorded in `statement_lines`.
+diff --git a/docs/design/proposals/draft/0005-beancount-ledger.md b/docs/design/proposals/draft/0005-beancount-ledger.md
+index 2416615..4eb4a7d 100644
+--- a/docs/design/proposals/draft/0005-beancount-ledger.md
++++ b/docs/design/proposals/draft/0005-beancount-ledger.md
+@@ -3691,19 +3691,16 @@ What misreports silently if this is subtly wrong:
+     clearing path (§5).
+   - A periodless source's chain is never restarted, and its setting and
+     currency cannot change once it has an admitted statement (§5, §9.3).
+-    Admission as built (#160) rejects every statement of a `periodless =
+-    true` source ("periodless sources not supported yet").
++    As built (#161), a changed `periodless` setting refuses the run (exit 3)
++    and records nothing, not yet the holds of §9.3; a periodless statement in
++    another currency than its chain's is rejected at admission; both until
++    the version gate is built (#46).
+   - There is no ledger seeding: a source's first statement records
+-    `not_possible`/`no_predecessor` (§5, *No predecessor*), and a chain
+-    cannot start from an earlier statement than the first admitted one
+-    ("earlier than an admitted statement").
++    `not_possible`/`no_predecessor` (§5, *No predecessor*), and a periodless
++    chain cannot start from an earlier statement than the first admitted one
++    ("periodless statement out of order").
+   - No gap can be declared (§5, *No predecessor*).
+-  - A closing balance dated after its statement's period end rejects the
+-    statement ("closing balance after period end not supported yet"), so no
+-    statement is admitted with its check `not_possible`/`uncovered_day`
+-    (§5): the days after the period would be covered by no statement. The
+-    rule of §5 comes with #161; the rejection is checked on every handover.
+-  - For the missing-statement and earlier-statement rules, a statement
++  - For the missing-statement rule, a statement
+     carries its `CURDEF` and the currency of a balance it states with a
+     usable date (§5, *Overlap is judged per currency*); an undated balance
+     carries nothing, and neither does one whose amount is empty, which
+diff --git a/src/autobook/cli.py b/src/autobook/cli.py
+index 6b860c5..7e79287 100644
+--- a/src/autobook/cli.py
++++ b/src/autobook/cli.py
+@@ -50,6 +50,10 @@ __all__ = ["main"]
+ # code 4. The numbering of section 4.3 is fixed now that ``propose`` returns 7.
+ _EXIT_USAGE: Final = 2
+ 
++# "The batch gate or the version gate refused" (section 4.3). Built of the two so far:
++# the refusal of a changed periodless setting (section 9.3), which records nothing.
++_EXIT_GATE: Final = 3
++
+ # "A statement was rejected at admission" (section 4.3): the reason is reported per
+ # file, and the other files of the call proceed.
+ _EXIT_REJECTED: Final = 7
+@@ -299,8 +303,14 @@ def _propose(args: argparse.Namespace) -> int:
+         return _fail(str(exc))
+     try:
+         return _admit(store, config, handed, as_json=args.json)
+-    except (configuration.ConfigError, staging.StoreError, _Refused) as exc:
+-        return _fail(str(exc))
++    except (
++        configuration.ConfigError,
++        staging.StoreError,
++        _Refused,
++        admission.GateRefused,  # raised in the transaction, which rolls back
++    ) as exc:
++        gate = isinstance(exc, admission.GateRefused)
++        return _fail(str(exc), _EXIT_GATE if gate else _EXIT_USAGE)
+     except sqlite3.Error:
+         return _fail("the staging store failed; nothing was recorded")
+     finally:
+@@ -575,8 +585,9 @@ def _write_all(stream: BinaryIO, data: bytes) -> None:
+ def main(argv: Sequence[str] | None = None) -> int:
+     """Run the command line and return the exit code.
+ 
+-    0 on success, 2 on a usage, configuration or ledger-load failure, 7 when ``propose``
+-    rejected a statement, 130 when interrupted (Ctrl-C, :func:`_interrupted`).
++    0 on success, 2 on a usage, configuration or ledger-load failure, 3 when ``propose``
++    is refused for a changed periodless setting, 7 when it rejected a statement, 130 when
++    interrupted (Ctrl-C, :func:`_interrupted`).
+     Arguments argparse refuses raise ``SystemExit(2)``. Descriptor 1 is left pointing
+     at standard error, or at os.devnull if that is closed (:func:`_stdout_kept`).
+     """
+diff --git a/src/autobook/pipeline/admission.py b/src/autobook/pipeline/admission.py
+index ca37c69..671b0d5 100644
+--- a/src/autobook/pipeline/admission.py
++++ b/src/autobook/pipeline/admission.py
+@@ -11,25 +11,31 @@ cannot be read after all others), each against staging as the files before it le
+ it. A file already **admitted** is skipped on its checksum; a file **rejected** is
+ judged again from the start. Every file that is not skipped is also scanned, whatever
+ else rejects it, for cash correction markers and conflicting closing balances, and the
+-holds they raise are recorded (section 5, "One statement per file").
+-
+-What this milestone builds, and what it deliberately rejects instead (decisions D1 and
+-D3 of #160, split of #30):
+-
+-* every reason of section 5 that needs one statement, the configuration and the ledger;
+-* the balance check by chaining, with its record (``passed`` and its anchor, or
+-  ``not_possible`` and the first reason that applies);
+-* **D1:** a statement that shares a covered day with an admitted statement of its source
+-  is rejected ("overlaps an admitted statement"), and so is one repeating a staged
+-  bank ID, or one whose ``(checksum, ordinal)`` key a source with changed ``ids``
+-  staged as a bank ID ("line key already staged") — all fail closed and are checked
+-  again on the next handover;
+-* a statement whose covered days end before the latest an admitted statement of its
+-  source covers in a currency it carries, a statement whose closing balance is dated
+-  after its period end, and a statement of a ``periodless`` source, are rejected; there
+-  is no retry within a call. Later work lifts these. So no statement is admitted with
+-  a balance check recorded ``not_possible``/``uncovered_day``: an uncovered day fails
+-  closed ("previous statement not admitted").
++holds they raise are recorded (section 5, "One statement per file"). A file rejected as
++a missing statement is tried again after the others, until a pass admits none.
++
++The balance chain of section 5:
++
++* a statement may arrive before an earlier one of its source: every admitted statement
++  whose balance check the newcomer changes is checked again, and its record overwritten
++  in the transaction that admits the newcomer. A check that lacks a covered day is
++  recorded ``not_possible``/``uncovered_day``;
++* **the pair rule:** any two end-of-day closing balances of the source and currency
++  with every day between them covered must agree with the lines on those days, or the
++  statement that would complete them is rejected and the source held. A rejected file
++  has its closing balances compared with the admitted ones the same way, over admitted
++  coverage alone;
++* a **periodless** source's statements chain one after another instead, each from its
++  predecessor's closing balance; its first call admits all its files or none. A source's
++  periodless setting cannot change once it has an admitted statement
++  (:class:`GateRefused`).
++
++What is rejected instead of resolved (decisions D1 and D3 of #160, split of #30): a
++statement that shares a covered day with an admitted statement of its source ("overlaps
++an admitted statement"), and one repeating a staged bank ID, or one whose ``(checksum,
++ordinal)`` key a source with changed ``ids`` staged as a bank ID ("line key already
++staged"). All fail closed and are checked again on the next handover. There is no
++declared gap, no ledger seeding and no chain restart.
+ 
+ A reason is fixed text. It never holds a memo, a name, an account or institution ID,
+ an amount or a path, so it can be recorded and shown as it is.
+@@ -42,6 +48,8 @@ from __future__ import annotations
+ 
+ import datetime
+ import hashlib
++import itertools
++from bisect import bisect_left, bisect_right
+ from collections.abc import Sequence
+ from dataclasses import dataclass
+ from typing import Final, Literal
+@@ -50,9 +58,9 @@ from autobook import staging
+ from autobook.config import Config, Source
+ from autobook.contracts import CoaAccount, CoaContract
+ from autobook.pipeline import statement_source as ofx
+-from autobook.staging import AdmittedStatement, StagedLine, Store
++from autobook.staging import AdmittedStatement, BalanceCheck, StagedLine, Store
+ 
+-__all__ = ["Handed", "Outcome", "admit_statements"]
++__all__ = ["GateRefused", "Handed", "Outcome", "admit_statements"]
+ 
+ # The separator of an account's path in staging; the ledger's own (``reader.SEPARATOR``).
+ _SEPARATOR: Final = ":"
+@@ -76,19 +84,24 @@ PERIOD_MISSING: Final = "period missing"
+ INTRADAY: Final = "intraday cutoff not supported"
+ PERIOD_REVERSED: Final = "period ends before it starts"
+ BALANCE_BEFORE_PERIOD: Final = "closing balance dated before the period starts"
+-BALANCE_AFTER_PERIOD: Final = "closing balance after period end not supported yet"
+ LINE_AFTER_CUTOFF: Final = "line dated after the period end or the closing balance"
+ LINE_BEFORE_PERIOD: Final = "line dated before the period starts"
+ BANK_ID_MISSING: Final = "bank ID missing"
+ BANK_ID_DUPLICATE: Final = "duplicate bank ID in the statement"
+-PERIODLESS: Final = "periodless sources not supported yet"
+ OVERLAP: Final = "overlaps an admitted statement"
+ BANK_ID_STAGED: Final = "bank ID already staged"
+ LINE_KEY_STAGED: Final = "line key already staged"
+-EARLIER: Final = "earlier than an admitted statement"
+ CONFLICTING_BALANCE: Final = "conflicting closing balance"
+ MISSING_STATEMENT: Final = "previous statement not admitted"
+ NOT_RECONCILED: Final = "lines do not reconcile with the previous statement's closing balance"
++DOES_NOT_RECONCILE: Final = "does not reconcile with an admitted statement"
++PERIODLESS_CURRENCIES: Final = "periodless source configured with more than one currency"
++PERIODLESS_NO_BALANCE: Final = "periodless statement without an end-of-day closing balance"
++PERIODLESS_DATES: Final = "periodless statement dates not as the profile writes them"
++PERIODLESS_OTHER_CURRENCY: Final = "currency differs from the periodless chain's"
++PERIODLESS_ORDER: Final = "periodless statement out of order"
++PERIODLESS_EARLY_LINE: Final = "line before the previous statement's closing date"
++PERIODLESS_UNLINKED: Final = "previous statement not admitted, or lines do not reconcile"
+ 
+ _END_OF_DAY: Final = (None, "000000", "235959")
+ _DAY: Final = datetime.timedelta(days=1)
+@@ -114,13 +127,20 @@ class Outcome:
+     checksum: str
+     status: Status
+     reason: str | None = None  # fixed text, for a rejection
+-    detail: str | None = None  # positions only, never a path or a value
++    # Argument positions or statement checksums only, never a path or a value.
++    detail: str | None = None
++
++
++class GateRefused(Exception):
++    """The run is refused before any file is judged, and nothing is to be recorded; the
++    text is safe to show (it names a position in the configuration, no value)."""
+ 
+ 
+ class _Reject(Exception):
+-    def __init__(self, reason: str) -> None:
++    def __init__(self, reason: str, detail: str | None = None) -> None:
+         super().__init__(reason)
+         self.reason = reason
++        self.detail = detail
+ 
+ 
+ @dataclass
+@@ -140,7 +160,10 @@ def admit_statements(
+ 
+     The caller holds the store's transaction (:meth:`Store.transaction`): a statement
+     is staged by one write, and the call's decisions are committed once, or not at all.
++    Raises :class:`GateRefused`, having written nothing, where a source's periodless
++    setting is not the one its admitted statements record.
+     """
++    _same_modes(store, config)
+     groups: dict[str, _Group] = {}
+     for handed in files:
+         checksum = hashlib.sha256(handed.data).hexdigest()
+@@ -159,8 +182,15 @@ def admit_statements(
+             group.refused = exc
+         todo.append(group)
+ 
+-    for group in sorted(todo, key=_order):
++    ordered = sorted(todo, key=_order)
++    # The periodless sources whose chain this call would start.
++    starting = {
++        _name(s) for s in config.sources if s.periodless and not store.admitted(_name(s))
++    }
++    for group in ordered:
+         decided[group.checksum] = _judge(store, config, coa, group)
++    _retry(store, config, coa, ordered, decided)
++    _all_or_none(store, config, ordered, decided, starting)
+ 
+     outcomes = []
+     for group in groups.values():
+@@ -205,22 +235,111 @@ def _closing_day(statement: ofx.Statement) -> datetime.date | None:
+     return None if balance is None else balance.day
+ 
+ 
++# --- the call -------------------------------------------------------------------------
++
++
++def _same_modes(store: Store, config: Config) -> None:
++    """The part of the version gate (section 9.3) that no trial revalidates: a source's
++    periodless setting is the one its admitted statements record. A source the
++    configuration no longer maps is not compared."""
++    recorded = store.periodless_modes()
++    for position, source in enumerate(config.sources, 1):
++        modes = recorded.get(_name(source))
++        if modes and modes != {source.periodless}:
++            raise GateRefused(
++                f"[[sources]] {position}: periodless differs from the setting its admitted "
++                "statements were admitted with, and a chain is not restarted"
++            )
++
++
++def _retry(
++    store: Store,
++    config: Config,
++    coa: CoaContract,
++    ordered: list[_Group],
++    decided: dict[str, Outcome],
++) -> None:
++    """A file rejected only as a missing statement is tried again after the others, until
++    a pass admits none (section 5), so it is not rejected for coverage a later file of
++    the call supplies."""
++    admitted = True
++    while admitted:
++        admitted = False
++        for group in ordered:
++            if decided[group.checksum].reason == MISSING_STATEMENT:
++                decided[group.checksum] = _judge(store, config, coa, group)
++                admitted = admitted or decided[group.checksum].status == "admitted"
++
++
++def _all_or_none(
++    store: Store,
++    config: Config,
++    ordered: list[_Group],
++    decided: dict[str, Outcome],
++    starting: set[str],
++) -> None:
++    """A periodless source with no admitted statement starts its chain only from a call
++    in which all its files are admitted (section 5). A rejected file attributed to no
++    single source could be any of theirs, so it starts none. What is withdrawn takes
++    with it the holds raised only against it; a rejected file keeps its own reason."""
++    failed = {
++        _attributed(config, group)
++        for group in ordered
++        if decided[group.checksum].status == "rejected"
++    }
++    discarded = starting if None in failed else starting & failed
++    for group in ordered:
++        if decided[group.checksum].status != "admitted":
++            continue
++        statement = _parsed(group)
++        source = _source(config, statement)
++        if _name(source) in discarded:
++            store.withdraw(group.checksum)
++            _record_rejection(store, group, _Known(source, statement), MISSING_STATEMENT)
++            _scan_covered(store, config, _scanned(group), group.checksum)
++            decided[group.checksum] = Outcome(0, group.checksum, "rejected", MISSING_STATEMENT)
++
++
++def _attributed(config: Config, group: _Group) -> str | None:
++    """The one source a file belongs to, or None: a file that does not parse, whose
++    identity is not configured (or is configured twice), or that holds statements of
++    several. An investment statement belongs to no source, so a file holding one is
++    attributed to none, whatever cash statements it also holds."""
++    if group.refused is None:
++        identities: list[ofx.Identity | None] = [_parsed(group).identity]
++    elif group.refused.reason == ofx.MULTIPLE and not group.refused.investment:
++        identities = [item.identity for item in group.refused.scanned]
++    else:
++        return None
++    names: set[str] = set()
++    for identity in identities:
++        matches = [s for s in config.sources if identity is not None and s.matches(identity)]
++        if len(matches) != 1:
++            return None
++        names.add(_name(matches[0]))
++    return names.pop() if len(names) == 1 else None
++
++
+ # --- one file -------------------------------------------------------------------------
+ 
+ 
+ def _judge(store: Store, config: Config, coa: CoaContract, group: _Group) -> Outcome:
+-    scanned = group.refused.scanned if group.refused else (ofx.scan(_parsed(group)),)
++    scanned = _scanned(group)
+     conflict = _scan(store, config, scanned, group.checksum)
+     known = _Known()
+     try:
+         _merged(group)
+         if group.refused is not None:
+             raise _Reject(group.refused.reason)
+-        admitted, lines = _statement(store, config, coa, group, known, conflict)
++        admitted, lines, rechecks = _statement(store, config, coa, group, known, conflict)
+     except _Reject as exc:
+         _record_rejection(store, group, known, exc.reason)
+-        return Outcome(0, group.checksum, "rejected", exc.reason, _detail(group, exc.reason))
++        _scan_covered(store, config, scanned, group.checksum)
++        detail = exc.detail or _detail(group, exc.reason)
++        return Outcome(0, group.checksum, "rejected", exc.reason, detail)
+     store.admit(admitted, lines)
++    for checksum, recorded in rechecks:
++        store.recheck(checksum, recorded)
+     return Outcome(0, group.checksum, "admitted")
+ 
+ 
+@@ -229,6 +348,11 @@ def _parsed(group: _Group) -> ofx.Statement:
+     return group.parsed
+ 
+ 
++def _scanned(group: _Group) -> tuple[ofx.Scanned, ...]:
++    """What the file yields for the hold scan, whether or not it parses."""
++    return group.refused.scanned if group.refused else (ofx.scan(_parsed(group)),)
++
++
+ @dataclass
+ class _Known:
+     """What was established about the file before it was rejected; it is recorded too."""
+@@ -278,7 +402,8 @@ def _scan(
+     store: Store, config: Config, scanned: tuple[ofx.Scanned, ...], checksum: str
+ ) -> bool:
+     """Record the holds this file raises, whatever else rejects it; whether one of its
+-    closing balances conflicts with an admitted one.
++    closing balances conflicts with an admitted one of the same date. (A rejected file
++    is compared with those of other dates too, by :func:`_scan_covered`.)
+ 
+     However many statements the file holds, staging is read a bounded number of times:
+     the sources of the admitted identities once, and the admitted statements of each
+@@ -333,6 +458,211 @@ def _by_closing(
+     return found
+ 
+ 
++def _scan_covered(
++    store: Store, config: Config, scanned: tuple[ofx.Scanned, ...], checksum: str
++) -> None:
++    """The rest of the scan of a rejected file: each of its end-of-day closing balances
++    against the admitted ones dated on other days, where admitted statements alone cover
++    every day between them, by the pair rule (section 5, *Conflicting balances*). Not for
++    a periodless source, whose chained days are inferred.
++
++    As :func:`_scan`, it reads staging a bounded number of times however many statements
++    the file holds, makes one view of a source per currency its balances are in, and
++    writes each hold once."""
++    holds: dict[tuple[str, str], None] = {}  # identity, the other statement
++    admitted: dict[str, set[str]] | None = None
++    sources: dict[str, list[str]] = {}  # of each identity, by its text
++    views: dict[str, dict[str, _View]] = {}  # of each source, by currency
++    for item in scanned:
++        if item.identity is None or not item.closings:
++            continue
++        identity = item.identity.text()
++        if identity not in sources:
++            if admitted is None:
++                admitted = store.admitted_identities()
++            sources[identity] = _sources_of(config, item.identity, admitted)
++        for source in sources[identity]:
++            if source not in views:
++                rows = store.admitted(source)
++                chained = any(row.periodless for row in rows)
++                parts = [] if chained else _parts(rows, store.staged_lines(source))
++                views[source] = _views(parts)
++            for closing in item.closings:
++                view = views[source].get(closing.currency)
++                if view is None:
++                    continue
++                other = view.contradicting(closing.day, closing.amount)
++                if other is not None:
++                    holds[(identity, other.checksum)] = None
++    for identity, other_checksum in holds:
++        store.hold("balance_conflict", checksum, identity, (checksum, other_checksum))
++
++
++# --- the chain ------------------------------------------------------------------------
++
++
++@dataclass(frozen=True)
++class _Part:
++    """A statement as the chain sees it: an admitted one, or the one being judged."""
++
++    checksum: str
++    first: datetime.date  # the first and the last day it covers
++    last: datetime.date
++    carries: frozenset[str]  # the currencies it covers those days in
++    currency: str | None  # of its balances with a usable date
++    closing: int | None  # integer cents
++    day: datetime.date | None  # the closing balance's
++    lines: Sequence[tuple[datetime.date, str, int]]  # day, currency, cents
++
++
++def _parts(
++    rows: list[staging.StatementRow],
++    lines: dict[str, list[tuple[datetime.date, str, int]]],
++) -> list[_Part]:
++    """The admitted statements of ``rows`` as the chain sees them, in the same order."""
++    parts = []
++    for row in rows:
++        first, last = row.coverage_start, row.coverage_end
++        assert first is not None  # noqa: S101 - every admitted statement covers days
++        assert last is not None  # noqa: S101
++        parts.append(
++            _Part(
++                row.checksum,
++                first,
++                last,
++                frozenset(c for c in (row.statement_currency, row.balance_currency) if c),
++                row.balance_currency,
++                row.closing_balance,
++                row.closing_balance_date,
++                lines.get(row.checksum, []),
++            )
++        )
++    return parts
++
++
++class _View:
++    """One currency of one source: the days the statements carrying it cover, their
++    lines in it (a statement that only observes it contributes neither), and the dated
++    closing balances in it, in date order.
++
++    Days are counted as ordinals, so the day after the last of the calendar is a number
++    like any other. Sums are Python integers, which do not overflow."""
++
++    def __init__(self, parts: Sequence[_Part], currency: str) -> None:
++        carrying = [p for p in parts if currency in p.carries]
++        runs: list[tuple[int, int]] = []  # maximal runs of covered days
++        for first, last in sorted((p.first.toordinal(), p.last.toordinal()) for p in carrying):
++            if runs and first <= runs[-1][1] + 1:
++                runs[-1] = (runs[-1][0], max(runs[-1][1], last))
++            else:
++                runs.append((first, last))
++        self._runs = runs
++        lines = sorted(
++            (day.toordinal(), amount)
++            for p in carrying
++            for day, in_currency, amount in p.lines
++            if in_currency == currency
++        )
++        self._days = [day for day, _ in lines]
++        self._sums = list(itertools.accumulate((a for _, a in lines), initial=0))
++        # (day, closing balance, statement), for every statement that states one dated
++        self.stated = sorted(
++            (
++                (p.day.toordinal(), p.closing, p)
++                for p in carrying
++                if p.currency == currency and p.closing is not None and p.day is not None
++            ),
++            key=lambda s: (s[0], s[2].checksum),
++        )
++        self._stated_days = [day for day, _, _ in self.stated]
++        # Those whose statement covers the day it dates them: only these anchor a check
++        # (one dated after its statement's period never does).
++        self._anchors = [s for s in self.stated if s[0] <= s[2].last.toordinal()]
++        self._anchor_days = [day for day, _, _ in self._anchors]
++
++    def anchor(self, first: datetime.date) -> tuple[int, int, _Part] | None:
++        """The latest balance that can open a check of a statement starting ``first``."""
++        found = bisect_left(self._anchor_days, first.toordinal())
++        return self._anchors[found - 1] if found else None
++
++    def covered(self, after: int, through: int) -> bool:
++        """Whether every day after ``after`` through ``through`` is covered."""
++        if after >= through:
++            return True
++        at = bisect_right(self._runs, after + 1, key=lambda run: run[0]) - 1
++        return at >= 0 and through <= self._runs[at][1]
++
++    def total(self, after: int, through: int) -> int:
++        """The sum of the lines dated after ``after`` through ``through``."""
++        low = bisect_left(self._days, after + 1)
++        return self._sums[bisect_right(self._days, through)] - self._sums[low]
++
++    def agree(self, earlier: tuple[int, int], later: tuple[int, int]) -> bool:
++        """Whether two balances, each (day, amount), differ by the lines between them."""
++        return later[1] - earlier[1] == self.total(earlier[0], later[0])
++
++    def disagreeing(self) -> list[tuple[_Part, _Part]]:
++        """The pairs of neighbouring balances that are covered between and do not agree.
++
++        Neighbours are enough: two balances further apart are covered between only if
++        every neighbouring pair between them is, and agree if all of those do."""
++        return [
++            (one[2], other[2])
++            for one, other in itertools.pairwise(self.stated)
++            if self.covered(one[0], other[0]) and not self.agree(one[:2], other[:2])
++        ]
++
++    def contradicting(self, day: datetime.date, amount: int) -> _Part | None:
++        """The statement whose balance, covered between, a balance of ``amount`` on
++        ``day`` does not agree with; None if there is none.
++
++        Only the nearest balance on either side is compared, the earlier first: the
++        admitted ones agree among themselves. Balances of the same day are the same-date
++        comparison's."""
++        at = day.toordinal()
++        found = bisect_left(self._stated_days, at)
++        later = self.stated[found] if found < len(self.stated) else None
++        if later is not None and later[0] == at:
++            return None
++        if found:
++            earlier = self.stated[found - 1]
++            if self.covered(earlier[0], at):
++                return None if self.agree(earlier[:2], (at, amount)) else earlier[2]
++        if later is not None and self.covered(at, later[0]):
++            return None if self.agree((at, amount), later[:2]) else later[2]
++        return None
++
++
++def _views(parts: Sequence[_Part]) -> dict[str, _View]:
++    """One view for each currency a balance of ``parts`` is in."""
++    return {c: _View(parts, c) for c in sorted({p.currency for p in parts if p.currency})}
++
++
++def _check(part: _Part, views: dict[str, _View]) -> BalanceCheck | None:
++    """The balance check by chaining (section 5) as it runs now: its record, or None if
++    it fails.
++
++    The opening balance is the latest end-of-day closing balance in the statement's
++    balance currency, of a statement that covers its own as-of day, dated before this
++    one's period; every day after it through this balance's date must be covered, and
++    the lines on those days must sum to closing minus opening."""
++    if part.closing is None:
++        return BalanceCheck("not_possible", "no_closing_balance")
++    if part.day is None or part.currency is None:
++        return BalanceCheck("not_possible", "undated_balance")
++    view = views[part.currency]
++    found = view.anchor(part.first)
++    if found is None:
++        return BalanceCheck("not_possible", "no_predecessor")
++    day, opening, anchor = found
++    through = part.day.toordinal()
++    if not view.covered(day, through):
++        return BalanceCheck("not_possible", "uncovered_day")
++    if not view.agree((day, opening), (through, part.closing)):
++        return None
++    return BalanceCheck("passed", None, anchor.checksum, opening)
++
++
+ # --- the statement --------------------------------------------------------------------
+ 
+ 
+@@ -347,7 +677,9 @@ def _statement(
+     group: _Group,
+     known: _Known,
+     conflict: bool,
+-) -> tuple[AdmittedStatement, list[StagedLine]]:
++) -> tuple[AdmittedStatement, list[StagedLine], list[tuple[str, BalanceCheck]]]:
++    """The statement to stage, its lines, and the records of the admitted statements it
++    changes; or :class:`_Reject`."""
+     statement = _parsed(group)
+     known.statement = statement
+     source = _source(config, statement)
+@@ -370,23 +702,27 @@ def _statement(
+     if source.ids == "bank":
+         _bank_ids(statement)
+     if source.periodless:
+-        raise _Reject(PERIODLESS)
++        _periodless_shape(source, statement, start, end)
+ 
+-    # A conflicting closing balance is dated on a day the admitted statement covers,
+-    # and so always shares a covered day with it: judged before the overlap, or its
+-    # reason could never be given.
++    # Judged before the chain: a statement with a conflicting balance would mostly
++    # share a covered day with the admitted one, or not come after it, and its reason
++    # could then never be given.
+     if conflict:
+         raise _Reject(CONFLICTING_BALANCE)
+     admitted = store.admitted(name)
+-    _overlap(store, group.checksum, source, statement, admitted, start, cutoff)
+-    latest = _latest_covered(statement, admitted)
+-    if any(cutoff < day for day in latest.values()):
+-        raise _Reject(EARLIER)
+-    if any(start - day > _DAY for day in latest.values()):
+-        raise _Reject(MISSING_STATEMENT)
+-
+-    check, reason, anchor, opening = _balance_check(store, name, statement, start, admitted)
+-    currency = statement.curdef or ""
++    rechecks: list[tuple[str, BalanceCheck]] = []
++    if source.periodless:
++        covers_from, recorded = _periodless_link(
++            store, group.checksum, source, statement, admitted, start
++        )
++    else:
++        _overlap(admitted, start, cutoff)
++        _new_keys(store, group.checksum, source, statement)
++        _missing(statement, admitted, start)
++        covers_from = start
++        recorded, rechecks = _chain(
++            store, group.checksum, name, statement, admitted, (start, cutoff)
++        )
+     balance = _closing(statement)
+     row = AdmittedStatement(
+         checksum=group.checksum,
+@@ -395,17 +731,16 @@ def _statement(
+         original=handed.original,
+         period_start=start,
+         period_end=end,
+-        opening_balance=opening,
++        periodless=source.periodless,
++        coverage_start=covers_from,
+         closing_balance=None if balance is None else balance.amount,
+         balance_currency=next(iter(_dated_currencies(statement)), None),
+         closing_balance_date=_balance_day(balance),
+         identity=statement.identity.text(),
+-        currency=currency,
+-        check=check,
+-        check_reason=reason,
+-        anchor=anchor,
++        currency=statement.curdef or "",
++        recorded=recorded,
+     )
+-    return row, _staged(group.checksum, source, statement)
++    return row, _staged(group.checksum, source, statement), rechecks
+ 
+ 
+ def _source(config: Config, statement: ofx.Statement) -> Source:
+@@ -457,23 +792,6 @@ def _carries(row: staging.StatementRow, currency: str) -> bool:
+     return currency in (row.statement_currency, row.balance_currency)
+ 
+ 
+-def _latest_covered(
+-    statement: ofx.Statement, admitted: list[staging.StatementRow]
+-) -> dict[str, datetime.date]:
+-    """For each currency the statement carries, the latest day admitted statements of
+-    the source carrying it cover (a currency none of them carries is left out)."""
+-    latest: dict[str, datetime.date] = {}
+-    for currency in sorted(_carried(statement)):
+-        days = [
+-            r.coverage_end
+-            for r in admitted
+-            if r.coverage_end is not None and _carries(r, currency)
+-        ]
+-        if days:
+-            latest[currency] = max(days)
+-    return latest
+-
+-
+ def _content(statement: ofx.Statement) -> None:
+     """What the statement states about itself: balances, lines, amounts, currencies."""
+     if len(_stated_currencies(statement)) > 1:
+@@ -550,7 +868,8 @@ def _balance_day(balance: ofx.Balance | None) -> datetime.date | None:
+ 
+ def _period(statement: ofx.Statement) -> tuple[datetime.date, datetime.date, datetime.date]:
+     """The period's first and last day, and the last day the statement covers (the
+-    earlier of its end and its closing balance's date)."""
++    earlier of its end and its closing balance's date; the balance may be dated later,
++    and the days after the period are then covered by this statement no more)."""
+     first, last = statement.start, statement.end
+     if first is None or first.day is None or last is None or last.day is None:
+         raise _Reject(PERIOD_MISSING)
+@@ -573,11 +892,7 @@ def _period(statement: ofx.Statement) -> tuple[datetime.date, datetime.date, dat
+     day = _balance_day(_closing(statement))
+     if day is not None and day < first.day:
+         raise _Reject(BALANCE_BEFORE_PERIOD)
+-    if day is not None and day > last.day:
+-        # Its days after the period would be covered by no statement (section 5's
+-        # `uncovered_day`); until that is built, fail closed, checked on every handover.
+-        raise _Reject(BALANCE_AFTER_PERIOD)
+-    return first.day, last.day, last.day if day is None else day
++    return first.day, last.day, last.day if day is None else min(day, last.day)
+ 
+ 
+ def _lines_inside(
+@@ -599,24 +914,22 @@ def _bank_ids(statement: ofx.Statement) -> None:
+ 
+ 
+ def _overlap(
+-    store: Store,
+-    checksum: str,
+-    source: Source,
+-    statement: ofx.Statement,
+-    admitted: list[staging.StatementRow],
+-    start: datetime.date,
+-    cutoff: datetime.date,
++    admitted: list[staging.StatementRow], start: datetime.date, cutoff: datetime.date
+ ) -> None:
+-    """D1: a shared covered day, or a line key already staged, rejects (fail closed).
++    """D1: a covered day shared with an admitted statement rejects (fail closed)."""
++    for row in admitted:
++        first, last = row.coverage_start, row.coverage_end
++        if first is not None and last is not None and first <= cutoff and start <= last:
++            raise _Reject(OVERLAP)
++
++
++def _new_keys(store: Store, checksum: str, source: Source, statement: ofx.Statement) -> None:
++    """D1: a line key already staged rejects (fail closed).
+ 
+     Every key the statement would stage is looked for, a bank ID and a ``(checksum,
+     ordinal)`` alike: both kinds share the source's keys, so a source whose ``ids``
+     changed can meet a staged key of the other kind (a bank ID written as another
+     file's checksum and ordinal). That is one file's rejection, never a failed write."""
+-    for row in admitted:
+-        first, last = row.coverage_start, row.coverage_end
+-        if first is not None and last is not None and first <= cutoff and start <= last:
+-            raise _Reject(OVERLAP)
+     keys = [
+         _key(checksum, source, ordinal, line) for ordinal, line in enumerate(statement.lines)
+     ]
+@@ -624,72 +937,126 @@ def _overlap(
+         raise _Reject(BANK_ID_STAGED if source.ids == "bank" else LINE_KEY_STAGED)
+ 
+ 
+-def _covered(
+-    first: datetime.date, last: datetime.date, rows: list[staging.StatementRow]
+-) -> bool:
+-    """Whether every day from ``first`` to ``last`` is covered by one of ``rows``."""
+-    reached = first
+-    spans = sorted(
+-        (r.coverage_start, r.coverage_end)
+-        for r in rows
+-        if r.coverage_start is not None and r.coverage_end is not None
+-    )
+-    for begin, finish in spans:
+-        if begin > reached:
+-            break
+-        reached = max(reached, finish + _DAY)
+-    return reached > last
++def _missing(
++    statement: ofx.Statement, admitted: list[staging.StatementRow], start: datetime.date
++) -> None:
++    """A missing statement (section 5): in each currency the statement carries, a day
++    nothing covers between the latest earlier day admitted statements of the source
++    cover in it and the first day this one covers. No admitted statement shares a day
++    with this one by now (D1)."""
++    for currency in _carried(statement):
++        earlier = [
++            r.coverage_end
++            for r in admitted
++            if r.coverage_end is not None and r.coverage_end < start and _carries(r, currency)
++        ]
++        if earlier and start - max(earlier) > _DAY:
++            raise _Reject(MISSING_STATEMENT)
+ 
+ 
+-def _balance_check(
++def _chain(
+     store: Store,
++    checksum: str,
+     name: str,
+     statement: ofx.Statement,
+-    start: datetime.date,
+     admitted: list[staging.StatementRow],
+-) -> tuple[str, str | None, str | None, int | None]:
+-    """The balance check by chaining (section 5): ``(check, reason, anchor, opening)``.
+-
+-    The opening balance is the latest end-of-day closing balance of an admitted
+-    statement of the source and balance currency that covers its own day and is dated
+-    before this statement's period; every day between must be covered; the lines over
+-    the interval must sum to closing minus opening, or the statement is rejected. An
+-    uncovered day of the interval rejects it too ("previous statement not admitted"):
+-    this milestone never admits a statement with the check ``uncovered_day``.
+-    """
++    covers: tuple[datetime.date, datetime.date],
++) -> tuple[BalanceCheck, list[tuple[str, BalanceCheck]]]:
++    """The balance check, the pair rule and the rechecks (section 5) of a statement of a
++    source that is not periodless: its record, and the changed records of the admitted
++    statements. Raises :class:`_Reject`, having recorded the holds of the pair rule."""
+     balance = _closing(statement)
+-    if balance is None:
+-        return "not_possible", "no_closing_balance", None, None
+-    day = _balance_day(balance)
+-    if day is None or balance.amount is None:
+-        return "not_possible", "undated_balance", None, None
+-    currency = balance.currency or ""
+-    anchors = [
+-        r
+-        for r in admitted
+-        if r.balance_currency == currency
+-        and r.closing_balance is not None
+-        and r.closing_balance_date is not None
+-        and r.coverage_end is not None
+-        and r.closing_balance_date <= r.coverage_end
+-        and r.closing_balance_date < start
+-    ]
+-    if not anchors:
+-        return "not_possible", "no_predecessor", None, None
+-    anchor = max(anchors, key=lambda r: r.closing_balance_date or datetime.date.min)
+-    assert anchor.closing_balance_date is not None  # noqa: S101 - filtered above
+-    assert anchor.closing_balance is not None  # noqa: S101
+-    carrying = [r for r in admitted if _carries(r, currency)]
+-    first = anchor.closing_balance_date + _DAY
+-    if not _covered(first, start - _DAY, carrying):
+-        # The gap rule above leaves no such day in a currency this statement carries;
+-        # should one remain, it fails closed rather than admit an unchecked statement.
+-        raise _Reject(MISSING_STATEMENT)
+-    own = sum(line.amount or 0 for line in statement.lines if line.currency == currency)
+-    between = store.staged_sum(name, currency, first, start - _DAY) if first < start else 0
+-    if anchor.closing_balance + between + own != balance.amount:
++    new = _Part(
++        checksum,
++        *covers,
++        frozenset(_carried(statement)),
++        next(iter(_dated_currencies(statement)), None),
++        None if balance is None else balance.amount,
++        _balance_day(balance),
++        [
++            (line.posted, line.currency, line.amount)
++            for line in statement.lines
++            if line.posted is not None and line.currency and line.amount is not None
++        ],
++    )
++    old = _parts(admitted, store.staged_lines(name))
++    views = _views([*old, new])
++
++    # The statement's own check first: its failure is a rejection without a hold, since
++    # a missing or omitted line is the likely cause, and nothing else is evaluated.
++    recorded = _check(new, views)
++    if recorded is None:
+         raise _Reject(NOT_RECONCILED)
+-    return "passed", None, anchor.checksum, anchor.closing_balance
++    # Every pair, with this statement's coverage tentatively in. A recheck that fails is
++    # such a pair, its anchor's balance and its own.
++    failed = [pair for view in views.values() for pair in view.disagreeing()]
++    if failed:
++        identity = statement.identity.text()
++        for one, other in failed:
++            store.hold("balance_conflict", checksum, identity, (one.checksum, other.checksum))
++        named = sorted({p.checksum for pair in failed for p in pair} - {checksum})
++        noun = "statement" if len(named) == 1 else "statements"
++        raise _Reject(DOES_NOT_RECONCILE, f"{noun} {', '.join(named)}")
++    rechecks = []
++    for row, part in zip(admitted, old, strict=True):  # in date order
++        again = _check(part, views)
++        assert again is not None  # noqa: S101 - its pair is among those that agree
++        if again != row.recorded:
++            rechecks.append((row.checksum, again))
++    return recorded, rechecks
++
++
++def _periodless_shape(
++    source: Source, statement: ofx.Statement, start: datetime.date, end: datetime.date
++) -> None:
++    """What every statement of a periodless source must be (sections 4.6 rule 3 and 5):
++    one currency, an end-of-day closing balance, ``DTEND`` equal to its ``DTASOF``, and
++    ``DTSTART`` the earliest line's date, or without lines that same date. A time of day
++    is refused before this, and so is a line in a currency the source does not list."""
++    if len(source.currencies) != 1:
++        raise _Reject(PERIODLESS_CURRENCIES)
++    day = _balance_day(_closing(statement))
++    if day is None:
++        raise _Reject(PERIODLESS_NO_BALANCE)
++    first = min((line.posted for line in statement.lines if line.posted), default=end)
++    if day != end or start != first:
++        raise _Reject(PERIODLESS_DATES)
++
++
++def _periodless_link(
++    store: Store,
++    checksum: str,
++    source: Source,
++    statement: ofx.Statement,
++    admitted: list[staging.StatementRow],
++    start: datetime.date,
++) -> tuple[datetime.date, BalanceCheck]:
++    """Chain a periodless statement onto its source's latest (section 5, *A periodless
++    source*): the first day it covers, and its record. The source's first statement
++    covers its own period and has no predecessor. A failure raises no hold: a missing
++    statement is the likely cause."""
++    balance = _closing(statement)
++    assert balance is not None  # noqa: S101 - checked by _periodless_shape
++    closes = balance.day
++    assert closes is not None  # noqa: S101
++    assert balance.amount is not None  # noqa: S101
++    if not admitted:
++        _new_keys(store, checksum, source, statement)
++        return start, BalanceCheck("not_possible", "no_predecessor")
++    previous = max(admitted, key=lambda r: r.closing_balance_date or datetime.date.min)
++    after, opening = previous.closing_balance_date, previous.closing_balance
++    assert after is not None  # noqa: S101 - every periodless statement has a dated balance
++    assert opening is not None  # noqa: S101
++    if previous.balance_currency != balance.currency:
++        raise _Reject(PERIODLESS_OTHER_CURRENCY)
++    if closes <= after:
++        raise _Reject(PERIODLESS_ORDER)
++    if any(line.posted is not None and line.posted <= after for line in statement.lines):
++        raise _Reject(PERIODLESS_EARLY_LINE)
++    _new_keys(store, checksum, source, statement)
++    if opening + sum(line.amount or 0 for line in statement.lines) != balance.amount:
++        raise _Reject(PERIODLESS_UNLINKED)
++    return after + _DAY, BalanceCheck("passed", None, previous.checksum, opening)
+ 
+ 
+ def _key(checksum: str, source: Source, ordinal: int, line: ofx.Line) -> str:
+diff --git a/src/autobook/pipeline/statement_source.py b/src/autobook/pipeline/statement_source.py
+index 7083471..fc0284d 100644
+--- a/src/autobook/pipeline/statement_source.py
++++ b/src/autobook/pipeline/statement_source.py
+@@ -451,12 +451,16 @@ class Statement:
+ 
+ class Refused(Exception):
+     """The file is refused whole. ``reason`` is fixed text; ``scanned`` is what the
+-    readable statements yield for the hold scan."""
++    readable statements yield for the hold scan. ``investment`` says the file also holds
++    an investment statement, which ``scanned`` does not list and no source maps."""
+ 
+-    def __init__(self, reason: str, scanned: tuple[Scanned, ...] = ()) -> None:
++    def __init__(
++        self, reason: str, scanned: tuple[Scanned, ...] = (), *, investment: bool = False
++    ) -> None:
+         super().__init__(reason)
+         self.reason = reason
+         self.scanned = scanned
++        self.investment = investment
+ 
+ 
+ # --- the tree -------------------------------------------------------------------------
+@@ -1436,7 +1440,7 @@ def read_statements(data: bytes) -> Statement:
+     if parse.broken or parse.tops != 1 or parse.top != "OFX":
+         raise Refused(NOT_OFX, scanned)
+     if parse.cash + parse.invest > 1:
+-        raise Refused(MULTIPLE, scanned)
++        raise Refused(MULTIPLE, scanned, investment=parse.invest > 0)
+     if parse.invest:
+         raise Refused(INVESTMENT, scanned)
+     if parse.statement is None or parse.misshapen:
+diff --git a/src/autobook/staging.py b/src/autobook/staging.py
+index d13d84c..8daafff 100644
+--- a/src/autobook/staging.py
++++ b/src/autobook/staging.py
+@@ -37,6 +37,7 @@ from typing import Final
+ 
+ __all__ = [
+     "SCHEMA_VERSION",
++    "BalanceCheck",
+     "StatementRow",
+     "Store",
+     "StoreError",
+@@ -104,7 +105,8 @@ CREATE TABLE correction_holds (
+ _SELECT: Final = (
+     "SELECT checksum, source_account, status, reason, period_start, period_end,"
+     " coverage_start, closing_balance, balance_currency, closing_balance_date,"
+-    " statement_currency, ofx_identity, original_checksum FROM statements"
++    " statement_currency, ofx_identity, original_checksum, periodless, balance_check,"
++    " balance_check_reason, balance_anchor, opening_balance FROM statements"
+ )
+ _BY_CHECKSUM: Final = _SELECT + " WHERE checksum = ?"
+ _ADMITTED_OF: Final = (
+@@ -120,6 +122,18 @@ class StoreError(Exception):
+     """The store cannot be used; the text is safe to show (it holds no path or value)."""
+ 
+ 
++@dataclass(frozen=True)
++class BalanceCheck:
++    """How an admitted statement's balance check ended (proposal 0005 section 5,
++    *Recording the check*): ``passed`` with the anchor's checksum and the opening, or
++    ``not_possible`` with its reason. All None for a rejected statement."""
++
++    check: str | None
++    reason: str | None = None
++    anchor: str | None = None
++    opening: int | None = None  # integer cents
++
++
+ @dataclass(frozen=True)
+ class StatementRow:
+     """A row of ``statements``, as read."""
+@@ -137,6 +151,8 @@ class StatementRow:
+     statement_currency: str | None
+     ofx_identity: str | None
+     original_checksum: str | None
++    periodless: bool  # the source's mode when it was admitted; False for a rejected one
++    recorded: BalanceCheck
+ 
+     @property
+     def coverage_end(self) -> datetime.date | None:
+@@ -287,22 +303,36 @@ class Store:
+                 found.add(key)
+         return found
+ 
+-    def staged_sum(
+-        self, source: str, currency: str, first: datetime.date, last: datetime.date
+-    ) -> int:
+-        """The sum, in cents, of the lines of admitted statements of the source in
+-        ``currency`` dated from ``first`` to ``last``, each line once.
++    def staged_lines(self, source: str) -> dict[str, list[tuple[datetime.date, str, int]]]:
++        """The lines of the source's admitted statements, under their statement's
++        checksum: each line's day, currency and amount in cents.
+ 
+-        Summed in Python, not by SQLite's ``sum()``: each amount fits its 64 bits, but
+-        their sum need not, and an overflow must not end the call."""
++        The caller sums them in Python, not by SQLite's ``sum()``: each amount fits its 64
++        bits, but their sum need not, and an overflow must not end the call."""
+         rows = self._db.execute(
+-            "SELECT p.amount FROM proposals p WHERE p.source_account = ?"
+-            " AND p.currency = ? AND p.post_date BETWEEN ? AND ?"
++            "SELECT p.statement_checksum, p.post_date, p.currency, p.amount"
++            " FROM proposals p WHERE p.source_account = ?"
+             " AND p.statement_checksum IN (SELECT checksum FROM statements"
+             "  WHERE status = 'admitted' AND source_account = ?)",
+-            (source, currency, first.isoformat(), last.isoformat(), source),
++            (source, source),
+         )
+-        return sum(int(row[0]) for row in rows)
++        found: dict[str, list[tuple[datetime.date, str, int]]] = {}
++        for checksum, day, currency, amount in rows:
++            line = (datetime.date.fromisoformat(day), currency, int(amount))
++            found.setdefault(checksum, []).append(line)
++        return found
++
++    def periodless_modes(self) -> dict[str, set[bool]]:
++        """For each source account with an admitted statement, the ``periodless`` modes
++        its admitted statements record."""
++        found: dict[str, set[bool]] = {}
++        rows = self._db.execute(
++            "SELECT DISTINCT source_account, periodless FROM statements"
++            " WHERE status = 'admitted'"
++        )
++        for source, periodless in rows:
++            found.setdefault(source, set()).add(bool(periodless))
++        return found
+ 
+     def _statements(self, query: str, args: tuple[object, ...]) -> list[StatementRow]:
+         rows = self._db.execute(query, args)
+@@ -321,6 +351,8 @@ class Store:
+                 statement_currency=r[10],
+                 ofx_identity=r[11],
+                 original_checksum=r[12],
++                periodless=bool(r[13]),
++                recorded=BalanceCheck(r[14], r[15], r[16], r[17]),
+             )
+             for r in rows
+         ]
+@@ -374,7 +406,7 @@ class Store:
+             " opening_balance, closing_balance, balance_currency, closing_balance_date,"
+             " ofx_identity, statement_currency, status, reason, admitted_ts, balance_check,"
+             " balance_check_reason, balance_anchor)"
+-            " VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, 'admitted', NULL, ?, ?, ?, ?)",
++            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'admitted', NULL, ?, ?, ?, ?)",
+             (
+                 row.checksum,
+                 row.source,
+@@ -382,17 +414,18 @@ class Store:
+                 row.original,
+                 _text(row.period_start),
+                 _text(row.period_end),
+-                _text(row.period_start),
+-                row.opening_balance,
++                int(row.periodless),
++                _text(row.coverage_start),
++                row.recorded.opening,
+                 row.closing_balance,
+                 row.balance_currency,
+                 _text(row.closing_balance_date),
+                 row.identity,
+                 row.currency,
+                 _now(),
+-                row.check,
+-                row.check_reason,
+-                row.anchor,
++                row.recorded.check,
++                row.recorded.reason,
++                row.recorded.anchor,
+             ),
+         )
+         for ordinal, line in enumerate(lines):
+@@ -419,6 +452,31 @@ class Store:
+                 (row.checksum, ordinal, row.source, line.key),
+             )
+ 
++    def recheck(self, checksum: str, recorded: BalanceCheck) -> None:
++        """Overwrite an admitted statement's record with how its balance check ends now,
++        in the transaction that admits the statement that changed it."""
++        self._db.execute(
++            "UPDATE statements SET balance_check = ?, balance_check_reason = ?,"
++            " balance_anchor = ?, opening_balance = ?"
++            " WHERE checksum = ? AND status = 'admitted'",
++            (recorded.check, recorded.reason, recorded.anchor, recorded.opening, checksum),
++        )
++
++    def withdraw(self, checksum: str) -> None:
++        """Take back an admission this transaction made: the statement's row, its lines,
++        and the holds raised only against it (a periodless source's first call admits all
++        its files or none). The caller records the rejection that replaces it."""
++        self._db.execute("DELETE FROM proposals WHERE statement_checksum = ?", (checksum,))
++        self._db.execute(
++            "DELETE FROM statement_lines WHERE statement_checksum = ?", (checksum,)
++        )
++        self._db.execute("DELETE FROM statements WHERE checksum = ?", (checksum,))
++        self._db.execute(
++            "DELETE FROM correction_holds WHERE kind = 'balance_conflict'"
++            " AND checksum != ? AND instr(balance_checksums, ?) > 0",
++            (checksum, checksum),
++        )
++
+     def hold(
+         self,
+         kind: str,
+@@ -454,15 +512,14 @@ class AdmittedStatement:
+     original: str | None
+     period_start: datetime.date
+     period_end: datetime.date
+-    opening_balance: int | None
++    periodless: bool
++    coverage_start: datetime.date  # the first day it covers (proposal 0005 section 11)
+     closing_balance: int | None
+     balance_currency: str | None  # of the balances with a usable date; None if none has one
+     closing_balance_date: datetime.date | None
+     identity: str
+     currency: str
+-    check: str
+-    check_reason: str | None
+-    anchor: str | None
++    recorded: BalanceCheck
+ 
+ 
+ def _day(text: str | None) -> datetime.date | None:
+diff --git a/tests/test_admission.py b/tests/test_admission.py
+index 5da96cc..39a6467 100644
+--- a/tests/test_admission.py
++++ b/tests/test_admission.py
+@@ -901,12 +901,6 @@ CASES = [
+         file_of(jan(asof="20251231", txns=[])),
+         "closing balance dated before the period starts",
+     ),
+-    Case(
+-        "balance-after-period-end",
+-        file_of(feb(asof="20260301")),
+-        "closing balance after period end not supported yet",
+-        _after(JAN),
+-    ),
+     Case(
+         "correct-action",
+         file_of(jan(txns=[b.Txn("A-1", "20260105", "-1.00", correct_action="DELETE")])),
+@@ -945,15 +939,11 @@ CASES = [
+         _after(JAN_SAVINGS),
+     ),
+     Case(
+-        "earlier-than-admitted",
+-        JAN,
+-        "earlier than an admitted statement",
+-        _after(FEB),
+-    ),
+-    Case(
+-        "periodless",
++        # A periodless source's statement starts at its first line, not at a printed
++        # period's start.
++        "periodless-with-a-printed-period",
+         file_of(jan(bankid="333000", acctid="ACCT-0004")),
+-        "periodless sources not supported yet",
++        "periodless statement dates not as the profile writes them",
+     ),
+     Case(
+         "same-original",
+diff --git a/tests/test_balance_chain.py b/tests/test_balance_chain.py
+new file mode 100644
+index 0000000..e317a04
+--- /dev/null
++++ b/tests/test_balance_chain.py
+@@ -0,0 +1,641 @@
++"""The full balance chain of admission, through ``autobook propose`` (proposal 0005
++sections 5, 9.3 and 11): statements out of order, the pair rule, periodless sources and
++the retry within a call.
++
++The world (ledger, ``config.toml``, store, all in ``tmp_path``) is
++``tests/test_admission.py``'s, and every statement is built by
++``tests/fixtures/synthetic/ofx_builder.py``: everything is invented. Nothing of Autobook
++is imported at module scope.
++"""
++
++from __future__ import annotations
++
++import itertools
++import json
++from typing import Any
++
++import pytest
++
++from tests import test_admission as base
++from tests.fixtures.synthetic import ofx_builder as b
++
++World = base.World
++checksum = base.checksum
++# Assigned, not imported by name: pytest finds the fixtures in this module's namespace.
++world = base.world
++descriptor_1_restored = base.descriptor_1_restored
++
++OVERLAPS = "overlaps an admitted statement"
++MISSING = "previous statement not admitted"
++DOES_NOT_RECONCILE = "does not reconcile with an admitted statement"
++OWN_CHECK = "lines do not reconcile with the previous statement's closing balance"
++CONFLICTING = "conflicting closing balance"
++OUT_OF_ORDER = "periodless statement out of order"
++UNLINKED = "previous statement not admitted, or lines do not reconcile"
++DATES = "periodless statement dates not as the profile writes them"
++NO_BALANCE = "periodless statement without an end-of-day closing balance"
++
++OLD = {"bankid": "333000", "acctid": "ACCT-0004"}  # Assets:Old, periodless
++MULTI = base.MULTI  # Assets:Multi, EUR and USD
++
++
++def line(day: str, amount: str) -> b.Txn:
++    return b.Txn(f"L-{day}-{amount}", day, amount, memo=f"synthetic {day}")
++
++
++def st(start: str, end: str, balance: str | None, *txns: b.Txn, **kw: Any) -> bytes:
++    """A statement of Assets:Checking (or of the account ``kw`` names)."""
++    return b.ofx(b.Stmt(start=start, end=end, balance=balance, txns=list(txns), **kw))
++
++
++def old(*txns: tuple[str, str], closes: str, balance: str | None, **kw: Any) -> bytes:
++    """A statement of the periodless source, with the profile's dates: from its first
++    line (or its closing date) to its closing date."""
++    lines = [line(day, amount) for day, amount in txns]
++    start = kw.pop("start", min((day for day, _ in txns), default=closes))
++    return st(start, closes, balance, *lines, **{**OLD, **kw})
++
++
++JAN = st("20260101", "20260131", "985.00", line("20260105", "-15.00"))
++FEB = st("20260201", "20260228", "965.00", line("20260203", "-20.00"))
++MAR = st("20260301", "20260331", "960.00", line("20260305", "-5.00"))
++
++
++def recorded(world: World, data: bytes) -> tuple[str, str | None, str | None, int | None]:
++    """The record of an admitted statement's balance check."""
++    row = world.statement(data)
++    assert row["status"] == "admitted", row["reason"]
++    return (
++        row["balance_check"],
++        row["balance_check_reason"],
++        row["balance_anchor"],
++        row["opening_balance"],
++    )
++
++
++NO_PREDECESSOR = ("not_possible", "no_predecessor", None, None)
++UNCOVERED = ("not_possible", "uncovered_day", None, None)
++
++
++def passed(anchor: bytes, opening: int) -> tuple[str, None, str, int]:
++    return ("passed", None, checksum(anchor), opening)
++
++
++def reasons(world: World, *files: bytes) -> list[str | None]:
++    """Hand ``files`` over in one call; each one's reason, None for an admitted one."""
++    result = world.propose(*(world.put(f) for f in files), as_json=True)
++    report = json.loads(result.out)
++    assert result.code == (7 if any(r["reason"] for r in report) else 0), result.err
++    for data, entry in zip(files, report, strict=True):
++        row = world.statement(data)
++        assert (row["status"], row["reason"]) == (entry["status"], entry["reason"])
++        if entry["status"] == "rejected":
++            assert world.staged(data) == (0, 0)
++    return [r["reason"] for r in report]
++
++
++def holds(world: World) -> list[tuple[str, str, set[str]]]:
++    """Each hold: its kind, the file that raised it, the statements it names."""
++    return [
++        (h["kind"], h["checksum"], set(filter(None, (h["balance_checksums"] or "").split(","))))
++        for h in world.query("SELECT * FROM correction_holds ORDER BY kind, hold_id")
++    ]
++
++
++def conflict(raiser: bytes, one: bytes, other: bytes) -> tuple[str, str, set[str]]:
++    return ("balance_conflict", checksum(raiser), {checksum(one), checksum(other)})
++
++
++# --- 1. a statement before its predecessor ------------------------------------------------
++
++
++def test_a_predecessor_arriving_later_rewrites_the_check_in_its_own_transaction(
++    world: World,
++) -> None:
++    world.admit(FEB)
++    assert recorded(world, FEB) == NO_PREDECESSOR
++
++    result, executed = base._traced(world, world.put(JAN))
++
++    assert result.code == 0, result.err
++    assert recorded(world, JAN) == NO_PREDECESSOR
++    assert recorded(world, FEB) == passed(JAN, 98500)
++    # One transaction: the admission and the rewritten record are committed together.
++    ends = [s for s in executed if s.startswith(("BEGIN", "COMMIT", "ROLLBACK"))]
++    assert ends == ["BEGIN IMMEDIATE", "COMMIT"]
++    inside = executed[executed.index("BEGIN IMMEDIATE") : executed.index("COMMIT")]
++    assert any(s.startswith("INSERT OR REPLACE INTO statements") for s in inside)
++    assert any(s.startswith("UPDATE statements SET balance_check") for s in inside)
++
++
++def test_the_earlier_statement_stays_admitted_when_a_gap_appears_behind_it(
++    world: World,
++) -> None:
++    world.admit(MAR)
++    assert recorded(world, MAR) == NO_PREDECESSOR
++    world.admit(JAN)  # February is still missing
++    assert recorded(world, JAN) == NO_PREDECESSOR
++    assert recorded(world, MAR) == UNCOVERED
++    assert world.staged(MAR) == (1, 1)
++    world.admit(FEB)
++    assert recorded(world, FEB) == passed(JAN, 98500)
++    assert recorded(world, MAR) == passed(FEB, 96500)
++    assert holds(world) == []
++
++
++@pytest.mark.parametrize("order", list(itertools.permutations([JAN, FEB, MAR])))
++def test_the_order_of_arrival_does_not_change_what_is_admitted_or_recorded(
++    world: World, order: tuple[bytes, ...]
++) -> None:
++    waiting = list(order)
++    for _ in order:  # a rejected file is handed over again
++        waiting = [f for f in waiting if world.propose(world.put(f)).code != 0]
++    assert waiting == []
++    assert [recorded(world, f) for f in (JAN, FEB, MAR)] == [
++        NO_PREDECESSOR,
++        passed(JAN, 98500),
++        passed(FEB, 96500),
++    ]
++
++
++# February's lines up to the 20th, its closing balance dated the 28th: it includes the
++# -5.00 of the 25th, which only the following statement lists.
++LATER_ASOF = st("20260201", "20260220", "960.00", line("20260203", "-20.00"), asof="20260228")
++
++
++def test_a_closing_balance_dated_after_the_period_waits_for_the_days_to_be_covered(
++    world: World,
++) -> None:
++    world.admit(JAN)
++    world.admit(LATER_ASOF)
++    assert recorded(world, LATER_ASOF) == UNCOVERED
++    rest = st(
++        "20260221",
++        "20260331",
++        "959.00",
++        line("20260225", "-5.00"),
++        line("20260305", "-1.00"),
++    )
++    world.admit(rest)
++    assert recorded(world, LATER_ASOF) == passed(JAN, 98500)
++    assert recorded(world, rest) == passed(JAN, 98500)
++
++
++def test_a_balance_dated_after_its_period_anchors_no_later_check(world: World) -> None:
++    # Only 11 to 20 February is not covered. The early statement's balance, dated the
++    # 20th, lies past its own period (1 to 10 February), so it is no anchor: March's
++    # check runs from January and lacks those days.
++    tail = st("20260221", "20260228", None)
++    early = st("20260201", "20260210", "980.00", line("20260205", "-5.00"), asof="20260220")
++    march = st("20260301", "20260331", "979.00", line("20260310", "-1.00"))
++    for data in (tail, JAN, early, march):
++        world.admit(data)
++    assert recorded(world, early) == UNCOVERED
++    assert recorded(world, march) == UNCOVERED
++    assert holds(world) == []
++
++
++def test_a_later_balance_date_lets_no_line_in_after_the_period_end(world: World) -> None:
++    world.admit(JAN)
++    late = st("20260201", "20260220", "960.00", line("20260225", "-25.00"), asof="20260228")
++    assert reasons(world, late) == ["line dated after the period end or the closing balance"]
++
++
++def test_a_recheck_that_fails_rejects_the_newcomer_and_holds_the_source(world: World) -> None:
++    world.admit(JAN)
++    world.admit(LATER_ASOF)
++    # Its own check passes (985 - 20 - 7 - 1), but the 25th is -7.00, not -5.00.
++    rest = st(
++        "20260221",
++        "20260331",
++        "957.00",
++        line("20260225", "-7.00"),
++        line("20260305", "-1.00"),
++    )
++    assert reasons(world, rest) == [DOES_NOT_RECONCILE]
++    assert conflict(rest, JAN, LATER_ASOF) in holds(world)
++    assert recorded(world, LATER_ASOF) == UNCOVERED
++
++
++# --- 2. the retry within a call ------------------------------------------------------------
++
++
++def test_a_missing_statement_rejection_is_tried_again_after_the_others(world: World) -> None:
++    world.admit(JAN)
++    # A sorts before B (its last day is earlier) and misses 1 to 9 February.
++    a = st("20260210", "20260220", "978.00", line("20260212", "-4.00"))
++    b_ = st(
++        "20260201",
++        "20260225",
++        "976.00",
++        line("20260205", "-3.00"),
++        line("20260212", "-4.00"),
++        line("20260222", "-2.00"),
++    )
++    assert reasons(world, b_, a) == [None, OVERLAPS]
++    assert holds(world) == []
++
++
++def test_the_retry_ends_once_a_pass_admits_nothing(world: World) -> None:
++    world.admit(JAN)
++    gap = st("20260401", "20260430", None)
++    later = st("20260601", "20260630", None)
++    assert reasons(world, later, FEB, gap) == [MISSING, None, MISSING]
++
++
++# --- 3. the pair rule -----------------------------------------------------------------------
++
++# March says 950.00 after -5.00: February would have to close at 955.00, not 965.00.
++MAR_OFF = st("20260301", "20260331", "950.00", line("20260305", "-5.00"))
++
++
++def _gap_between(world: World, later: bytes) -> None:
++    """``later`` (March) and January admitted, February missing."""
++    world.admit(later)
++    world.admit(JAN)
++    assert recorded(world, later) == UNCOVERED
++
++
++def test_a_balance_that_contradicts_a_later_one_rejects_and_holds(world: World) -> None:
++    _gap_between(world, MAR_OFF)
++    result = world.propose(world.put(FEB))
++    assert result.code == 7
++    assert f"rejected: {DOES_NOT_RECONCILE}" in result.err
++    assert checksum(MAR_OFF) in result.err  # the report names the other statement
++    assert world.statement(FEB)["reason"] == DOES_NOT_RECONCILE
++    assert world.staged(FEB) == (0, 0)
++    assert holds(world) == [conflict(FEB, FEB, MAR_OFF)]
++    assert recorded(world, MAR_OFF) == UNCOVERED  # nothing of the newcomer is kept
++
++
++def test_two_admitted_balances_whose_days_a_statement_completes_must_agree(
++    world: World,
++) -> None:
++    _gap_between(world, MAR_OFF)
++    filler = st("20260201", "20260228", None, line("20260203", "-20.00"))
++    result = world.propose(world.put(filler))
++    assert result.code == 7
++    assert world.statement(filler)["reason"] == DOES_NOT_RECONCILE
++    assert world.staged(filler) == (0, 0)
++    assert holds(world) == [conflict(filler, JAN, MAR_OFF)]
++    assert checksum(JAN) in result.err
++    assert checksum(MAR_OFF) in result.err
++
++
++@pytest.mark.parametrize(
++    ("march", "held"),
++    [("955.00", False), ("950.00", True)],
++    ids=["agrees-with-the-later-one", "contradicts-the-later-one"],
++)
++def test_a_failed_own_check_holds_only_through_the_scan_over_admitted_coverage(
++    world: World, march: str, held: bool
++) -> None:
++    later = st("20260301", "20260331", march, line("20260305", "-5.00"))
++    _gap_between(world, later)
++    wrong = st("20260201", "20260228", "960.00", line("20260203", "-20.00"))
++    assert reasons(world, wrong) == [OWN_CHECK]
++    assert holds(world) == ([conflict(wrong, wrong, later)] if held else [])
++
++
++FIRST_TEN = st("20260201", "20260210", "100.00", line("20260205", "-10.00"))
++NEXT_TEN = st(
++    "20260211", "20260220", "94.00", line("20260213", "-5.00"), line("20260218", "-1.00")
++)
++
++
++@pytest.mark.parametrize(
++    ("closes", "balance", "against"),
++    [
++        ("20260215", "80.00", FIRST_TEN),
++        ("20260215", "95.00", None),
++        # Dated before every admitted balance: compared with the nearest later one.
++        ("20260208", "80.00", FIRST_TEN),
++        ("20260208", "100.00", None),
++    ],
++    ids=["contradicts", "agrees", "earlier-contradicts", "earlier-agrees"],
++)
++def test_a_rejected_file_is_compared_over_admitted_coverage(
++    world: World, closes: str, balance: str, against: bytes | None
++) -> None:
++    world.admit(FIRST_TEN)
++    world.admit(NEXT_TEN)
++    rejected = st("20260202", closes, balance, line("20260205", "-10.00"))
++    assert reasons(world, rejected) == [OVERLAPS]
++    expected = [] if against is None else [conflict(rejected, rejected, against)]
++    assert holds(world) == expected
++
++
++@pytest.mark.parametrize(
++    "rejected",
++    [
++        b.ofx(
++            b.Stmt(start="20260202", end="20260215", balance="80.00"),
++            b.Stmt(start="20260202", end="20260215", balance="80.00", acctid="ACCT-9999"),
++        ),
++        b.ofx(b.Stmt(start="20260202", end="20260215", balance="80.00"), truncate=30),
++    ],
++    ids=["several-statements", "cut-off"],
++)
++def test_a_refused_file_is_compared_over_admitted_coverage_too(
++    world: World, rejected: bytes
++) -> None:
++    world.admit(FIRST_TEN)
++    world.admit(NEXT_TEN)
++    assert world.propose(world.put(rejected)).code == 7
++    assert holds(world) == [conflict(rejected, rejected, FIRST_TEN)]
++
++
++def test_a_periodless_source_has_only_the_same_date_comparison(world: World) -> None:
++    first = old(("20260205", "-10.00"), closes="20260210", balance="100.00")
++    second = old(
++        ("20260213", "-5.00"), ("20260218", "-1.00"), closes="20260220", balance="94.00"
++    )
++    assert reasons(world, first, second) == [None, None]
++    rejected = old(
++        ("20260205", "-10.00"), ("20260213", "-5.00"), closes="20260215", balance="80.00"
++    )
++    assert reasons(world, rejected) == [OUT_OF_ORDER]
++    assert holds(world) == []
++    same_day = old(("20260213", "-5.00"), closes="20260220", balance="80.00")
++    assert reasons(world, same_day) == [CONFLICTING]
++    assert holds(world) == [conflict(same_day, same_day, second)]
++
++
++def eur(month: str, last: str, balance: str, *txns: b.Txn) -> bytes:
++    return st(f"2026{month}01", f"2026{month}{last}", balance, *txns, **MULTI)
++
++
++def usd(month: str, last: str, balance: str, *txns: b.Txn) -> bytes:
++    return st(f"2026{month}01", f"2026{month}{last}", balance, *txns, **MULTI, curdef="USD")
++
++
++def test_each_currency_has_its_own_chain(world: World) -> None:
++    e1 = eur("01", "31", "100.00")
++    e2 = eur("02", "28", "90.00", line("20260210", "-10.00"))
++    e3 = eur("03", "31", "85.00", line("20260310", "-5.00"))
++    u1 = usd("04", "30", "500.00")
++    u3 = usd("06", "30", "450.00", line("20260610", "-30.00"))
++    world.admit(e3)
++    world.admit(u3)
++    world.admit(u1)  # May is missing in USD
++    assert recorded(world, u3) == UNCOVERED
++    assert recorded(world, e3) == NO_PREDECESSOR  # the USD gap is no matter of EUR's
++    world.admit(e1)
++    assert recorded(world, e3) == UNCOVERED
++    usd_rows = [world.statement(u1), world.statement(u3)]
++
++    result, executed = base._traced(world, world.put(e2))
++
++    assert result.code == 0, result.err
++    assert recorded(world, e2) == passed(e1, 10000)
++    assert recorded(world, e3) == passed(e2, 9000)
++    assert [world.statement(u1), world.statement(u3)] == usd_rows
++    rewritten = [s for s in executed if s.startswith("UPDATE statements")]
++    assert len(rewritten) == 1  # EUR March's only
++
++    u2 = usd("05", "31", "481.00", line("20260510", "-19.00"))  # June needs 480.00
++    assert reasons(world, u2) == [DOES_NOT_RECONCILE]
++    assert holds(world) == [conflict(u2, u2, u3)]
++    (hold,) = world.query("SELECT ofx_identity FROM correction_holds")
++    assert hold["ofx_identity"] == world.statement(e1)["ofx_identity"]  # the source's
++
++
++def test_a_day_covered_in_another_currency_is_not_covered_in_this_one(world: World) -> None:
++    e1 = eur("01", "31", "100.00")
++    u2 = usd("02", "28", "500.00")  # February is covered in USD only
++    e3 = eur("03", "31", "95.00", line("20260310", "-5.00"))
++    for data in (e3, u2, e1):
++        world.admit(data)
++    assert recorded(world, e3) == UNCOVERED
++    assert recorded(world, u2) == NO_PREDECESSOR
++    assert holds(world) == []
++
++
++def test_a_line_in_another_currency_is_not_in_this_currencys_sum(world: World) -> None:
++    e1 = eur("01", "31", "100.00")
++    world.admit(e1)
++    dollars = b.Txn("L-USD", "20260215", "-7.00", currency="USD")
++    e2 = eur("02", "28", "90.00", line("20260210", "-10.00"), dollars)
++    assert reasons(world, e2) == [None]
++    assert recorded(world, e2) == passed(e1, 10000)
++
++
++# --- 4. a periodless source -------------------------------------------------------------------
++
++P1 = old(("20260105", "-10.00"), closes="20260131", balance="990.00")
++P2 = old(("20260203", "-20.00"), closes="20260228", balance="970.00")
++P3 = old(closes="20260331", balance="970.00")  # without lines
++
++
++def test_a_periodless_chain_admits_in_closing_date_order(world: World) -> None:
++    assert reasons(world, P3, P2, P1) == [None, None, None]
++    rows = [world.statement(f) for f in (P1, P2, P3)]
++    assert [r["coverage_start"] for r in rows] == ["2026-01-05", "2026-02-01", "2026-03-01"]
++    assert [r["periodless"] for r in rows] == [1, 1, 1]
++    assert [recorded(world, f) for f in (P1, P2, P3)] == [
++        NO_PREDECESSOR,
++        passed(P1, 99000),
++        passed(P2, 97000),
++    ]
++    assert world.staged(P2) == (1, 1)
++
++
++@pytest.mark.parametrize(
++    ("data", "reason"),
++    [
++        (old(("20260210", "-1.00"), closes="20260215", balance="989.00"), OUT_OF_ORDER),
++        (old(("20260210", "-1.00"), closes="20260228", balance="970.00"), OUT_OF_ORDER),
++        (
++            old(("20260228", "-1.00"), closes="20260331", balance="969.00"),
++            "line before the previous statement's closing date",
++        ),
++        (old(("20260310", "-1.00"), closes="20260331", balance="900.00"), UNLINKED),
++        (old(("20260310", "-1.00"), closes="20260331", balance=None), NO_BALANCE),
++        (
++            old(("20260310", "-1.00"), closes="20260331", balance="969.00", asof=None),
++            NO_BALANCE,
++        ),
++        (
++            old(("20260310", "-1.00"), closes="20260331", balance="969.00", asof="20260401"),
++            DATES,
++        ),
++        (
++            old(("20260310", "-1.00"), closes="20260331", balance="969.00", asof="20260320"),
++            DATES,
++        ),
++        (
++            old(("20260310", "-1.00"), closes="20260331", balance="969.00", start="20260301"),
++            DATES,
++        ),
++        (old(closes="20260331", balance="970.00", start="20260301"), DATES),
++    ],
++    ids=[
++        "closes-before-the-previous",
++        "closes-on-the-previous-date",
++        "line-on-the-previous-closing-date",
++        "does-not-reconcile",
++        "no-closing-balance",
++        "undated-closing-balance",
++        "balance-dated-after-dtend",
++        "balance-dated-before-dtend",
++        "dtstart-before-the-first-line",
++        "dtstart-without-lines",
++    ],
++)
++def test_a_periodless_statement_that_does_not_continue_the_chain_is_rejected(
++    world: World, data: bytes, reason: str
++) -> None:
++    assert reasons(world, P1, P2) == [None, None]
++    assert reasons(world, data) == [reason]
++    assert holds(world) == []
++
++
++def test_a_periodless_chain_resumes_once_the_missing_statement_is_admitted(
++    world: World,
++) -> None:
++    world.admit(P1)
++    march = old(("20260310", "-1.00"), closes="20260331", balance="969.00")
++    assert reasons(world, march) == [UNLINKED]
++    world.admit(P2)
++    world.admit(march)
++    assert recorded(world, march) == passed(P2, 97000)
++    assert holds(world) == []
++
++
++def test_a_periodless_statement_before_the_sources_first_is_out_of_order(world: World) -> None:
++    world.admit(P2)
++    assert reasons(world, P1) == [OUT_OF_ORDER]
++    assert holds(world) == []
++
++
++def test_a_periodless_same_date_different_balance_is_a_conflict(world: World) -> None:
++    assert reasons(world, P1, P2) == [None, None]
++    other = old(("20260203", "-21.00"), closes="20260228", balance="969.00")
++    assert reasons(world, other) == [CONFLICTING]
++    assert holds(world) == [conflict(other, other, P2)]
++
++
++def test_a_first_call_with_one_bad_file_admits_none(world: World) -> None:
++    bad = old(("20260310", "-1.00"), closes="20260331", balance="900.00")
++    assert reasons(world, P1, P2, bad, base.JAN_SAVINGS) == [MISSING, MISSING, UNLINKED, None]
++    assert world.query("SELECT * FROM proposals WHERE source_account = 'Assets:Old'") == []
++    assert (
++        world.query("SELECT * FROM statement_lines WHERE source_account = 'Assets:Old'") == []
++    )
++    assert reasons(world, P1, P2) == [None, None]  # the next call starts the chain
++    assert holds(world) == []
++
++
++def test_the_first_call_drops_the_holds_raised_only_against_what_it_discards(
++    world: World,
++) -> None:
++    # Two files closing on one date with different balances: whichever the order admits
++    # first, the other conflicts with it, and then neither is admitted.
++    other = old(("20260105", "-11.00"), closes="20260131", balance="989.00")
++    assert sorted(map(str, reasons(world, P1, other))) == sorted([CONFLICTING, MISSING])
++    assert holds(world) == []
++    # A correction hold is not raised against a statement: it stays.
++    correction = b.Txn("C-1", "20260310", "-1.00", correct_action="DELETE")
++    marked = st("20260310", "20260331", "969.00", correction, **OLD)
++    assert reasons(world, P1, marked)[0] == MISSING
++    assert [(kind, raiser) for kind, raiser, _ in holds(world)] == [
++        ("cash_correction", checksum(marked))
++    ]
++
++
++@pytest.mark.parametrize(
++    "stray",
++    [
++        b"this is not an OFX file",
++        base.file_of(base.jan(acctid="ACCT-9999")),
++        base.file_of(base.jan(), base.jan(**OLD)),
++        # A configured cash statement beside an investment statement no source maps.
++        base.file_of(base.jan(), b.investment_statement()),
++    ],
++    ids=[
++        "does-not-parse",
++        "not-configured",
++        "statements-of-several-sources",
++        "with-an-investment-statement",
++    ],
++)
++def test_a_file_attributed_to_no_single_source_starts_no_periodless_chain(
++    world: World, stray: bytes
++) -> None:
++    first, second = reasons(world, P1, stray)
++    assert first == MISSING
++    assert second is not None
++    assert world.staged(P1) == (0, 0)
++    assert world.query("SELECT * FROM statement_lines") == []
++    # A chain already started is not held back by it.
++    world.admit(P1)
++    assert reasons(world, P2, stray)[0] is None
++
++
++def test_a_rejected_file_of_another_source_does_not_stop_a_periodless_chain(
++    world: World,
++) -> None:
++    bad = base.file_of(base.jan(txns=[line("20251231", "-1.00")]))
++    assert reasons(world, P1, bad) == [None, "line dated before the period starts"]
++
++
++def _setting(world: World, old_text: str, new_text: str) -> None:
++    text = world.config.read_text(encoding="utf-8")
++    assert old_text in text
++    world.config.write_text(text.replace(old_text, new_text), encoding="utf-8")
++
++
++@pytest.mark.parametrize("started", ["periodless", "with-periods"])
++def test_a_changed_periodless_setting_is_refused_with_exit_3_and_writes_nothing(
++    world: World, started: str
++) -> None:
++    if started == "periodless":
++        world.admit(P1)
++        _setting(world, "periodless = true\n", "periodless = false\n")
++    else:
++        world.admit(JAN)
++        _setting(world, 'acctid = "ACCT-0001"\n', 'acctid = "ACCT-0001"\nperiodless = true\n')
++    before = world.snapshot()
++    marked = base.file_of(
++        base.jan(txns=[b.Txn("C-1", "20260105", "-1.00", correct_action="DELETE")])
++    )
++    result = world.propose(world.put(base.card_file()), world.put(marked))
++    assert result.code == 3, result.err
++    assert "periodless" in result.err
++    assert result.out == ""
++    assert world.snapshot() == before
++
++
++def test_a_source_no_longer_configured_is_not_compared(world: World) -> None:
++    world.admit(P1)
++    text = world.config.read_text(encoding="utf-8")
++    sources = text.split("[[sources]]")
++    kept = [s for s in sources if 'acctid = "ACCT-0004"' not in s]
++    assert len(kept) == len(sources) - 1
++    world.config.write_text("[[sources]]".join(kept), encoding="utf-8")
++    world.admit(JAN)
++
++
++def test_a_periodless_source_has_one_currency(world: World) -> None:
++    _setting(
++        world,
++        'currencies = ["EUR"]\nperiodless = true',
++        'currencies = ["EUR", "USD"]\nperiodless = true',
++    )
++    assert reasons(world, P1) == ["periodless source configured with more than one currency"]
++
++
++def test_a_periodless_chain_does_not_go_on_in_another_currency(world: World) -> None:
++    ledger = world.root / "ledger.beancount"
++    text = ledger.read_text(encoding="utf-8")
++    ledger.write_text(
++        text.replace("open Assets:Old EUR", "open Assets:Old EUR,USD"), encoding="utf-8"
++    )
++    world.admit(P1)
++    _setting(
++        world,
++        'currencies = ["EUR"]\nperiodless = true',
++        'currencies = ["USD"]\nperiodless = true',
++    )
++    dollars = old(closes="20260228", balance="990.00", curdef="USD")
++    assert reasons(world, dollars) == ["currency differs from the periodless chain's"]

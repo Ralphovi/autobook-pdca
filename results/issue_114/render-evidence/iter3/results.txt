@@ -1,0 +1,48 @@
+# iteration 3 — mmdc 12.2.0, Google Chrome 158.0.8127.107 , puppeteer config pp.json
+## renders: mmdc -p pp.json -i docs/design/architecture/diagrams/<name>.mermaid -o <out>/<name>.svg
+c4-context: before (80f10c1) exit 0, after exit 0; after log: 0 error lines
+c4-container: before (80f10c1) exit 0, after exit 0; after log: 0 error lines
+booking-run-sequence: before (80f10c1) exit 1, after exit 0; after log: 0 error lines
+before booking-run-sequence log:
+Error: Parse error on line 15:
+...not at all (identity, currencies, dedup,
+-----------------------^
+
+## text comparison (default render; foreignObject for flowcharts, <text>/<tspan> for the sequence)
+/home/eddie/development/autobook/autobook.pdca-wt-l1/docs/design/architecture/diagrams/c4-context.mermaid: 22 source labels, 22 equal, 0 equal but a word broken across lines, 0 missing or cut; rendered as {'foreignObject': 22}
+/home/eddie/development/autobook/autobook.pdca-wt-l1/docs/design/architecture/diagrams/c4-container.mermaid: 36 source labels, 36 equal, 0 equal but a word broken across lines, 0 missing or cut; rendered as {'foreignObject': 36}
+/home/eddie/development/autobook/autobook.pdca-wt-l1/docs/design/architecture/diagrams/booking-run-sequence.mermaid: 72 source labels, 72 equal, 0 equal but a word broken across lines, 0 missing or cut; rendered as {'svg-text': 79}
+
+## text comparison, negative control (one word changed in the source)
+iter3/trial/neg-seq.mermaid: 72 source labels, 71 equal, 0 equal but a word broken across lines, 1 missing or cut; rendered as {'svg-text': 79}
+  MISSING message: 'FX-leg gate again, on the step one snapshot (a refusal is exit 5, nothing recorded)'
+     rendered: 'FX-leg gate again, on the step 1 snapshot (a refusal is exit 5, nothing recorded)'
+
+## layout check (layoutcheck.cjs, now incl. OWN-ARROW-THROUGH-TEXT)
+iter3/after/c4-context.svg: 22 text elements, 0 layout defects, 1 line crossings
+  crossing: edge: 1
+iter3/after/c4-container.svg: 36 text elements, 0 layout defects, 5 line crossings
+  crossing: edge: 5
+iter3/after/booking-run-sequence.svg: 145 text elements, 0 layout defects, 33 line crossings
+  crossing: Autobook box border: 6
+  crossing: other lifeline: 22
+  crossing: lifeline between the endpoints: 5
+
+## layout check calibration (must be red): iteration-2 sequence, and this patch without the font lines
+iter3/trial/v2.svg: 138 text elements, 2 layout defects, 67 line crossings
+  DEFECT {"type":"OWN-ARROW-THROUGH-TEXT","a":"the owned file"}
+  DEFECT {"type":"OWN-ARROW-THROUGH-TEXT","a":"kept pre-images unchanged)"}
+  crossing: Autobook box border: 7
+  crossing: other lifeline: 43
+  crossing: lifeline between the endpoints: 17
+iter3/trial/nofont.svg: 145 text elements, 2 layout defects, 60 line crossings
+  DEFECT {"type":"OWN-ARROW-THROUGH-TEXT","a":"the owned file"}
+  DEFECT {"type":"OWN-ARROW-THROUGH-TEXT","a":"kept pre-images unchanged)"}
+  crossing: Autobook box border: 6
+  crossing: other lifeline: 39
+  crossing: lifeline between the endpoints: 15
+
+## arrow minus last-line y per message (gap.py), min over messages
+iter3/trial/v2.svg: min 18.8, 8-line message 18.8
+iter3/trial/nofont.svg: min 18.8, 8-line message 18.8
+iter3/after/booking-run-sequence.svg: min 28.5, 8-line message 28.8

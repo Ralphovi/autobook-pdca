@@ -93,3 +93,78 @@
   in Check §6, and every brief should carry path-based prior-art evidence.
 - At the next review, check whether D2/D3 were decided and whether #140–#143 were
   scheduled. #140 in particular carries an accepted risk.
+
+# Act review — 2026-12-06 — cycles considered: issue_22, issue_23, issue_24, issue_25, issue_26, issue_27, issue_28, issue_29, issue_30, issue_31, issue_113, issue_114, issue_145, issue_160, issue_161
+
+New since the 2026-12-02 review: issue_27..31, issue_113, 114, 145, 160, 161.
+
+## What the cycles' records exposed
+- **T5 prior art is still NEEDS-HUMAN in every new cycle with a patch** (e.g. issue_113,
+  114, 161, 31). Expected: the agreed move to Plan has not landed upstream yet
+  (eduralph/pdca-harness#575 is open, and the instance is still on template v0.59.0).
+- **Briefs were written against prerequisites that had not landed** in 6 cycles (issue_24,
+  25, 29, 31, 160, 161). `dependency-state.json` showed `PLANNED` while the brief targeted
+  `@ main` and cited `path:line` on a base that did not exist. The plan reviewer flagged
+  it every time.
+- **Plan decisions not on the tracker** (item D2 from the last review) recurred in
+  issue_160 and 161: the bundle has no `notes.json` or `sources/`, and binding decisions
+  D1/D3/D4/D5 have no D2 and cannot be traced.
+- **The size backstop fired in 9 of the 10 new cycles**, including docs-only slices of
+  13–40 KB that tripped on the round count alone. The 30 → 160/161 split still left
+  issue_160 at 9 rounds and 390 KB. This is already tracked upstream
+  (eduralph/pdca-harness#719).
+- **C4-verify was "unverifiable — patch ships no test" on 3 docs-only bundles**
+  (issue_113, 114, 145). This is correct: a human has to judge docs. No delta.
+- **§10 follow-ups again never reached the tracker** (about 12 items across issue_28,
+  31, 113, 114, 145, 160, 161). The placeholder problem (D3) did not recur: the open PR
+  bodies #162–#167 contain no `FOLLOW-UP-ISSUE`.
+
+## Process deltas
+All three are harness-owned. They are filed upstream and not patched locally; they reach
+this instance on the next `copier update`.
+- Agent role prompts: Plan must not brief against an unmerged dependency unless the brief
+  declares "Stacks on #N" with that branch as its base. The plan reviewer treats
+  `PLANNED` plus `@ main` as blocking. (`.claude/agents/planner.md`,
+  `.claude/agents/plan-reviewer.md`)
+  https://github.com/eduralph/pdca-harness/issues/1093. Status: routed, pending upstream.
+- Spec template: D2 is now decided. Add the brief fields "Plan decisions on record"
+  (a tracker comment link per binding decision) and "Docs currency".
+  (`templates/brief.md.tpl`, `.claude/agents/plan-reviewer.md`)
+  https://github.com/eduralph/pdca-harness/issues/1094. Status: routed, pending upstream.
+- Agent role prompts: move filing of §10 follow-ups from Act into the **publish** leaf.
+  On accept, publish drafts one issue per follow-up (filed with the human's approval)
+  and links each one in `pr-description.md`.
+  https://github.com/eduralph/pdca-harness/issues/1095. Status: routed, pending upstream.
+- No delta: size backstop (already tracked as #719; the human decided no further action),
+  docs-only C4 unverifiable (correct behaviour), T5 (already routed as #575).
+
+## Follow-ups routed (not process deltas — work handed to an owner)
+- Bugs in Autobook (filed in Ralphovi/autobook, approved by the human):
+  - (a) `sev:critical` wording lacks a lockless-run case and a failed-read-back case
+    (issue_113): https://github.com/Ralphovi/autobook/issues/168
+  - (b) diagram contradictions: step 6 chosen match, FX-gated pairing, mid-apply return
+    (issue_114): https://github.com/Ralphovi/autobook/issues/169
+  - (c) threat model missing the "hold every source it could belong to" rule
+    (issue_145): https://github.com/Ralphovi/autobook/issues/170
+  - (d) superlinear refusal cost on Python ≤3.13; same-card-ID issuers cross their
+    holds (issue_160): https://github.com/Ralphovi/autobook/issues/171
+  - (e) pair scan depends on order within a call; every vs nearest; malformed-file
+    attribution; test gaps (issue_161): https://github.com/Ralphovi/autobook/issues/172
+  - (f) memo-format diagnosis lost in a carried currency (issue_31):
+    https://github.com/Ralphovi/autobook/issues/173
+  - (g) hash-seed flake at `tests/test_balance_chain.py:320` (issue_31):
+    https://github.com/Ralphovi/autobook/issues/174
+  - (h) bill matcher known gaps; **blocks #41** (issue_28):
+    https://github.com/Ralphovi/autobook/issues/175
+  - (i) malformed paperless metadata aborts the batch; vacuous permutation test
+    (issue_28): https://github.com/Ralphovi/autobook/issues/176
+- Still open from 2026-12-02: #140–#143 are filed but not yet scheduled. D3 (placeholders)
+  did not recur, so it is closed with no delta.
+
+## How effectiveness will be judged
+- After harness #1093 lands: no plan-reviewer finding of the form "base does not exist /
+  dependency PLANNED" in the next 3 cycles.
+- After #1094 lands: every brief links its binding decisions, and no Check §6 item says
+  "decisions not in the tracker record".
+- After #1095 lands: the next Act review finds no unfiled §10 follow-up.
+- Still open from last review: T5 should leave Check §6 once #575 lands.

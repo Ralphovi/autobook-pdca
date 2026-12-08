@@ -1,0 +1,3 @@
+{"event": "spawn", "bound": "16G"}
+{"ts": "2026-12-07T00:14:06", "elapsed": 15.0, "unit": "run-p3913397-i70978295.scope", "memory": 161955840, "peak": 222347264, "procs": 1, "top": [{"cmd": "/home/eddie/.local/bin/claude -p --agent security-review --permission-mode acceptEdits --allowedTools Read,Bash,Grep,Glob --output-format stream-json --verbose", "n": 1, "rss": 269066240}]}
+{"ts": "2026-12-07T00:14:21", "elapsed": 30.0, "unit": "run-p3913397-i70978295.scope", "memory": 148463616, "peak": 222347264, "procs": 1, "top": [{"cmd": "/home/eddie/.local/bin/claude -p --agent security-review --permission-mode acceptEdits --allowedTools Read,Bash,Grep,Glob --output-format stream-json --verbose", "n": 1, "rss": 258412544}]}

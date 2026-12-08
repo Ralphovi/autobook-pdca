@@ -1,0 +1,5 @@
+{
+ "items": [
+  "**The mandated no-AI sentence has a second sentence that no condition limits.** `.oss-scanner/threat_model.md:369-371` and `SECURITY.md:42-46` say \"The only network connection Autobook opens is to the configured paperless-ngx instance\". Nothing in the sentence limits it to no-AI mode."
+ ]
+}

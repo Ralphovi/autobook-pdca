@@ -1,0 +1,43 @@
+feat: take OFX statements in with `autobook propose`
+
+Until now Autobook could not take a bank or card statement in at all:
+the statement reader, admission and the staging store were stubs, and
+the only command was `export`. This adds `autobook propose`, the first
+step of the booking run in proposal 0005.
+
+`propose FILE...` reads each OFX 1.0.2 (SGML) statement, matches it to
+a source in the new configuration file, checks it against the ledger's
+accounts and the statements already admitted, and either admits it
+whole, staging its lines as pending proposals, or rejects it whole with
+a fixed reason and stages nothing. Every decision is recorded under the
+file's checksum, so handing the same file over again changes nothing,
+and a rejected file is judged again from the start next time. The
+ledger is only read, never written.
+
+A rejected file still has its correction records and its closing
+balance read, so a bank correction or a balance that contradicts an
+admitted one raises a hold on the source even when the file cannot be
+used. This holds for files that are truncated, hold several statements,
+have a bad header or are nested past the parser's depth limit.
+
+Exit codes: 0 when nothing is rejected, 7 when any file is rejected
+(the other files of the call still go through), and 2 for usage,
+configuration and ledger-load errors. The driver contract of
+31791ba464aaa9fe681ebd0a5cee9cd409127e20 is supported: `--producer` and
+`--originals-from -`.
+
+Some cases are rejected for now rather than handled: a statement that
+overlaps or comes before an admitted one, a source without a printed
+period, and a closing balance dated after the period. Each is checked
+again on every handover, so nothing is lost; the balance-chain follow-up
+(#161) and the overlap rule (#31) lift them. There is no writer lock
+yet (#38): one call holds a single SQLite write transaction from its
+first read to one commit at the end.
+
+Configuration lives in $XDG_CONFIG_HOME/autobook/config.toml and the
+store in $XDG_DATA_HOME/autobook/staging.sqlite3 (mode 0600, in a 0700
+directory). The parser uses the standard library only; no dependency
+is added. Chapter 5, proposal 0005, AGENTS.md and the threat model now
+describe what is built.
+
+Fixes #160
