@@ -1192,6 +1192,16 @@ cmd = "bash -c 'test \"${BASH_VERSINFO[0]}\" -ge 4'"
 hint = "install a modern bash — the engine scripts use mapfile"
 level = "WARN"
 
+# Mermaid renderer (Ralphovi/autobook#114). Only a bundle that renders the architecture
+# diagrams (docs/design/architecture/diagrams/*.mermaid) needs it; no gate runs it.
+# WARN, not required: without it such a bundle cannot show its diagrams render.
+[[doctor.checks]]
+group = "autobook pdca"
+id = "mermaid-cli"
+cmd = "command -v mmdc"
+hint = "npm install -g @mermaid-js/mermaid-cli — it drives a headless Chrome/Chromium; with a system browser set PUPPETEER_SKIP_DOWNLOAD=1 at install and pass `-p` a puppeteer config naming its executablePath"
+level = "WARN"
+
 # Deterministic Check gates (docs 04). Each check runs a shell command; it PASSES
 # iff the command exits 0. `scope = "repo"` runs against the working tree (and is
 # what CI re-runs via `autobook-pdca gates --working-tree`); `scope = "bundle"` needs the
