@@ -1,0 +1,18 @@
+Make balance-chain hold assertion independent of hash seed
+
+test_every_admitted_statement_whose_recheck_fails_is_named failed on
+about 1 run in 15, depending on the random string-hash seed Python
+picked at startup, even though the holds the code recorded were correct.
+The final comparison sorted both hold lists by the text of each hold,
+and that text includes a set of statements whose printed order varies
+with the seed.
+
+Compare the holds through a canonical form instead: each hold becomes
+(kind, raiser, sorted statements) and the list of holds is sorted. No
+set order is involved any more, while a missing, extra or duplicated
+hold, or a different set of named statements, still fails the test.
+
+Only the one assertion changes. The shared holds()/conflict() helpers
+and everything under src/ are untouched.
+
+Fixes #174

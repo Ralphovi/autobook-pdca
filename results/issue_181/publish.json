@@ -1,0 +1,10 @@
+{
+  "mode": "new-pr",
+  "branch": "fix/181-record-r1-premise-result",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/188",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-09",
+  "id_pending": false
+}

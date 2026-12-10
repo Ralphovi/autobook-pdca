@@ -1,0 +1,235 @@
+diff --git a/docs/design/architecture/05-building-block-view.md b/docs/design/architecture/05-building-block-view.md
+index 5a3254f..dd6dc9d 100644
+--- a/docs/design/architecture/05-building-block-view.md
++++ b/docs/design/architecture/05-building-block-view.md
+@@ -589,13 +589,23 @@ Two profiles ship in the package, in `src/autobook/pipeline/profiles/`:
+   (`DD.MM.`, `DD.MM.YYYY`); month-year (`01.2025`); standalone digit runs; and
+   whitespace-delimited fragments made only of punctuation. The date and time rules
+   run before the digit-run rule. Digits inside a word, as in a creditor ID, and
+-  multi-word merchant names survive.
++  multi-word merchant names survive. So do digits that `&` joins into a name
++  (`1&1`): the digit-run rule keeps a run that has `&` and a digit right next to it,
++  on either side. Runs that stand alone or are joined by any other punctuation
++  (`0815/4711`, `*4711`) are removed, because they are references and sequence
++  numbers that vary from one payment to the next.
+ - `sepa` extends `default` with the structured-purpose tags of the German MT940
+   field 86 and the CAMT export. The full tag set is `EREF+` `KREF+` `MREF+` `CRED+`
+   `DEBT+` `COAM+` `OAMT+` `SVWZ+` `ABWA+` `ABWE+` `IBAN+` `BIC+` `BREF+` `RREF+`
+   `PURP+`. Every tag of the set ends the value of the tag before it, and a tag is
+   found with no word boundary in front, because some exports glue the fields
+-  (`EREF+NOTPROVIDEDSVWZ+…`). Each tag is handled one of two ways:
++  (`EREF+NOTPROVIDEDSVWZ+…`). Line breaks (`\n`, `\r\n` or `\r`, one or more) may
++  split a tag between any two of its characters, also right before the `+`: field 86
++  wraps at a fixed width, a producer may join the lines with a break, and the OFX
++  parser keeps it in the memo. A split tag counts as the whole tag, both for its own
++  value and as the end of the value before it. A line break inside a value stays a
++  word separator (but see the current limits below). Each tag is handled one of two
++  ways:
+ 
+ | Tags | Handling | Why |
+ |------|----------|-----|
+@@ -608,6 +618,25 @@ removed (a rule for any IBAN-shaped text would also remove creditor IDs, which h
+ the same shape). The guard is the adapter boundary (section 8.5): a remote backend
+ receives a token only if it matches a pack entry or the user's allowlist.
+ 
++Current limits of the package profiles:
++
++- A tag split by a space or any other character that is not a line break (`IBA N+`)
++  is not recognised. It does not end the value before it, and after a kept value its
++  own value stays in the token, even an IBAN. So the producer must keep such a tag
++  whole.
++- Because a tag is found with no word boundary in front, a word that ends in a tag's
++  letters and is followed by `+` is read as that tag: `ARABIC+` leaves `ARA`. Since
++  line breaks may split a tag, the same happens across a wrapped value: a line that
++  ends in the first letters of a tag (`…IB`, `…SV`), followed by a line that starts
++  with the rest of that tag and `+` (`AN+`, `WZ+`), is read as the tag and ends the
++  value. This matching problem is open, tracked in Ralphovi/autobook#183. It is to
++  be solved by a different approach, not by anchoring tags, which would miss glued
++  fields.
++- A numeric name joined by punctuation other than `&` (`24/7`), or by `&` with
++  spaces around it (`1 & 1`), is still erased. Conversely, digits joined by `&`
++  cannot be told apart from a pair of references, so `BEISPIELMARKT 4711&0815`
++  keeps `4711&0815` under every package profile. That is the cost of keeping `1&1`.
++
+ **User directory.** `$XDG_CONFIG_HOME/autobook/normaliser/`, or
+ `~/.config/autobook/normaliser/` when `XDG_CONFIG_HOME` is unset, empty or not an
+ absolute path (section 8.8). A directory that does not exist means package profiles
+diff --git a/src/autobook/pipeline/profiles/default.toml b/src/autobook/pipeline/profiles/default.toml
+index 0de9f17..128056a 100644
+--- a/src/autobook/pipeline/profiles/default.toml
++++ b/src/autobook/pipeline/profiles/default.toml
+@@ -39,9 +39,11 @@ pattern = '\b\d{1,2}\.\d{1,2}\.(?:\d{4}\b)?'
+ pattern = '\b\d{1,2}\.\d{4}\b'
+ 
+ # 8. Standalone digit runs, such as sequence numbers. Digits inside a word, as in a
+-#    creditor ID, are kept.
++#    creditor ID, are kept. So is a run with `&` and a digit right next to it, because
++#    those digits are part of a name (1&1). Runs joined by any other punctuation
++#    (0815/4711) are removed.
+ [[rules]]
+-pattern = '\b\d+\b'
++pattern = '(?<!\d&)\b\d+\b(?!&\d)'
+ 
+ # 9. Whitespace-delimited fragments made only of punctuation, such as the ` . ` or
+ #    ` - ` the rules above leave behind. A fragment with a letter or a digit in it
+diff --git a/src/autobook/pipeline/profiles/sepa.toml b/src/autobook/pipeline/profiles/sepa.toml
+index 99920dc..cc9d29b 100644
+--- a/src/autobook/pipeline/profiles/sepa.toml
++++ b/src/autobook/pipeline/profiles/sepa.toml
+@@ -8,6 +8,12 @@
+ #   EREF+ KREF+ MREF+ CRED+ DEBT+ COAM+ OAMT+ SVWZ+ ABWA+ ABWE+ IBAN+ BIC+ BREF+ RREF+ PURP+
+ # Every tag of the set ends the value of the tag before it. A tag is found with no
+ # word boundary in front, because some exports glue the fields: EREF+NOTPROVIDEDSVWZ+...
++#
++# Line breaks may split a tag anywhere, also right before the `+`: field 86 wraps at a
++# fixed width and a producer may join its lines with a break. So each pattern allows
++# `[\r\n]*` between any two characters of a tag. Nothing else may stand there, and a
++# line break inside a value stays a word separator. (?x) ignores the layout whitespace
++# and the comments inside a pattern.
+ 
+ extends = "default"
+ 
+@@ -18,10 +24,32 @@ extends = "default"
+ #    after DEBT+. A BIC names a bank, not a merchant. (?s) lets a value span a line
+ #    break.
+ [[rules]]
+-pattern = '(?s)(?:EREF|KREF|MREF|DEBT|COAM|OAMT|IBAN|BIC|BREF|RREF|PURP)\+.*?(?=(?:EREF|KREF|MREF|CRED|DEBT|COAM|OAMT|SVWZ|ABWA|ABWE|IBAN|BIC|BREF|RREF|PURP)\+|\Z)'
++pattern = '''(?sx)
++# A dropped tag,
++(?: E[\r\n]*R[\r\n]*E[\r\n]*F | K[\r\n]*R[\r\n]*E[\r\n]*F | M[\r\n]*R[\r\n]*E[\r\n]*F
++  | D[\r\n]*E[\r\n]*B[\r\n]*T | C[\r\n]*O[\r\n]*A[\r\n]*M | O[\r\n]*A[\r\n]*M[\r\n]*T
++  | I[\r\n]*B[\r\n]*A[\r\n]*N | B[\r\n]*I[\r\n]*C         | B[\r\n]*R[\r\n]*E[\r\n]*F
++  | R[\r\n]*R[\r\n]*E[\r\n]*F | P[\r\n]*U[\r\n]*R[\r\n]*P
++) [\r\n]*\+
++# its value,
++.*?
++# up to the next tag of the full set or the end.
++(?= (?: E[\r\n]*R[\r\n]*E[\r\n]*F | K[\r\n]*R[\r\n]*E[\r\n]*F | M[\r\n]*R[\r\n]*E[\r\n]*F
++      | C[\r\n]*R[\r\n]*E[\r\n]*D | D[\r\n]*E[\r\n]*B[\r\n]*T | C[\r\n]*O[\r\n]*A[\r\n]*M
++      | O[\r\n]*A[\r\n]*M[\r\n]*T | S[\r\n]*V[\r\n]*W[\r\n]*Z | A[\r\n]*B[\r\n]*W[\r\n]*A
++      | A[\r\n]*B[\r\n]*W[\r\n]*E | I[\r\n]*B[\r\n]*A[\r\n]*N | B[\r\n]*I[\r\n]*C
++      | B[\r\n]*R[\r\n]*E[\r\n]*F | R[\r\n]*R[\r\n]*E[\r\n]*F | P[\r\n]*U[\r\n]*R[\r\n]*P
++    ) [\r\n]*\+
++  | \Z
++)
++'''
+ 
+ # 2. Kept tags: SVWZ+ CRED+ ABWA+ ABWE+. The tag is removed and its value stays (the
+ #    `default` rules then clean it), because the value tells merchants apart: the
+ #    purpose text, the creditor ID, the ultimate debtor, the ultimate creditor.
+ [[rules]]
+-pattern = '(?:SVWZ|CRED|ABWA|ABWE)\+'
++pattern = '''(?x)
++(?: S[\r\n]*V[\r\n]*W[\r\n]*Z | C[\r\n]*R[\r\n]*E[\r\n]*D
++  | A[\r\n]*B[\r\n]*W[\r\n]*A | A[\r\n]*B[\r\n]*W[\r\n]*E
++) [\r\n]*\+
++'''
+diff --git a/tests/test_normaliser.py b/tests/test_normaliser.py
+index 8c208f9..c10eef4 100644
+--- a/tests/test_normaliser.py
++++ b/tests/test_normaliser.py
+@@ -121,6 +121,12 @@ def _all_tags(tags: tuple[str, ...], separator: str) -> str:
+     return separator.join(f"{tag}{values[tag]}" for tag in tags)
+ 
+ 
++def _split(tag: str, line_break: str, letters: int) -> str:
++    """``tag`` with ``line_break`` after its first ``letters`` letters, at most all of them."""
++    at = min(letters, len(tag) - 1)  # `BIC+` has three letters
++    return f"{tag[:at]}{line_break}{tag[at:]}"
++
++
+ # --- the public API ---------------------------------------------------------------
+ 
+ 
+@@ -170,6 +176,26 @@ def test_a_memo_that_is_all_noise_gives_an_empty_token(tmp_path: Path) -> None:
+     assert _token(tmp_path, "SAGT DANKE 4711 05.03.") == ""
+ 
+ 
++@pytest.mark.parametrize(
++    ("memo", "expected"),
++    [
++        # Digits joined by `&` are part of the name.
++        ("1&1 TELECOM", "1&1 TELECOM"),
++        ("H&M 4711", "H&M"),
++        # Digit runs joined by other punctuation are references, and are removed.
++        ("BEISPIELMARKT *4711", "BEISPIELMARKT"),
++        ("BEISPIELMARKT 0815/4711", "BEISPIELMARKT"),
++        ("BEISPIELMARKT (4711)", "BEISPIELMARKT"),
++        ("MIETE 03/2025", "MIETE"),
++        ("BEISPIELMARKT 4711-0815", "BEISPIELMARKT"),
++    ],
++)
++def test_default_memos_give_the_expected_token(
++    memo: str, expected: str, tmp_path: Path
++) -> None:
++    assert _token(tmp_path, memo) == expected
++
++
+ # --- (b) SEPA memos on an account mapped to `sepa` ----------------------------------
+ 
+ 
+@@ -198,6 +224,46 @@ def test_no_sepa_tag_and_no_dropped_value_survives(memo: str, tmp_path: Path) ->
+     assert rest.strip() == ""
+ 
+ 
++@pytest.mark.parametrize("letters", [1, 2, 3, 4])
++@pytest.mark.parametrize(
++    "line_break", ["\n", "\r\n", "\r", "\n\n"], ids=["lf", "crlf", "cr", "two-lf"]
++)
++def test_a_sepa_tag_split_by_line_breaks_is_the_same_tag(
++    line_break: str, letters: int, tmp_path: Path
++) -> None:
++    """``letters`` of each tag's letters come before the break, the rest after it."""
++    whole = _all_tags(SEPA_TAGS, " ")
++    split = whole
++    for tag in SEPA_TAGS:
++        split = split.replace(tag, _split(tag, line_break, letters))
++    assert not any(tag in split for tag in SEPA_TAGS)
++    # The same assertions as for whole tags.
++    test_no_sepa_tag_and_no_dropped_value_survives(split, tmp_path)
++    norm = _sepa(tmp_path)
++    assert norm.normalise(split, GIROKONTO).token == norm.normalise(whole, GIROKONTO).token
++
++
++@pytest.mark.parametrize("letters", [1, 2, 3, 4])
++@pytest.mark.parametrize(
++    "line_break", ["\n", "\r\n", "\r", "\n\n"], ids=["lf", "crlf", "cr", "two-lf"]
++)
++@pytest.mark.parametrize("tag", list(KEPT_VALUES))
++def test_a_split_kept_tag_ends_the_dropped_value_before_it(
++    tag: str, line_break: str, letters: int, tmp_path: Path
++) -> None:
++    """Right after a dropped value, only the split kept tag's own boundary saves its value.
++
++    In the matrix above, `ABWA+` and `ABWE+` follow another kept tag, so whether a split
++    one also ends a dropped value is checked only here.
++    """
++    dropped = f"EREF+{DROPPED_VALUES['EREF+']} "
++    split = f"{dropped}{_split(tag, line_break, letters)}{KEPT_VALUES[tag]}"
++    whole = f"{dropped}{tag}{KEPT_VALUES[tag]}"
++    norm = _sepa(tmp_path)
++    assert norm.normalise(split, GIROKONTO).token == KEPT_VALUES[tag]
++    assert norm.normalise(whole, GIROKONTO).token == KEPT_VALUES[tag]
++
++
+ @pytest.mark.parametrize(
+     ("memo", "values"),
+     [
+@@ -241,6 +307,17 @@ def test_memos_that_differ_only_in_a_kept_value_get_different_tokens(
+         ("SVWZ+ZAHLUNG 1234 ABWA+MUSTERBAECKEREI", "ZAHLUNG MUSTERBAECKEREI"),
+         ("SVWZ+BEISPIELMARKT IBAN+DE00ZZZ BIC+TESTDEFF", "BEISPIELMARKT"),
+         ("SVWZ+BEISPIELMARKT//MUENCHEN/DE 2025-03-05T10:11:12", "BEISPIELMARKT//MUENCHEN/DE"),
++        # A tag split by line breaks is still a tag.
++        ("SVWZ+BEISPIELMARKT\nIBA\nN+DE00ZZZ000", "BEISPIELMARKT"),
++        ("SVWZ+BEISPIELMARKT IBAN\n+DE00ZZZ000", "BEISPIELMARKT"),
++        ("SVWZ+BEISPIELMARKT IB\r\nAN+DE00ZZZ000", "BEISPIELMARKT"),
++        ("SVWZ+BEISPIELMARKT IB\rAN+DE00ZZZ000", "BEISPIELMARKT"),
++        ("SVWZ+BEISPIELMARKT IB\n\nAN+DE00ZZZ000", "BEISPIELMARKT"),
++        ("EREF+ZZZ0815 SV\nWZ+BEISPIELMARKT", "BEISPIELMARKT"),
++        ("EREF+ZZZ0815 S\nV\r\nW\rZ\n+BEISPIELMARKT", "BEISPIELMARKT"),
++        # A line break inside a value separates words and does not end the value.
++        ("SVWZ+BEISPIELMARKT FILIALE\nNORD", "BEISPIELMARKT FILIALE NORD"),
++        ("SVWZ+BEISPIELMARKT FILIALE\r\nNORD", "BEISPIELMARKT FILIALE NORD"),
+     ],
+ )
+ def test_sepa_memos_give_the_expected_token(memo: str, expected: str, tmp_path: Path) -> None:

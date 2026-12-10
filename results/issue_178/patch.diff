@@ -1,0 +1,2723 @@
+diff --git a/.oss-scanner/threat_model.md b/.oss-scanner/threat_model.md
+index 244ee24..4342d9b 100644
+--- a/.oss-scanner/threat_model.md
++++ b/.oss-scanner/threat_model.md
+@@ -330,16 +330,29 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+     matcher cannot see (*Known gaps*).
+   - A link changes no amount, date or account; it only makes document conditions
+     available to rules and a document link available to the writer.
+-- **Rolling-origin backtest** (`pipeline/trial`, built;
+-  `python -m autobook.pipeline.trial backtest`): run by hand over a corpus export, it
+-  measures the kNN tier, with token-Bayes as a negative control, month by month: each
+-  month is tested against an index of the rows dated before it only. It is evidence for
+-  the gate thresholds, which a human sets; it never sets them.
+-  - It reads only the corpus file and the normaliser profiles (it builds no paperless
+-    client and reads no token) and writes nothing but `--out`.
++- **Rolling-origin backtest** (`pipeline/trial` and `pipeline/mining`, built;
++  `autobook trial backtest`, or `python -m autobook.pipeline.trial backtest`): run by
++  hand over a corpus export, it measures the rules it mines from history (method
++  `rule`), and the kNN tier, with token-Bayes as a negative control, on all rows and on
++  the residual the rules leave, month by month: each month is tested against an index,
++  and rules, mined from the rows dated before it only. It is evidence for the gate
++  thresholds and for proposal 0004, which a human decides; it never sets them.
++  - It reads only the corpus file, the `coa` file (`--coa`) and the normaliser profiles
++    (it builds no paperless client, reads no token and opens no ledger) and writes
++    nothing but `--out`.
++  - Tier-1 rules are keyed on a creditor ID extracted from the counterparty-influenced
++    `raw_memo`. The ID is trusted only from a memo with exactly one `CRED+` tag that
++    stands before any `SVWZ+`, `ABWA+` or `ABWE+` tag, so text in the purpose field can at
++    most remove a row's creditor ID, sending it to the merchant-pattern tier; it cannot
++    substitute one. The rule assumes the bank writes the creditor ID before the purpose
++    text; the report counts refused IDs by reason so a real history can show where it
++    does not hold.
++  - The mining library's `Candidate` and `MiningRow` hold creditor IDs, tokens and
++    accounts in memory; those fields are kept out of `repr` and out of every message, and
++    a refused setting is named by its field, never its value.
+   - The report holds counts, rates, versions, thresholds and months only: no memo,
+-    token, merchant, account, amount or day. It is written to a new file beside `--out`
+-    and moved over it, as the linkage backtest's is.
++    token, merchant, creditor ID, account, amount or day. It is written to a new file
++    beside `--out` and moved over it, as the linkage backtest's is.
+ - **Linkage backtest** (`pipeline/trial`, `python -m autobook.pipeline.trial linkage`;
+   proposal 0002 D2): run by hand over a corpus export, it matches the corpus's rows
+   against paperless's bills month by month and writes a report the user decides
+diff --git a/README.md b/README.md
+index 92249f7..5cfc72f 100644
+--- a/README.md
++++ b/README.md
+@@ -16,7 +16,7 @@ in [paperless-ngx](https://docs.paperless-ngx.com/), it can resolve part of
+ that; the rest stays with the user.
+ 
+ > **Status: design, with the first building blocks implemented.** The memo
+-> normaliser, the kNN index and the rolling-origin backtest exist. Nothing
++> normaliser, the kNN index, rule mining and the rolling-origin backtest exist. Nothing
+ > writes to a ledger yet. The design is
+ > [proposal 0005](docs/design/proposals/draft/0005-beancount-ledger.md), with
+ > [proposal 0002](docs/design/proposals/draft/0002-document-driven-booking-via-paperless.md)
+diff --git a/docs/design/architecture/05-building-block-view.md b/docs/design/architecture/05-building-block-view.md
+index dd6dc9d..74e3de1 100644
+--- a/docs/design/architecture/05-building-block-view.md
++++ b/docs/design/architecture/05-building-block-view.md
+@@ -38,9 +38,10 @@ replaced by the components of section 5.3 when the ledger package is built
+ 
+ There is no launcher script: sequencing a run is the driver's job, and the
+ driver is a separate project (section 5.4). The `autobook` command (section 5.5)
+-is `cli.py`; so far it has two commands, `autobook export` and `autobook propose`, and the backtest and
+-the linkage backtest run as `python -m autobook.pipeline.trial backtest` and
+-`… linkage`. `import autobook` does not import the subpackages.
++is `cli.py`; so far it has three commands, `autobook export`, `autobook propose` and
++`autobook trial backtest`, and the linkage backtest runs as
++`python -m autobook.pipeline.trial linkage` (`python -m autobook.pipeline.trial backtest`
++stays, with the same options). `import autobook` does not import the subpackages.
+ 
+ ## 5.1 One process and one store
+ 
+@@ -1157,7 +1158,8 @@ Contains the **backtest**, which is **rolling-origin**: for each calendar month
+ after the first, the index holds the rows dated before the first day of m and the
+ test set is month m. Nothing dated in m or later enters m's index or token-Bayes
+ counts (a row's own date does not bound the past; the month boundary does), so a
+-row's future never votes for it. Results are reported per method and per
++row's future never votes for it. The rules are mined from that same history and applied
++to month m (below). Results are reported per method and per
+ confidence band, with token-Bayes as a negative control, and stratified by whether
+ the memo was seen before in the index or is novel; gate thresholds are set on the
+ **novel** stratum. Leave-one-out remains only as an upper bound and for the rule
+@@ -1169,18 +1171,81 @@ the **pack validator**, and from proposal 0002 the **linkage backtest**.
+ Recurring debits get no special treatment: they are mined like any other group
+ and mostly become creditor-ID rules.
+ 
+-Built so far: the backtest and the linkage backtest, with their command lines
+-(`python -m autobook.pipeline.trial backtest` and `… linkage`, section 6.6).
++Built so far: the backtest, with rule mining (`autobook.pipeline.mining`, build step
++2g, R1), and the linkage backtest, with their command lines (`autobook trial backtest`,
++`python -m autobook.pipeline.trial backtest` and `… linkage`, section 6.6). The rule
++miner's candidate file and `autobook trial mine` (#179), the rules file and the rule
++engine (#42) and LLM-drafted candidates (#45) are not built.
++
++**Rule mining** (`mining.mine`, proposal 0004 §2 and §3 as amended by proposal 0005).
++A library function: it reads rows and writes nothing, and it never imports `gnucash` or
++`beancount`. It mines two tiers from the rows dated before a `cutoff` and scores each
++candidate on the rows dated on or after it:
++
++- **Tier 1, creditor ID.** Rows grouped by `(source_account, sign, creditor_id)`. The ID
++  is read from the corpus row's `raw_memo`, never from the normalised token, with the
++  SEPA tags found as the `sepa` profile finds them (no word boundary in front, line
++  breaks anywhere inside a tag), whatever profile the account maps to. It is trusted
++  only where the bank puts it: the memo must hold exactly one `CRED+` tag, and that tag
++  must stand before any `SVWZ+`, `ABWA+` or `ABWE+` tag, which the counterparty or the
++  user writes. Its value, up to the next tag, must have the SEPA creditor-identifier
++  shape. Any other row has no creditor ID and goes to tier 4, so text in the purpose
++  field can at most remove a row's creditor ID, never substitute one. The rule assumes
++  that a bank's field 86 puts the creditor ID before the purpose text; the backtest
++  report counts every refusal by reason, so a real history can show whether it bites.
++- **Tier 4, merchant pattern.** The rows with no creditor ID, per
++  `(source_account, sign)`, form a kNN index under the caller's gates. A token *t* is a
++  seed when the query for *t* passes both gates, the rows whose token is exactly *t* all
++  name one destination, and that destination is the query's candidate. Other merchants'
++  rows take part in the query and its gates, but cannot veto a seed. The seed proposes
++  the pattern `^` + *t* + `(?!\w)`: anchored at the start and at the end of a word, so it
++  matches `MUSTER GMBH.` and `ZETA MARKT` but `ZETA` does not match `ZETAX`. The rows
++  whose token matches the pattern are the group. The kNN gates the cluster here and does
++  not classify; a pattern over several different tokens is drafted (by the LLM, #45),
++  not mined.
++- **Thresholds.** A group is a candidate with at least 6 rows, at least 0.98 of its
++  recency-weighted votes (the kNN half-life, ages to the cutoff) on one destination, and
++  its latest row agreeing (all of them, if several share the latest date).
++- **Never mined:** a row whose token carries an ambiguity flag (`^FLAG(?!\w)`), a
++  transfer (a destination that is an imported account, the `source_account` of some
++  corpus row) and a row booked to a clearing account. A row booked to an own account no
++  statement is imported for (a loan, a savings account) is mined like any other, because
++  production classifies it. Flags and clearing accounts are caller-supplied until the
++  rules file (#42) and S1 (#127) exist; a clearing account must be an `assets` account of
++  the `coa`, or the run refuses at `clearing_accounts[<i>]`.
++- **Held-out scoring is never circular.** A candidate's held-out coverage, precision and
++  disagreeing rows are those of the rows dated on or after the cutoff that it would
++  decide. A row several agreeing tier-4 candidates decide together counts for each of
++  them. A candidate with none is *unproven*, with no precision. A group whose rows all
++  lie on or after the cutoff yields no candidate. The default cutoff is twelve months
++  before the newest row.
++- **Applying candidates** (one order, for the held-out scoring and the backtest alike): a
++  tier-1 candidate for the row's creditor ID decides; otherwise a flagged token is not
++  decided; otherwise the tier-4 candidates whose pattern matches decide, if they name
++  one destination. A transfer is not exempt: a rule that matches it decides it.
++
++The backtest calls it at every origin month m with the rows dated before m and cutoff m,
++and applies every candidate to month m: m is the held-out period, so the backtest applies
++no inner cutoff and no unproven filter.
+ 
+ The backtest's method:
+ 
+-- **Methods.** `knn` is the gated kNN of the classifier (confidence is the vote
++- **Methods.** `rule` is what the mined candidates decide (confidence is the
++  deciding candidate's agreement on its mining rows, the lowest of several tier-4
++  matches); it has the same strata and bands as `knn`. `knn` is the gated kNN of the
++  classifier (confidence is the vote
+   share of the winner); `token_bayes`, the negative control, is multinomial naive
+   Bayes over the words of the token per `(source_account, sign)`, Laplace
+   smoothing over the partition's vocabulary, class priors from counts, no
+   recency, and abstains only on an empty partition (confidence is the winner's
+   normalised posterior). A word the partition's history does not hold is
+   skipped, so a token with no known word (or a blank one) goes by the priors.
++- **Production refusals are abstentions.** Wherever `knn` or `token_bayes` is scored (the
++  methods, the residual, the months and the sweep), a prediction of a clearing account
++  (proposal 0005 §18.1) and any prediction for a row whose token carries an ambiguity
++  flag count as abstentions: production never pre-marks a flagged merchant by memo
++  pattern, kNN or LLM. With no flag and no clearing account given, the numbers are those
++  of a run without them.
+ - **Strata.** A test row is `seen` if the index holds a row of the same
+   `(source_account, sign)` with the same token, `novel` otherwise; every result
+   is also given for `all`. Each carries `rows`, `accepted`, `correct`,
+@@ -1194,15 +1259,31 @@ The backtest's method:
+   the stored results; no re-query, and it never feeds back into the run. A row
+   that passes a cell's gates counts as correct when the vote's candidate is the
+   truth.
++- **Residual.** `residual` holds `rows`, `flagged`, `transfers` and the `knn` and
++  `token_bayes` results (strata and bands) over only the rows `rule` did not decide;
++  their index and counts still hold the whole history, as in production. A flagged row
++  stays in `rows`, because it is work for the human, and `flagged` counts it.
++- **Transfers.** `transfers` counts the test rows whose destination is an imported
++  account; `methods.rule.transfers` those a rule decided, each also scored in `rule` and
++  necessarily an error, since no candidate names an imported account; and
++  `residual.transfers` those left in the residual, scored as usual. Production routes
++  them to `match_existing`, so a reader can take them out. The two parts add up to
++  `transfers`.
++- **Refused creditor IDs.** `creditor_id_refused` counts the test rows with a `CRED+` tag
++  but no accepted creditor ID, by reason: `multiple`, `after_purpose` and `malformed`.
+ - **Upper bound.** `upper_bound.knn_leave_one_out`: one index over all rows,
+-  every row queried with `exclude=row`. Never under `methods`, never in the sweep.
++  every row queried with `exclude=row`. Never under `methods`, never in the sweep. It is
++  a ceiling, not an estimate of production, so no refusal above applies to it.
+ - **Report** (JSON): `report`, `report_version`, `normaliser_version`,
+-  `thresholds`, `bands`, `months` (`first`, `last`, `tested`, `by_month`; every
+-  calendar month after the first is tested and listed, one with no rows with zero
+-  counts), `methods`, `upper_bound`, `novel_sweep`. **Privacy:** counts, rates,
+-  versions, thresholds and months only; no memo, token, merchant, account, amount
+-  or day, and no per-account breakdown (ch.8 section 8.5).
+-- **Not yet:** per-cluster results (they come with the rule builder).
++  `thresholds` (the gates, the half-life and the miner's 6 rows and 0.98), `bands`,
++  `months` (`first`, `last`, `tested`, `by_month`: `knn`, `token_bayes`, `rule` and
++  `residual` counts; every calendar month after the first is tested and listed, one with
++  no rows with zero counts), `methods`, `residual`, `transfers`, `creditor_id_refused`,
++  `upper_bound`, `novel_sweep`. `report_version` is 2. **Privacy:** counts, rates,
++  versions, thresholds and months only; no memo, token, merchant, creditor ID, account,
++  amount or day, and no per-account breakdown (ch.8 section 8.5).
++- **Not yet:** per-cluster results (they come with the rule builder), the rule file and
++  `trial mine` (#179).
+ 
+ The linkage backtest's method (`trial.linkage`, proposal 0002 §8 *D2*):
+ 
+@@ -1554,7 +1635,7 @@ editor or another program (proposal 0005 §4.2).
+ | `autobook forget PATH` | Remove the staging record of a pre-image the user has deleted; refuses while the file exists | writes staging (under the writer lock) |
+ | `autobook status` | Last run, pending counts, the version tuple in force, entries that differ from staging, kept pre-images whose content changed. | read |
+ | `autobook export` | Print the reader's contracts (`coa`, `corpus`, `existing`), for inspection and for the trial | read |
+-| `autobook trial backtest …` | Rolling-origin backtest | read |
++| `autobook trial backtest …` | Rolling-origin backtest | none |
+ | `autobook trial linkage …` | Linkage backtest, proposal 0002 D2; reads paperless | none |
+ | `autobook trial mine` | Mine rule candidates from history (proposal 0004) | read |
+ | `autobook trial accept` | Record this trial's version tuple for production | none |
+@@ -1577,10 +1658,9 @@ The numbering is fixed: `propose` returns 7, so the first command that returns 3
+ landed. The ledger-load errors of `export` and `propose` stay at 2, provisionally, until
+ the writer lock of #38 lands and the reader separates the refusals that are code 4.
+ 
+-Of these commands, four exist today: `autobook export` and `autobook propose` (below), and the
+-backtest and the linkage backtest, which for now run as `python -m
+-autobook.pipeline.trial backtest` and `python -m autobook.pipeline.trial linkage`
+-(section 6.6).
++Of these commands, four exist today: `autobook export` and `autobook propose` (below),
++`autobook trial backtest` (section 6.6), and the linkage backtest, which for now runs as
++`python -m autobook.pipeline.trial linkage`.
+ 
+ ### `autobook propose`
+ 
+diff --git a/docs/design/architecture/06-runtime-view.md b/docs/design/architecture/06-runtime-view.md
+index 068e0c6..f3f12f3 100644
+--- a/docs/design/architecture/06-runtime-view.md
++++ b/docs/design/architecture/06-runtime-view.md
+@@ -532,27 +532,48 @@ Export the corpus with `autobook export` (or use a cached export) and run the
+ before m and test on month m. Report precision and coverage per method and per
+ confidence band, stratified by memo seen before versus novel, with token-Bayes
+ as the negative control; gate thresholds are set on the novel stratum.
++At every month m the rules are also mined again, from the rows before m alone
++(proposal 0004; section 5.2, *Trial tooling*), and applied to m: method `rule`, with the
++same strata and bands as `knn`. The kNN and the token-Bayes are also reported on the
++**residual**, the rows `rule` did not decide.
+ Leave-one-out is computed only as an upper bound. The command is
+ 
+ ```
+-python -m autobook.pipeline.trial backtest --corpus <corpus.json> --out <report.json> \
+-    --max-distance <x> --min-margin <y> [--normaliser-dir <dir>]
++autobook trial backtest --corpus <corpus.json> --coa <coa.json> --out <report.json> \
++    --max-distance <x> --min-margin <y> [--normaliser-dir <dir>] \
++    [--clearing-account <account>]… [--ambiguity-flag <WORD>]… [--json]
+ ```
+ 
+-This is the implemented entry point. The design lists the same backtest as
+-`autobook trial backtest` (section 5.5).
++`python -m autobook.pipeline.trial backtest` stays, with the same options and the same
++report. `--coa` is the `coa` contract of the same ledger (`autobook export --contract
++coa`): every corpus destination must be one of its accounts, and clearing accounts are
++checked against it. A **transfer** is a row booked to an imported account, the
++`source_account` of some corpus row: it is never mined, and the report counts the
++transfers a rule decided (scored as errors) and those left in the residual.
++`--clearing-account` names a clearing account as the ledger writes it
++(`Assets:Clearing`); it must be an `assets` account of the `coa`. `--ambiguity-flag` is an
++upper-case word (`[A-Z0-9]+`); a token that starts with it, as a whole word, is never
++mined, and the kNN and token-Bayes are credited nothing for it. Both are caller-supplied
++until the rules file and S1 exist, and empty by default. `--json` is accepted: the report
++is JSON either way. The creditor IDs of tier 1 are read from the memos under the trust
++rule of section 5.2, and the report counts the memos whose `CRED+` tag was refused.
+ 
+ `--max-distance` and `--min-margin` have no default: thresholds are a human
+-decision on the report, never a default of the tool. `--normaliser-dir` is passed
++decision on the report, never a default of the tool. They are read as numbers by the
++command itself, so a value that is not one is refused by field, not quoted by the
++argument parser. `--normaliser-dir` is passed
+ to `normaliser.load`; omitted, the default user directory applies. A corpus file
+-that is not a valid `corpus` contract, an unreadable file, a refused normaliser
+-profile, thresholds or a row that the kNN index refuses, or a report that cannot
++that is not a valid `corpus` contract, a coa file that is not a valid `coa` contract,
++an unreadable file, a refused normaliser
++profile, thresholds or a row that the kNN index refuses, a corpus destination the `coa`
++does not hold, a clearing account or an ambiguity flag that is refused, or a report that cannot
+ be written gives a one-line message on stderr, exit code 2 and no report; success
+ writes the JSON report and exits 0. The report is written to a new file in
+ `--out`'s directory and then moved over `--out`, so a write that fails part way
+ leaves what `--out` held before. The message names the kind of error and, at
+ most, the corpus field or the threshold it was raised at
+-(`corpus.rows[3].amount_cents`, `max_distance`), never the error's own text: that
++(`corpus.rows[3].amount_cents`, `max_distance`, `clearing_accounts[0]`,
++`ambiguity_flags[0]`, `coa`), never the error's own text: that
+ quotes the refused value (an amount, a date) or a profile path. A refused
+ normaliser profile gets no location at all: its location is a path the user
+ chose.
+@@ -590,7 +611,8 @@ of this module; the codes of proposal 0005 §4.3 are not implemented here. A mis
+ flag is refused by the argument parser itself, also with code 2. A corpus or a
+ normaliser profile is refused as for the backtest.
+ 
+-The rule builder, rule mining (proposal 0004), pack
++The rule builder, `autobook trial mine` (proposal 0004; its mining function exists, the
++candidate file and the command do not), pack
+ validator and linkage backtest are the same machinery applied to a candidate
+ rule, the user's history, a pack, or bill links. A successful trial records, with
+ `autobook trial accept`, the version tuple that production will require.
+diff --git a/docs/design/architecture/09-build-order-and-roadmap.md b/docs/design/architecture/09-build-order-and-roadmap.md
+index 93bd6d0..c655dd4 100644
+--- a/docs/design/architecture/09-build-order-and-roadmap.md
++++ b/docs/design/architecture/09-build-order-and-roadmap.md
+@@ -43,7 +43,7 @@ are the contracts between the ledger package and the rest (section 5.1).
+ |-------|---|-----------|------------------|--------|
+ | 1 | B0 | Spikes, recorded as tests (the licence was changed beforehand, [ADR-0005](../adr/0005-relicense-gpl-2-or-later.md)): a reader that emits `coa` and `corpus` from a synthetic ledger; content-hash stability; the root-name options check; what Fava and common editors do when the owned file is replaced under them; cost and price postings (exact weights, stable hashes, lots named through the ledger's booking) | The facts the write path rests on | done, apart from VS Code, which is checked by hand: the reader emits `coa` (version 2) and `corpus`; the content hash; the root-name options check; what Fava, vim and nano do when the owned file is replaced (ch.10); cost and price postings (`tests/ledger/test_cost_price.py`) |
+ | 2 | B1 | Conversion of the GnuCash book (proposal 0005 §14): a full export, a writer that turns it into ledger files, a reviewed decision file, mechanical verification (every transaction and posting compared by GUID, plus counts and balances) | The converted ledger equals the book. **Decision point: proposal 0005 is accepted or reworked.** | planned — human-run, attended |
+-| 3 | 2 + R1 | Corpus, rule mining, kNN, rolling-origin backtest harness. The `corpus` contract is unchanged, so this can run on a corpus from the GnuCash export and need not wait for B1 | **The premise**: mined rules decide the head at measured held-out precision, and history is dense and consistent enough for kNN (k-nearest-neighbour) to abstain reliably on the **residual** the rules leave, measured on novel memos. No writes, no LLM (large language model). **Decision point; proposal 0004 is accepted or reworked on this result.** | partly built. Implemented, with tests: the `corpus` contract (parse and serialise), the normaliser with its profiles, the kNN index with both gates, and the rolling-origin backtest with the token-Bayes control and the novel-stratum sweep, run as `python -m autobook.pipeline.trial backtest`; the reader that produces a corpus from a ledger (B0); and `autobook export`, which prints it (section 5.5). Not yet built: rule mining (R1) and `autobook trial` (the backtest is not yet a command of `autobook`). The tests use synthetic corpora and ledgers; no report on real history is recorded yet, so the decision is open |
++| 3 | 2 + R1 | Corpus, rule mining, kNN, rolling-origin backtest harness. The `corpus` contract is unchanged, so this can run on a corpus from the GnuCash export and need not wait for B1 | **The premise**: mined rules decide the head at measured held-out precision, and history is dense and consistent enough for kNN (k-nearest-neighbour) to abstain reliably on the **residual** the rules leave, measured on novel memos. No writes, no LLM (large language model). **Decision point; proposal 0004 is accepted or reworked on this result.** | partly built. Implemented, with tests: the `corpus` contract (parse and serialise), the normaliser with its profiles, the kNN index with both gates, rule mining (R1: creditor-ID and merchant-pattern candidates, held-out scoring), and the rolling-origin backtest with method `rule`, the kNN and token-Bayes results on the residual the rules leave, the token-Bayes control and the novel-stratum sweep, run as `autobook trial backtest` (or `python -m autobook.pipeline.trial backtest`); the reader that produces a corpus from a ledger (B0); and `autobook export`, which prints it (section 5.5). Not yet built: `autobook trial mine` and the candidate file (R2, #179). The tests use synthetic corpora and ledgers; no report on real history is recorded yet (#181), so the decision is open |
+ | 4 | D0 + D2 | Paperless spikes for bills, then the linkage backtest | **The second premise**: linked bills resolve a meaningful share of the residual. Read-only. **Decision point** for D3 and D4; **proposal 0002 is accepted or revised on this report.** | partly done. Built, with tests on synthetic data: the read-only paperless client, the bill matcher and the linkage report (`python -m autobook.pipeline.trial linkage`), whose residual is the kNN's abstentions, not yet the full cascade's. Open, both the human's: the D0 checks on bills, and the report on real data; no such report is recorded, so the decision is open |
+ | 5 | 3 | OFX input, admission, staging, dedup | Statements become staged lines with stable keys; a bad statement is rejected whole | planned |
+ | 6 | 6 + R2 | Review file with its strict parser; rules file, rule engine and the candidate file for accepting mined rules. S1 waits for step 4 (order 7) | **The loop closes here**: real statements in, accepted rules first, proposals shown, decisions recorded. Until the writer exists, `autobook decide` records the saved review file's decisions to staging and nothing is written, so shadow mode is the default state | planned |
+diff --git a/src/autobook/cli.py b/src/autobook/cli.py
+index 7e79287..c9ffbea 100644
+--- a/src/autobook/cli.py
++++ b/src/autobook/cli.py
+@@ -1,9 +1,12 @@
+ """The ``autobook`` command (ch.5 section 5.5; proposal 0005 sections 4.2 and 4.3).
+ 
+ Built so far: ``autobook export``, which prints the reader's ``coa`` and
+-``corpus`` contracts and is read-only, and ``autobook propose``, which admits OFX
+-statements into the staging store (:mod:`autobook.pipeline.admission`). Both reach the
+-ledger only through :mod:`autobook.book.reader` and :mod:`autobook.contracts`.
++``corpus`` contracts and is read-only, ``autobook propose``, which admits OFX
++statements into the staging store (:mod:`autobook.pipeline.admission`), and
++``autobook trial backtest``, the rolling-origin backtest of an exported corpus
++(:mod:`autobook.pipeline.trial`), which reads two contract files and writes one report
++file. ``export`` and ``propose`` reach the ledger only through :mod:`autobook.book.reader`
++and :mod:`autobook.contracts`; ``trial`` opens no ledger.
+ 
+ Standard output carries what was asked for, ``export``'s contracts or ``propose``'s
+ report, or nothing: every one is built before any is written; whatever else is written
+@@ -82,7 +85,9 @@ _TRACEBACK: Final = re.compile(
+ _LOCATION: Final = re.compile(r'File ".*", line \d+')
+ 
+ 
+-def _parser() -> argparse.ArgumentParser:
++def _parser(*, trial_options: bool = False) -> argparse.ArgumentParser:
++    """The command line. ``trial_options`` adds the options of ``trial backtest``, which
++    :func:`main` asks for only when the call is a ``trial`` one: see there."""
+     parser = argparse.ArgumentParser(
+         prog="autobook",
+         description="Books OFX bank statements into a Beancount ledger.",
+@@ -132,6 +137,18 @@ def _parser() -> argparse.ArgumentParser:
+         "--json", action="store_true", help="print one JSON document: each file's result"
+     )
+     propose.add_argument("files", nargs="+", metavar="FILE", help="an OFX statement")
++    trial_command = commands.add_parser(
++        "trial", help="trial tooling over an exported corpus; writes only its report file"
++    )
++    trial_commands = trial_command.add_subparsers(dest="trial_command", required=True)
++    backtest = trial_commands.add_parser(
++        "backtest",
++        help="rolling-origin backtest with rule mining; writes a counts-only JSON report",
++    )
++    if trial_options:
++        from autobook.pipeline import trial  # noqa: PLC0415 - see `main`
++
++        trial.add_backtest_arguments(backtest)
+     return parser
+ 
+ 
+@@ -585,16 +602,27 @@ def _write_all(stream: BinaryIO, data: bytes) -> None:
+ def main(argv: Sequence[str] | None = None) -> int:
+     """Run the command line and return the exit code.
+ 
+-    0 on success, 2 on a usage, configuration or ledger-load failure, 3 when ``propose``
+-    is refused for a changed periodless setting, 7 when it rejected a statement, 130 when
+-    interrupted (Ctrl-C, :func:`_interrupted`).
+-    Arguments argparse refuses raise ``SystemExit(2)``. Descriptor 1 is left pointing
+-    at standard error, or at os.devnull if that is closed (:func:`_stdout_kept`).
++    0 on success, 2 on a usage, configuration or ledger-load failure (for ``trial
++    backtest``, a refusal, with no report written), 3 when ``propose`` is refused for a
++    changed periodless setting, 7 when it rejected a statement, 130 when interrupted
++    (Ctrl-C, :func:`_interrupted`).
++    Arguments argparse refuses raise ``SystemExit(2)``. For ``export`` and ``propose``,
++    descriptor 1 is left pointing at standard error, or at os.devnull if that is closed
++    (:func:`_stdout_kept`); ``trial`` writes no standard output.
+     """
+     try:
+-        args = _parser().parse_args(argv)
++        # The trial tooling loads numpy and scikit-learn. With standard error closed
++        # (`2>&-`) that import leaves a library open at descriptor 2, which `_stdout_kept`
++        # would take for standard error: so only a `trial` call imports it, and `export`
++        # and `propose` stay as they were.
++        words = sys.argv[1:] if argv is None else list(argv)
++        args = _parser(trial_options=words[:1] == ["trial"]).parse_args(argv)
+         if args.command == "propose":
+             return _propose(args)
++        if args.command == "trial":
++            from autobook.pipeline import trial  # noqa: PLC0415 - see above
++
++            return trial.run(args)
+         return _export(args.ledger, args.source_account, args.contract)
+     except (KeyboardInterrupt, BaseExceptionGroup) as exc:
+         if not _interrupted(exc):
+diff --git a/src/autobook/pipeline/mining.py b/src/autobook/pipeline/mining.py
+new file mode 100644
+index 0000000..72b4ad1
+--- /dev/null
++++ b/src/autobook/pipeline/mining.py
+@@ -0,0 +1,626 @@
++"""Rule mining from history — building block of ch.5 section 5.2 (*Trial tooling*).
++
++Design: proposal 0004 sections 2, 3 and 5 (R1), as amended by proposal 0005 sections 6.1
++and 18.1; `docs/design/architecture/05-building-block-view.md`.
++
++A library, with no command line: :func:`mine` turns the rows of a history into rule
++**candidates**, and :func:`apply_candidates` says what a set of candidates decides for one
++row. The rolling-origin backtest (:func:`autobook.pipeline.trial.backtest`) mines at every
++origin month and applies the candidates to that month; ``trial mine`` (#179) will call
++:func:`mine` for a candidate file. Nothing here writes anything or reads a file.
++
++Two tiers are mined, with no model:
++
++* **tier 1, creditor ID** — rows grouped by ``(source_account, sign, creditor_id)``. The
++  creditor ID is read from the row's ``raw_memo`` under a trust rule
++  (:func:`creditor_id_refusal`): only a single ``CRED+`` tag that stands before the
++  purpose text counts;
++* **tier 4, merchant pattern** — rows with no creditor ID, per ``(source_account,
++  sign)``. A token is a *seed* when the kNN query for it passes both gates, the rows whose
++  token is exactly it all name one destination, and that destination is the query's
++  candidate. The seed proposes the anchored pattern ``^TOKEN(?!\\w)``, and the rows whose
++  token matches it are the group. The kNN gates the cluster here; it does not classify.
++  Other merchants' rows take part in the query and its gates, but cannot veto a seed.
++
++A group is a candidate when it has at least :data:`MIN_ROWS` rows, at least
++:data:`MIN_AGREEMENT` of its recency-weighted votes (the kNN half-life, ages measured to
++the cutoff) are for one destination, and its most recent row agrees: all of them, if
++several share the latest date. These are the design values of proposal 0004 section 2; a
++different value is a threshold change and needs a human.
++
++**Never mined**: a row whose token carries an ambiguity flag; a transfer (a destination
++that is an imported account, the ``source_account`` of some row); a row whose destination
++is a clearing account. So a candidate never names an imported account; it may name an
++account of the ``assets`` or ``liabilities`` root that is not imported, such as a loan,
++because production classifies those rows like any other. The other exclusions of proposal
++0004 hold without a code path here: the corpus contract carries only ``observed`` rows,
++and a two-split, ledger-exported corpus has no ``out_of_scope`` row and no split template.
++Schedulable recurring debits **are** mined (proposal 0005 removes 0004's exclusion).
++
++**Held-out scoring is never circular** (proposal 0004 section 3): only rows dated before
++the ``cutoff`` are mined, and each candidate is scored on the rows dated on or after it
++that it would decide. A candidate no such row reaches is *unproven*: it has no precision,
++never 1.0. A group whose rows all lie on or after the cutoff yields no candidate.
++
++Candidates and mining rows hold tokens, creditor IDs and accounts, which are personal data
++(ch.8 section 8.5): those fields stay out of ``repr`` and out of every message.
++
++Pipeline module: must never import `gnucash` or `beancount`.
++"""
++
++from __future__ import annotations
++
++import bisect
++import calendar
++import datetime
++import re
++from collections.abc import Collection, Iterable, Sequence
++from dataclasses import dataclass, field, replace
++from typing import Final, Literal
++
++from autobook.contracts import CoaContract, CorpusContract, Sign
++from autobook.pipeline.classifier import HALF_LIFE_DAYS, IndexRow, KnnIndex, index_rows
++from autobook.pipeline.normaliser import Normaliser
++
++__all__ = [
++    "CREDITOR_ID_REFUSALS",
++    "MIN_AGREEMENT",
++    "MIN_ROWS",
++    "Candidate",
++    "CreditorIdRefusal",
++    "Decision",
++    "Exclusions",
++    "MiningError",
++    "MiningRow",
++    "RuleSet",
++    "apply_candidates",
++    "creditor_id_refusal",
++    "default_cutoff",
++    "mine",
++    "mining_rows",
++]
++
++# Proposal 0004 section 2: at least this many rows, and this share of the recency-weighted
++# votes on one destination.
++MIN_ROWS: Final = 6
++MIN_AGREEMENT: Final = 0.98
++
++_HELD_OUT_YEARS: Final = 1  # twelve months
++
++_Account = tuple[str, ...]
++
++
++class MiningError(ValueError):
++    """A setting or a row was not accepted by the mining library.
++
++    Messages name the field (``clearing_accounts[1]``), never its value: accounts, tokens
++    and creditor IDs are personal data (ch.8 section 8.5).
++    """
++
++
++# --- the creditor ID ------------------------------------------------------------------
++
++# The full SEPA tag set, as `profiles/sepa.toml` lists it. A tag may be split by line
++# breaks between any two of its characters, also right before the `+` (field 86 wraps at
++# a fixed width), and is found with no word boundary in front of it, because some exports
++# glue the fields.
++_TAGS: Final = (
++    "EREF",
++    "KREF",
++    "MREF",
++    "CRED",
++    "DEBT",
++    "COAM",
++    "OAMT",
++    "SVWZ",
++    "ABWA",
++    "ABWE",
++    "IBAN",
++    "BIC",
++    "BREF",
++    "RREF",
++    "PURP",
++)
++# Written by the counterparty or the user: the purpose text, the ultimate debtor and the
++# ultimate creditor.
++_PURPOSE_TAGS: Final = ("SVWZ", "ABWA", "ABWE")
++_BREAKS: Final = r"[\r\n]*"
++
++
++def _tags(words: Iterable[str]) -> re.Pattern[str]:
++    """Any one of ``words`` as a tag: line breaks between any two characters, then ``+``."""
++    return re.compile(
++        "(?:" + "|".join(_BREAKS.join(word) for word in words) + ")" + _BREAKS + r"\+"
++    )
++
++
++_ANY_TAG: Final = _tags(_TAGS)
++_CRED_TAG: Final = _tags(["CRED"])
++_PURPOSE_TAG: Final = _tags(_PURPOSE_TAGS)
++# A SEPA creditor identifier: two letters, two digits, three alphanumerics, then 1-28
++# alphanumerics.
++_CREDITOR_ID: Final = re.compile(r"[A-Z]{2}[0-9]{2}[A-Z0-9]{3}[A-Z0-9]{1,28}")
++_LAYOUT: Final = re.compile(r"[\r\n ]")
++
++CreditorIdRefusal = Literal["multiple", "after_purpose", "malformed"]
++# Every reason a memo with a `CRED+` tag can have no creditor ID, in report order.
++CREDITOR_ID_REFUSALS: Final[tuple[CreditorIdRefusal, ...]] = (
++    "multiple",
++    "after_purpose",
++    "malformed",
++)
++
++
++def _read_creditor_id(raw_memo: str) -> tuple[str | None, CreditorIdRefusal | None]:
++    """The memo's creditor ID, or why a memo with a ``CRED+`` tag has none.
++
++    Trusted only where the bank puts it: exactly one ``CRED+`` tag, standing before any
++    ``SVWZ+``, ``ABWA+`` or ``ABWE+`` tag. Its value runs up to the next tag of the full
++    set, or the end, and is accepted only in the creditor-identifier shape once line
++    breaks and spaces are removed. Whoever writes the purpose text can at most *remove* a
++    row's creditor ID this way, by adding a ``CRED+`` of their own; they cannot substitute
++    one.
++    """
++    memo = raw_memo.upper()
++    found = list(_CRED_TAG.finditer(memo))
++    if not found:
++        return None, None
++    if len(found) > 1:
++        return None, "multiple"
++    (cred,) = found
++    purpose = _PURPOSE_TAG.search(memo)
++    if purpose is not None and purpose.start() < cred.start():
++        return None, "after_purpose"
++    following = _ANY_TAG.search(memo, cred.end())
++    value = _LAYOUT.sub(
++        "", memo[cred.end() : len(memo) if following is None else following.start()]
++    )
++    if _CREDITOR_ID.fullmatch(value) is None:
++        return None, "malformed"
++    return value, None
++
++
++def creditor_id_refusal(raw_memo: str) -> CreditorIdRefusal | None:
++    """Why a memo that has a ``CRED+`` tag yields no creditor ID, else ``None``.
++
++    ``None`` for a memo with an accepted creditor ID and for one with no ``CRED+`` tag
++    at all. ``multiple``: two or more ``CRED+`` tags. ``after_purpose``: the single tag
++    stands after an ``SVWZ+``, ``ABWA+`` or ``ABWE+`` tag. ``malformed``: its value does
++    not have the creditor-identifier shape. The reason holds no part of the memo.
++    """
++    return _read_creditor_id(raw_memo)[1]
++
++
++@dataclass(frozen=True)
++class MiningRow:
++    """A history row with the creditor ID its memo carried (``None`` when it carried none).
++
++    :class:`IndexRow` has no raw memo, and the normalised token still holds the ``CRED+``
++    value mixed with other words, so the ID travels next to the row. Neither field is in
++    ``repr``: both are personal data.
++    """
++
++    row: IndexRow = field(repr=False)
++    creditor_id: str | None = field(default=None, repr=False)
++
++
++def mining_rows(corpus: CorpusContract, normaliser: Normaliser) -> tuple[MiningRow, ...]:
++    """One :class:`MiningRow` per corpus row, in order.
++
++    The index row is :func:`autobook.pipeline.classifier.index_rows`'s. The creditor ID is
++    extracted from the **same corpus row's** ``raw_memo``, never from the normalised token,
++    whatever normaliser profile the row's source account maps to.
++    """
++    rows = index_rows(corpus, normaliser)
++    return tuple(
++        MiningRow(row, _read_creditor_id(source.raw_memo)[0])
++        for source, row in zip(corpus.rows, rows, strict=True)
++    )
++
++
++# --- what is never mined --------------------------------------------------------------
++
++_FLAG: Final = re.compile(r"[A-Z0-9]+")
++
++
++def _anchored(text: str) -> str:
++    """``text`` as a pattern anchored at the token's start and at a word's end.
++
++    ``(?!\\w)`` and not ``\\b``: a token that ends in a non-word character
++    (``MUSTER GMBH.``, ``SHOP*``) is matched too, and ``ZETA`` still does not match
++    ``ZETAX``.
++    """
++    return "^" + re.escape(text) + r"(?!\w)"
++
++
++class Exclusions:
++    """The ``coa`` and the caller's settings that say which rows are never mined.
++
++    ``imported_accounts`` are the accounts statements are imported for: a row booked to
++    one of them is a transfer, which the structural checks own. ``clearing_accounts`` are
++    account paths; each must be an account the ``coa`` holds under the ``assets`` root.
++    ``ambiguity_flags`` are non-empty upper-case words (``[A-Z0-9]+``); a normalised token
++    *carries* a flag when it matches ``^FLAG(?!\\w)``, the anchoring of a tier-4 pattern.
++    Anything else raises :class:`MiningError` located at ``clearing_accounts[<i>]`` or
++    ``ambiguity_flags[<i>]``, so a typo fails loudly and does not quietly switch the
++    abstention rule off (proposal 0005 section 18.1).
++    """
++
++    def __init__(
++        self,
++        coa: CoaContract,
++        clearing_accounts: Collection[_Account] = (),
++        ambiguity_flags: Collection[str] = (),
++        imported_accounts: Collection[_Account] = (),
++    ) -> None:
++        self._known = frozenset(account.path for account in coa.accounts)
++        assets = frozenset(account.path for account in coa.accounts if account.root == "assets")
++        for i, account in enumerate(clearing_accounts):
++            if type(account) is not tuple or not _held(account, assets):
++                raise MiningError(f"clearing_accounts[{i}]: not an account of the coa's assets")
++        self._clearing = frozenset(clearing_accounts)
++        for i, flag in enumerate(ambiguity_flags):
++            if type(flag) is not str or _FLAG.fullmatch(flag) is None:
++                raise MiningError(f"ambiguity_flags[{i}]: expected an upper-case word")
++        self._flags = tuple(sorted(set(ambiguity_flags)))
++        words = "|".join(re.escape(word) for word in self._flags)
++        self._flagged = re.compile("^(?:" + words + r")(?!\w)") if words else None
++        for i, account in enumerate(imported_accounts):
++            if type(account) is not tuple or not all(type(part) is str for part in account):
++                raise MiningError(f"imported_accounts[{i}]: expected an account path")
++        self._imported = frozenset(imported_accounts)
++
++    @property
++    def clearing(self) -> frozenset[_Account]:
++        return self._clearing
++
++    @property
++    def flags(self) -> tuple[str, ...]:
++        return self._flags
++
++    def carries_flag(self, token: str) -> bool:
++        return self._flagged is not None and self._flagged.match(token) is not None
++
++    def is_transfer(self, destination: _Account) -> bool:
++        """Whether ``destination`` is an imported account."""
++        return destination in self._imported
++
++    def is_clearing(self, destination: _Account) -> bool:
++        return destination in self._clearing
++
++    def never_mined(self, row: IndexRow) -> bool:
++        return (
++            self.carries_flag(row.token)
++            or self.is_transfer(row.destination_account)
++            or self.is_clearing(row.destination_account)
++        )
++
++    def check_destinations(self, destinations: Iterable[_Account], where: str) -> None:
++        """Refuse a destination the ``coa`` does not hold, located at ``where[<i>]``."""
++        for i, destination in enumerate(destinations):
++            if destination not in self._known:
++                raise MiningError(
++                    f"{where}[{i}].destination_account: not an account of the coa"
++                )
++
++
++def _held(account: _Account, accounts: frozenset[_Account]) -> bool:
++    try:
++        return account in accounts
++    except TypeError:  # a component that cannot be hashed
++        return False
++
++
++# --- candidates -----------------------------------------------------------------------
++
++
++@dataclass(frozen=True)
++class Candidate:
++    """One mined rule candidate and how it did on the rows held out from mining.
++
++    ``key`` is the creditor ID (tier 1) or the anchored pattern ``^TOKEN(?!\\w)`` (tier
++    4). ``agreement`` is the recency-weighted share of the mining rows on ``destination``,
++    and ``rows`` how many there were. ``held_out_coverage`` counts the rows dated on or
++    after the cutoff that the candidate decides, ``held_out_correct`` those it books right,
++    and ``held_out_disagreeing`` the rest. With no such row it is :attr:`unproven` and
++    ``held_out_precision`` is ``None``, never 1.0.
++    """
++
++    tier: Literal[1, 4]
++    source_account: _Account = field(repr=False)
++    sign: Sign
++    key: str = field(repr=False)
++    destination: _Account = field(repr=False)
++    agreement: float
++    rows: int
++    held_out_coverage: int = 0
++    held_out_correct: int = 0
++    held_out_precision: float | None = None
++    held_out_disagreeing: tuple[IndexRow, ...] = field(default=(), repr=False)
++
++    @property
++    def unproven(self) -> bool:
++        return self.held_out_coverage == 0
++
++
++@dataclass(frozen=True)
++class Decision:
++    """What the candidates decide for one row.
++
++    ``deciding`` holds the positions, in the sequence given to :class:`RuleSet`, of the
++    candidates that decided it (one for tier 1; every agreeing match for tier 4).
++    ``confidence`` is the deciding candidate's agreement, the lowest of them for tier 4.
++    """
++
++    destination: _Account = field(repr=False)
++    confidence: float
++    deciding: tuple[int, ...]
++
++
++class RuleSet:
++    """Candidates indexed for :func:`apply_candidates`, with the exclusions they run under."""
++
++    def __init__(self, candidates: Sequence[Candidate], exclusions: Exclusions) -> None:
++        self.candidates: Final = tuple(candidates)
++        self.exclusions: Final = exclusions
++        self._by_creditor: Final[dict[tuple[_Account, Sign, str], int]] = {}
++        self._by_pattern: Final[
++            dict[tuple[_Account, Sign], list[tuple[re.Pattern[str], int]]]
++        ] = {}
++        for position, candidate in enumerate(self.candidates):
++            if candidate.tier == 1:
++                key = (candidate.source_account, candidate.sign, candidate.key)
++                self._by_creditor[key] = position
++            else:
++                group = (candidate.source_account, candidate.sign)
++                pattern = re.compile(candidate.key)
++                self._by_pattern.setdefault(group, []).append((pattern, position))
++
++
++def apply_candidates(rules: RuleSet, row: MiningRow) -> Decision | None:
++    """What ``rules`` decide for ``row``, or ``None`` when they do not decide it.
++
++    One deterministic order (proposal 0005 section 6), used by the held-out scoring of
++    :func:`mine` and by the backtest alike:
++
++    1. a tier-1 candidate for the row's ``(source_account, sign, creditor_id)`` decides;
++    2. otherwise a row whose token carries an ambiguity flag is not decided (tier 3 forces
++       a human);
++    3. otherwise the tier-4 candidates of its ``(source_account, sign)`` whose pattern
++       matches the token decide, if all of them name one destination; if they disagree, or
++       none matches, the row is not decided.
++
++    A transfer is not exempt: a rule decides it whenever it matches, as the rule engine
++    would.
++    """
++    index = row.row
++    if row.creditor_id is not None:
++        found = rules._by_creditor.get((index.source_account, index.sign, row.creditor_id))
++        if found is not None:
++            candidate = rules.candidates[found]
++            return Decision(candidate.destination, candidate.agreement, (found,))
++    if rules.exclusions.carries_flag(index.token):
++        return None
++    matches = [
++        position
++        for pattern, position in rules._by_pattern.get((index.source_account, index.sign), ())
++        if pattern.match(index.token) is not None
++    ]
++    if not matches:
++        return None
++    destinations = {rules.candidates[position].destination for position in matches}
++    if len(destinations) != 1:
++        return None
++    return Decision(
++        destinations.pop(),
++        min(rules.candidates[position].agreement for position in matches),
++        tuple(matches),
++    )
++
++
++# --- mining ---------------------------------------------------------------------------
++
++
++def _verdict(rows: Sequence[IndexRow], cutoff: datetime.date) -> tuple[_Account, float] | None:
++    """The winning destination and its agreement if ``rows`` meet the thresholds."""
++    if len(rows) < MIN_ROWS:
++        return None
++    weights: dict[_Account, float] = {}
++    for row in rows:
++        age_days = max(0, (cutoff - row.post_date).days)
++        weight = 0.5 ** (age_days / HALF_LIFE_DAYS)  # as KnnIndex._vote weighs a row's age
++        weights[row.destination_account] = weights.get(row.destination_account, 0.0) + weight
++    # Largest weight first; on an exact tie the smaller path tuple.
++    winner, top = min(weights.items(), key=lambda item: (-item[1], item[0]))
++    agreement = top / sum(weights.values())
++    if agreement < MIN_AGREEMENT:
++        return None
++    latest = max(row.post_date for row in rows)
++    if any(row.post_date == latest and row.destination_account != winner for row in rows):
++        return None
++    return winner, agreement
++
++
++def _tier1(eligible: Sequence[MiningRow], cutoff: datetime.date) -> list[Candidate]:
++    groups: dict[tuple[_Account, Sign, str], list[IndexRow]] = {}
++    for mining in eligible:
++        if mining.creditor_id is not None:
++            row = mining.row
++            groups.setdefault((row.source_account, row.sign, mining.creditor_id), []).append(
++                row
++            )
++    found: list[Candidate] = []
++    for (source, sign, creditor_id), members in groups.items():
++        verdict = _verdict(members, cutoff)
++        if verdict is not None:
++            destination, agreement = verdict
++            found.append(
++                Candidate(1, source, sign, creditor_id, destination, agreement, len(members))
++            )
++    return found
++
++
++def _matching(
++    pattern: re.Pattern[str],
++    prefix: str,
++    names: Sequence[str],
++    by_token: dict[str, list[IndexRow]],
++) -> list[IndexRow]:
++    """The rows whose token matches ``pattern``, an anchored ``prefix``.
++
++    Every such token starts with ``prefix``, so only the run of sorted ``names`` that
++    does is tried.
++    """
++    rows: list[IndexRow] = []
++    for position in range(bisect.bisect_left(names, prefix), len(names)):
++        name = names[position]
++        if not name.startswith(prefix):
++            break
++        if pattern.match(name) is not None:
++            rows.extend(by_token[name])
++    return rows
++
++
++def _tier4(
++    eligible: Sequence[MiningRow],
++    cutoff: datetime.date,
++    *,
++    max_distance: float,
++    min_margin: float,
++) -> list[Candidate]:
++    partitions: dict[tuple[_Account, Sign], list[IndexRow]] = {}
++    for mining in eligible:
++        if mining.creditor_id is None:
++            row = mining.row
++            partitions.setdefault((row.source_account, row.sign), []).append(row)
++    found: list[Candidate] = []
++    for (source, sign), members in partitions.items():
++        index = KnnIndex.build(members, max_distance=max_distance, min_margin=min_margin)
++        version = members[0].normaliser_version
++        by_token: dict[str, list[IndexRow]] = {}
++        for row in members:
++            by_token.setdefault(row.token, []).append(row)
++        names = sorted(by_token)
++        for token in names:
++            if not token.strip():
++                continue
++            # (ii) The token's own rows, by exact equality (not the query's distance-0
++            # voters: a reordered token is at distance 0 too), name one destination.
++            own = {row.destination_account for row in by_token[token]}
++            if len(own) != 1:
++                continue
++            key = _anchored(token)
++            pattern = re.compile(key)
++            group = _matching(pattern, token, names, by_token)
++            if len(group) < MIN_ROWS:
++                continue  # `_verdict` would refuse it; spares the query
++            result = index.query(token, source, sign, as_of=cutoff, normaliser_version=version)
++            # (i) both gates pass, and (iii) the query's candidate is that destination.
++            # Other merchants' rows count only through the gates, never as a veto.
++            if not result.accepted or result.candidate not in own:
++                continue
++            verdict = _verdict(group, cutoff)
++            if verdict is not None:
++                destination, agreement = verdict
++                found.append(
++                    Candidate(4, source, sign, key, destination, agreement, len(group))
++                )
++    return found
++
++
++def default_cutoff(rows: Sequence[MiningRow]) -> datetime.date:
++    """Twelve months before the newest row: the same day of the month, clamped to its last."""
++    if not rows:
++        raise MiningError("rows: there are no rows to take a cutoff from")
++    newest = max(mining.row.post_date for mining in rows)
++    year = newest.year - _HELD_OUT_YEARS
++    last_day = calendar.monthrange(year, newest.month)[1]
++    return datetime.date(year, newest.month, min(newest.day, last_day))
++
++
++def mine(
++    rows: Sequence[MiningRow],
++    *,
++    coa: CoaContract,
++    cutoff: datetime.date,
++    max_distance: float,
++    min_margin: float,
++    clearing_accounts: Collection[_Account] = (),
++    ambiguity_flags: Collection[str] = (),
++    imported_accounts: Collection[_Account] | None = None,
++) -> tuple[Candidate, ...]:
++    """Mine rule candidates from the rows dated before ``cutoff`` and score them on the rest.
++
++    ``max_distance`` and ``min_margin`` are the kNN gates tier 4 clusters under (no
++    default: they come from backtest evidence). ``imported_accounts`` defaults to the
++    ``source_account`` of every row given; a caller that passes only part of a corpus
++    (the backtest passes each origin's history) passes the whole corpus's, because which
++    accounts are imported is configuration, not an observation of the past.
++
++    Raises :class:`MiningError` for a ``cutoff`` that is not a date, a destination the
++    ``coa`` does not hold, a clearing account that is not one of its ``assets`` accounts
++    and an ambiguity flag that is not an upper-case word, and
++    :class:`autobook.pipeline.classifier.KnnError` for gates the index refuses.
++
++    The result is in a fixed order (tier, source account, sign, key).
++    """
++    if type(cutoff) is not datetime.date:
++        raise MiningError(f"cutoff: expected a date, got {type(cutoff).__name__}")
++    # Validates the gates up front, even when no row is eligible.
++    KnnIndex.build([], max_distance=max_distance, min_margin=min_margin)
++    if imported_accounts is None:
++        imported_accounts = {mining.row.source_account for mining in rows}
++    exclusions = Exclusions(coa, clearing_accounts, ambiguity_flags, imported_accounts)
++    exclusions.check_destinations((mining.row.destination_account for mining in rows), "rows")
++
++    eligible = [
++        mining
++        for mining in rows
++        if mining.row.post_date < cutoff and not exclusions.never_mined(mining.row)
++    ]
++    mined = _tier1(eligible, cutoff) + _tier4(
++        eligible, cutoff, max_distance=max_distance, min_margin=min_margin
++    )
++    mined.sort(key=lambda c: (c.tier, c.source_account, c.sign, c.key))
++    return _scored(mined, rows, cutoff, exclusions)
++
++
++def _scored(
++    mined: Sequence[Candidate],
++    rows: Sequence[MiningRow],
++    cutoff: datetime.date,
++    exclusions: Exclusions,
++) -> tuple[Candidate, ...]:
++    """Each candidate with its result on the rows dated on or after ``cutoff``.
++
++    A row that several agreeing tier-4 candidates decide together counts for each of
++    them; a row tier 1 decides counts for the tier-1 candidate only; a row whose matching
++    tier-4 candidates disagree is decided by none and counts for none.
++    """
++    rules = RuleSet(mined, exclusions)
++    correct = [0] * len(mined)
++    disagreeing: list[list[IndexRow]] = [[] for _ in mined]
++    for mining in rows:
++        if mining.row.post_date < cutoff:
++            continue
++        decision = apply_candidates(rules, mining)
++        if decision is None:
++            continue
++        for position in decision.deciding:
++            if decision.destination == mining.row.destination_account:
++                correct[position] += 1
++            else:
++                disagreeing[position].append(mining.row)
++    scored: list[Candidate] = []
++    for position, candidate in enumerate(mined):
++        coverage = correct[position] + len(disagreeing[position])
++        scored.append(
++            replace(
++                candidate,
++                held_out_coverage=coverage,
++                held_out_correct=correct[position],
++                held_out_precision=correct[position] / coverage if coverage else None,
++                held_out_disagreeing=tuple(disagreeing[position]),
++            )
++        )
++    return tuple(scored)
+diff --git a/src/autobook/pipeline/trial.py b/src/autobook/pipeline/trial.py
+index 6b4ddb7..3997596 100644
+--- a/src/autobook/pipeline/trial.py
++++ b/src/autobook/pipeline/trial.py
+@@ -3,25 +3,29 @@
+ Design: `docs/design/architecture/05-building-block-view.md`.
+ 
+ This module holds the **rolling-origin backtest**, the **linkage backtest** (proposal
+-0002 D2) and their command line:
+-``python -m autobook.pipeline.trial backtest --corpus <corpus.json> --out <report.json>
+---max-distance <x> --min-margin <y> [--normaliser-dir <dir>]``, and
+-``python -m autobook.pipeline.trial linkage`` with the same options, ``--currency``,
+-``--before-days``, ``--after-days``, ``--paperless-url``, ``--bill-type``,
++0002 D2) and their command lines: ``autobook trial backtest`` and
++``python -m autobook.pipeline.trial backtest``, with the same options (``--corpus
++<corpus.json> --coa <coa.json> --out <report.json> --max-distance <x> --min-margin <y>``,
++``[--normaliser-dir <dir>] [--clearing-account <account>]... [--ambiguity-flag <WORD>]...
++[--json]``), and ``python -m autobook.pipeline.trial linkage`` with the options of
++``backtest`` less ``--coa``, ``--clearing-account`` and ``--ambiguity-flag``, plus
++``--currency``, ``--before-days``, ``--after-days``, ``--paperless-url``, ``--bill-type``,
+ ``--credit-note-type`` and ``--total-field``.
+ 
+ For every calendar month m after the first, the rows dated before the first day of m
+ are the history, and month m is the test set. Nothing dated in m or later enters m's
+-index or its token-Bayes counts, so no row's own future votes for it. Results are per
+-method (the gated kNN of the classifier, and token-Bayes as the negative control), per
+-confidence band and per stratum (a memo seen before in the history, or novel). Gate
+-thresholds are chosen on the novel stratum: the report carries a sweep of it. A
+-leave-one-out number is reported under ``upper_bound`` only, and is never used for
+-thresholds.
++index, its token-Bayes counts or the rules mined for it, so no row's own future votes for
++it. Results are per method (``rule``, the candidates :mod:`autobook.pipeline.mining`
++mines from the history; the gated kNN of the classifier; and token-Bayes as the negative
++control), per confidence band and per stratum (a memo seen before in the history, or
++novel). The kNN and the token-Bayes are also reported on the **residual**, the rows
++``rule`` did not decide. Gate thresholds are chosen on the novel stratum: the report
++carries a sweep of it. A leave-one-out number is reported under ``upper_bound`` only, and
++is never used for thresholds.
+ 
+ The backtest's report holds counts, rates, versions, thresholds and months only: no
+-memo, token, merchant, account, amount or day (ch.8 section 8.5). It is evidence;
+-thresholds are set by a human, never by this module.
++memo, token, merchant, creditor ID, account, amount or day (ch.8 section 8.5). It is
++evidence; thresholds are set by a human, never by this module.
+ 
+ The linkage backtest measures how many bank rows paperless's bills could be linked to,
+ and how many of the rows the kNN abstains on gain a bill. The rows are matched one
+@@ -55,12 +59,20 @@ import sys
+ import tempfile
+ from collections import Counter
+ from collections.abc import Callable, Collection, Iterable, Sequence
+-from dataclasses import dataclass
++from dataclasses import dataclass, field
+ from pathlib import Path
+ from typing import Any, Final, TextIO, TypeVar
+ 
+-from autobook.contracts import CORPUS_NAME, ContractError, CorpusContract, corpus_from_json
+-from autobook.pipeline import paperless
++from autobook.contracts import (
++    COA_NAME,
++    CORPUS_NAME,
++    CoaContract,
++    ContractError,
++    CorpusContract,
++    coa_from_json,
++    corpus_from_json,
++)
++from autobook.pipeline import mining, paperless
+ from autobook.pipeline.bill_matcher import (
+     BankRow,
+     BillMatchError,
+@@ -83,13 +95,15 @@ __all__ = [
+     "REPORT_VERSION",
+     "SWEEP_DISTANCES",
+     "SWEEP_MARGINS",
++    "add_backtest_arguments",
+     "backtest",
+     "linkage",
+     "main",
++    "run",
+     "run_trial",
+ ]
+ 
+-REPORT_VERSION: Final = 1
++REPORT_VERSION: Final = 2
+ LINKAGE_REPORT_VERSION: Final = 1
+ 
+ # Band edges over confidence: [0, 0.5), [0.5, 0.7), [0.7, 0.9), [0.9, 1].
+@@ -202,9 +216,13 @@ def _by_month(rows: Sequence[IndexRow]) -> dict[_Month, list[int]]:
+     return {month: found.get(month, []) for month in _calendar(min(found), max(found))}
+ 
+ 
++def _start(month: _Month) -> datetime.date:
++    return datetime.date(month[0], month[1], 1)
++
++
+ def _history(rows: Sequence[IndexRow], month: _Month) -> list[IndexRow]:
+     """The rows dated before the month's first day: all that may speak for its rows."""
+-    start = datetime.date(month[0], month[1], 1)
++    start = _start(month)
+     return [row for row in rows if row.post_date < start]
+ 
+ 
+@@ -281,6 +299,15 @@ def _sweep(outcomes: Sequence[_Outcome]) -> list[dict[str, Any]]:
+     return sweep
+ 
+ 
++def _abstained(outcome: _Outcome) -> _Outcome:
++    """The same row with the method's answer taken back: an abstention, for every count.
++
++    ``nearest_distance`` and ``margin`` go too, so the threshold sweep, which re-applies
++    the gates to them, cannot accept it either.
++    """
++    return _Outcome(seen=outcome.seen, accepted=False, correct=False, confidence=None)
++
++
+ def _knn_outcome(
+     index: KnnIndex,
+     row: IndexRow,
+@@ -288,6 +315,7 @@ def _knn_outcome(
+     seen: bool,
+     *,
+     exclude: IndexRow | None = None,
++    clearing: Collection[_Account] = (),
+ ) -> _Outcome:
+     result = index.query(
+         row.token,
+@@ -298,6 +326,10 @@ def _knn_outcome(
+         exclude=exclude,
+     )
+     truth = row.destination_account
++    # Proposal 0005 section 18.1: a prediction of a clearing account is never credited, the
++    # threshold sweep's included.
++    if result.candidate in clearing:
++        return _Outcome(seen=seen, accepted=False, correct=False, confidence=None)
+     return _Outcome(
+         seen=seen,
+         accepted=result.accepted,
+@@ -309,9 +341,11 @@ def _knn_outcome(
+     )
+ 
+ 
+-def _bayes_outcome(bayes: _TokenBayes, row: IndexRow, seen: bool) -> _Outcome:
++def _bayes_outcome(
++    bayes: _TokenBayes, row: IndexRow, seen: bool, *, clearing: Collection[_Account] = ()
++) -> _Outcome:
+     verdict = bayes.classify(row.token, (row.source_account, row.sign))
+-    if verdict is None:
++    if verdict is None or verdict[0] in clearing:
+         return _Outcome(seen=seen, accepted=False, correct=False, confidence=None)
+     account, posterior = verdict
+     return _Outcome(
+@@ -334,48 +368,190 @@ def _counts(outcomes: Sequence[_Outcome]) -> dict[str, int]:
+     }
+ 
+ 
++def _rule_outcome(decision: mining.Decision | None, row: IndexRow, seen: bool) -> _Outcome:
++    if decision is None:
++        return _Outcome(seen=seen, accepted=False, correct=False, confidence=None)
++    return _Outcome(
++        seen=seen,
++        accepted=True,
++        correct=decision.destination == row.destination_account,
++        confidence=decision.confidence,
++    )
++
++
++@dataclass
++class _Tally:
++    """The outcomes and counts of the tested rows, as `backtest` reports them.
++
++    Never leaves this module. ``residual_*`` hold only the rows ``rule`` did not decide.
++    ``transfers`` counts every tested transfer row; ``rule_transfers`` and
++    ``residual_transfers`` split them by whether ``rule`` decided the row.
++    """
++
++    knn: list[_Outcome] = field(default_factory=list)
++    token_bayes: list[_Outcome] = field(default_factory=list)
++    rule: list[_Outcome] = field(default_factory=list)
++    residual_knn: list[_Outcome] = field(default_factory=list)
++    residual_bayes: list[_Outcome] = field(default_factory=list)
++    flagged: int = 0
++    transfers: int = 0
++    rule_transfers: int = 0
++    residual_transfers: int = 0
++    refused: dict[str, int] = field(
++        default_factory=lambda: dict.fromkeys(mining.CREDITOR_ID_REFUSALS, 0)
++    )
++
++    def add(
++        self,
++        *,
++        knn: _Outcome,
++        token_bayes: _Outcome,
++        rule: _Outcome,
++        decided: bool,
++        carries_flag: bool,
++        transfer: bool,
++        refusal: str | None,
++    ) -> None:
++        self.knn.append(knn)
++        self.token_bayes.append(token_bayes)
++        self.rule.append(rule)
++        self.transfers += transfer
++        if refusal is not None:
++            self.refused[refusal] += 1
++        if decided:
++            self.rule_transfers += transfer
++            return
++        # A row `rule` did not decide. A flagged one is still work for the human, so it
++        # stays a residual row, as an abstention. A transfer stays and is scored as usual:
++        # production routes it to `match_existing`, and the count lets a reader take it
++        # out.
++        self.flagged += carries_flag
++        self.residual_transfers += transfer
++        self.residual_knn.append(knn)
++        self.residual_bayes.append(token_bayes)
++
++    def extend(self, other: _Tally) -> None:
++        self.knn.extend(other.knn)
++        self.token_bayes.extend(other.token_bayes)
++        self.rule.extend(other.rule)
++        self.residual_knn.extend(other.residual_knn)
++        self.residual_bayes.extend(other.residual_bayes)
++        self.flagged += other.flagged
++        self.transfers += other.transfers
++        self.rule_transfers += other.rule_transfers
++        self.residual_transfers += other.residual_transfers
++        for reason, count in other.refused.items():
++            self.refused[reason] += count
++
++    def counts(self) -> dict[str, Any]:
++        """One month's entry of ``months.by_month``."""
++        return {
++            "knn": _counts(self.knn),
++            "token_bayes": _counts(self.token_bayes),
++            "rule": _counts(self.rule),
++            "residual": {
++                "knn": _counts(self.residual_knn),
++                "token_bayes": _counts(self.residual_bayes),
++            },
++        }
++
++
+ def backtest(
+     corpus: CorpusContract,
+     normaliser: Normaliser,
+     *,
++    coa: CoaContract,
+     max_distance: float,
+     min_margin: float,
++    clearing_accounts: Collection[_Account] = (),
++    ambiguity_flags: Collection[str] = (),
+ ) -> dict[str, Any]:
+     """Run the rolling-origin backtest and return the report (the object the CLI writes).
+ 
++    At every origin month the rules are mined again from the history alone
++    (:func:`autobook.pipeline.mining.mine`, cutoff the month's first day) and applied to
++    the month: method ``rule``. ``knn`` and ``token_bayes`` are reported over all the
++    month's rows, and again over the **residual**, the rows ``rule`` did not decide. The
++    origin month is the held-out period of the rules, so no inner cutoff and no unproven
++    filter apply.
++
++    A **transfer** is a row whose destination is an imported account, the
++    ``source_account`` of some corpus row: taken over the whole corpus, since which
++    accounts are imported is configuration. A rule decides a transfer whenever it matches
++    one, and as no candidate names an imported account it is scored as an error; the
++    report counts the transfers ``rule`` decided and those it left in the residual.
++
++    ``coa`` must hold every corpus destination; ``clearing_accounts`` and
++    ``ambiguity_flags`` are those of the mining library. Wherever the kNN or token-Bayes
++    is scored (the methods, the residual, the months and the novel sweep), a prediction
++    of a clearing account and any prediction for a row whose token carries a flag count
++    as abstentions: never credit what production would refuse (proposal 0005 section
++    18.1; AGENTS.md). The leave-one-out upper bound is a ceiling and is not changed.
++
+     Raises :class:`KnnError` for thresholds the kNN index refuses, even when the corpus
+-    is too short to test a month.
++    is too short to test a month, and :class:`mining.MiningError` for a setting or a
++    corpus destination the ``coa`` refuses.
+     """
+     # Validates the thresholds up front; an empty index is fine.
+     KnnIndex.build([], max_distance=max_distance, min_margin=min_margin)
+-    rows = index_rows(corpus, normaliser)
++    imported = {row.source_account for row in corpus.rows}
++    exclusions = mining.Exclusions(coa, clearing_accounts, ambiguity_flags, imported)
++    exclusions.check_destinations(
++        (row.destination_account for row in corpus.rows), "corpus.rows"
++    )
++    clearing = exclusions.clearing
++    mined_rows = mining.mining_rows(corpus, normaliser)
++    rows = tuple(mined.row for mined in mined_rows)
+ 
+     # Every calendar month of the range, one without rows too: it is tested, with zero
+     # counts, so the per-month list has no hole.
+     by_month = _by_month(rows)
+     months = list(by_month)
+ 
+-    knn_all: list[_Outcome] = []
+-    bayes_all: list[_Outcome] = []
++    tally = _Tally()
+     monthly: dict[str, Any] = {}
+     for month in months[1:]:
+         history = _history(rows, month)
+         index = KnnIndex.build(history, max_distance=max_distance, min_margin=min_margin)
+         bayes = _TokenBayes(history)
++        # The very rows of `history`, as mining rows: nothing dated in `month` or later.
++        start = _start(month)
++        rules = mining.RuleSet(
++            mining.mine(
++                [mined for mined in mined_rows if mined.row.post_date < start],
++                coa=coa,
++                cutoff=start,
++                max_distance=max_distance,
++                min_margin=min_margin,
++                clearing_accounts=clearing,
++                ambiguity_flags=exclusions.flags,
++                imported_accounts=imported,
++            ),
++            exclusions,
++        )
+         known = {(r.source_account, r.sign, r.token) for r in history}
+-        knn_month: list[_Outcome] = []
+-        bayes_month: list[_Outcome] = []
++        month_tally = _Tally()
+         for position in by_month[month]:
+             row = rows[position]
+             seen = (row.source_account, row.sign, row.token) in known
+-            knn_month.append(_knn_outcome(index, row, normaliser, seen))
+-            bayes_month.append(_bayes_outcome(bayes, row, seen))
+-        monthly[_label(month)] = {
+-            "knn": _counts(knn_month),
+-            "token_bayes": _counts(bayes_month),
+-        }
+-        knn_all.extend(knn_month)
+-        bayes_all.extend(bayes_month)
++            knn = _knn_outcome(index, row, normaliser, seen, clearing=clearing)
++            token_bayes = _bayes_outcome(bayes, row, seen, clearing=clearing)
++            # Production never pre-marks a flagged merchant by memo pattern, kNN or LLM.
++            carries_flag = exclusions.carries_flag(row.token)
++            if carries_flag:
++                knn, token_bayes = _abstained(knn), _abstained(token_bayes)
++            decision = mining.apply_candidates(rules, mined_rows[position])
++            month_tally.add(
++                knn=knn,
++                token_bayes=token_bayes,
++                rule=_rule_outcome(decision, row, seen),
++                decided=decision is not None,
++                carries_flag=carries_flag,
++                transfer=exclusions.is_transfer(row.destination_account),
++                refusal=mining.creditor_id_refusal(corpus.rows[position].raw_memo),
++            )
++        monthly[_label(month)] = month_tally.counts()
++        tally.extend(month_tally)
+ 
+     return {
+         "report": "backtest",
+@@ -385,6 +561,8 @@ def backtest(
+             "max_distance": max_distance,
+             "min_margin": min_margin,
+             "half_life_days": HALF_LIFE_DAYS,
++            "rule_min_rows": mining.MIN_ROWS,
++            "rule_min_agreement": mining.MIN_AGREEMENT,
+         },
+         "bands": _band_labels(),
+         "months": {
+@@ -394,9 +572,21 @@ def backtest(
+             "by_month": monthly,
+         },
+         "methods": {
+-            "knn": _method_report(knn_all),
+-            "token_bayes": _method_report(bayes_all),
++            "knn": _method_report(tally.knn),
++            "token_bayes": _method_report(tally.token_bayes),
++            "rule": {**_method_report(tally.rule), "transfers": tally.rule_transfers},
+         },
++        "residual": {
++            "rows": len(tally.residual_knn),
++            "flagged": tally.flagged,
++            "transfers": tally.residual_transfers,
++            "methods": {
++                "knn": _method_report(tally.residual_knn),
++                "token_bayes": _method_report(tally.residual_bayes),
++            },
++        },
++        "transfers": tally.transfers,
++        "creditor_id_refused": tally.refused,
+         "upper_bound": {
+             "knn_leave_one_out": {
+                 "strata": _strata(
+@@ -404,7 +594,7 @@ def backtest(
+                 )
+             },
+         },
+-        "novel_sweep": _sweep(knn_all),
++        "novel_sweep": _sweep(tally.knn),
+     }
+ 
+ 
+@@ -661,25 +851,50 @@ def run_trial() -> None:
+ # --- command line -----------------------------------------------------------------
+ 
+ 
++def add_backtest_arguments(parser: argparse.ArgumentParser) -> None:
++    """The options of the backtest command, for ``python -m autobook.pipeline.trial`` and
++    for ``autobook trial backtest`` alike: both build their run from :func:`_run_backtest`."""
++    parser.add_argument("--corpus", required=True, type=Path, help="a `corpus` contract file")
++    parser.add_argument("--coa", required=True, type=Path, help="a `coa` contract file")
++    parser.add_argument("--out", required=True, type=Path, help="where to write the report")
++    # No `type=` on the numbers: argparse's refusal would quote the value.
++    parser.add_argument("--max-distance", required=True, help="distance gate")
++    parser.add_argument("--min-margin", required=True, help="margin gate")
++    parser.add_argument(
++        "--normaliser-dir",
++        type=Path,
++        default=None,
++        help="user normaliser directory (default: the user config directory)",
++    )
++    parser.add_argument(
++        "--clearing-account",
++        action="append",
++        default=[],
++        metavar="ACCOUNT",
++        help="a clearing account of the coa's assets, as the ledger writes it; repeatable",
++    )
++    parser.add_argument(
++        "--ambiguity-flag",
++        action="append",
++        default=[],
++        metavar="WORD",
++        help="an upper-case word that marks an ambiguous merchant; repeatable",
++    )
++    parser.add_argument(
++        "--json", action="store_true", help="accepted; the report is JSON either way"
++    )
++
++
+ def _parser() -> argparse.ArgumentParser:
+     parser = argparse.ArgumentParser(
+         prog="python -m autobook.pipeline.trial", description="Trial tooling (scenario 1)."
+     )
+     commands = parser.add_subparsers(dest="command", required=True)
+-    run = commands.add_parser(
++    backtest_command = commands.add_parser(
+         "backtest",
+         help="rolling-origin backtest of a corpus export; writes a counts-only JSON report",
+     )
+-    run.add_argument("--corpus", required=True, type=Path, help="a `corpus` contract file")
+-    run.add_argument("--out", required=True, type=Path, help="where to write the report")
+-    run.add_argument("--max-distance", required=True, type=float, help="distance gate")
+-    run.add_argument("--min-margin", required=True, type=float, help="margin gate")
+-    run.add_argument(
+-        "--normaliser-dir",
+-        type=Path,
+-        default=None,
+-        help="user normaliser directory (default: the user config directory)",
+-    )
++    add_backtest_arguments(backtest_command)
+     link = commands.add_parser(
+         "linkage",
+         help="linkage backtest against paperless's bills; writes a counts-only JSON report",
+@@ -713,7 +928,11 @@ def _parser() -> argparse.ArgumentParser:
+ 
+ 
+ def _fail(message: str) -> int:
+-    sys.stderr.write(f"error: {message}\n")
++    # As `autobook.cli._fail`. AttributeError: started with standard error closed,
++    # sys.stderr is None. OSError, ValueError: its file is gone, or it was closed. The
++    # exit code is still returned, and no report is written.
++    with contextlib.suppress(AttributeError, OSError, ValueError):
++        sys.stderr.write(f"error: {message}\n")
+     return _EXIT_USAGE
+ 
+ 
+@@ -723,6 +942,12 @@ _FIELD: Final = re.compile(r"(?P<root>[A-Za-z_]+)(?:\[\d+\])*(?:\.[A-Za-z_]+(?:\
+ # Where a kNN error the command line can cause is located: the threshold it refused.
+ _THRESHOLDS: Final = frozenset({"max_distance", "min_margin"})
+ 
++# Where the mining library's refusal of a `backtest` setting can be located.
++_MINING: Final = frozenset({"clearing_accounts", "ambiguity_flags", CORPUS_NAME})
++
++# An account path as the ledger writes it (`Assets:Bank`), and as `autobook export` does.
++_SEPARATOR: Final = ":"
++
+ # Where the matcher's or paperless's refusal of a `linkage` setting can be located.
+ _SETTINGS: Final = frozenset(
+     {
+@@ -846,6 +1071,40 @@ def _check_out(out: Path, report_file: _ReportFile) -> None:
+         raise _UnwritableReportError from None
+ 
+ 
++class _CoaFileError(Exception):
++    """The ``--coa`` file could not be read or is not a ``coa`` contract."""
++
++    def __init__(self, cause: Exception) -> None:
++        super().__init__()
++        self.cause = cause
++
++
++def _read_coa(path: Path) -> CoaContract:
++    try:
++        return coa_from_json(path.read_text(encoding="utf-8"))
++    except (ContractError, OSError, UnicodeDecodeError) as exc:
++        raise _CoaFileError(exc) from None
++
++
++def _run_backtest(
++    args: argparse.Namespace, corpus: CorpusContract, normaliser: Normaliser
++) -> dict[str, Any]:
++    """The `backtest` report, for either command line. The numbers are parsed here."""
++    max_distance = _number(float, args.max_distance, KnnError, "max_distance")
++    min_margin = _number(float, args.min_margin, KnnError, "min_margin")
++    return backtest(
++        corpus,
++        normaliser,
++        coa=_read_coa(args.coa),
++        max_distance=max_distance,
++        min_margin=min_margin,
++        clearing_accounts=tuple(
++            tuple(name.split(_SEPARATOR)) for name in args.clearing_account
++        ),
++        ambiguity_flags=tuple(args.ambiguity_flag),
++    )
++
++
+ def _run_linkage(
+     args: argparse.Namespace,
+     corpus: CorpusContract,
+@@ -889,7 +1148,11 @@ def _run_linkage(
+ 
+ def main(argv: Sequence[str] | None = None) -> int:
+     """Run the command line; 0 on success, 2 on a failure (no report is written)."""
+-    args = _parser().parse_args(argv)
++    return run(_parser().parse_args(argv))
++
++
++def run(args: argparse.Namespace) -> int:
++    """Run parsed arguments: this module's own command line, or ``autobook trial backtest``."""
+     report_file = _ReportFile(args.out)
+     try:
+         return _run(args, report_file)
+@@ -897,19 +1160,20 @@ def main(argv: Sequence[str] | None = None) -> int:
+         report_file.discard()
+ 
+ 
+-def _run(args: argparse.Namespace, report_file: _ReportFile) -> int:  # noqa: PLR0911 - one per refusal
++def _run(args: argparse.Namespace, report_file: _ReportFile) -> int:  # noqa: PLR0911, PLR0912 - one per refusal
+     try:
+         corpus = corpus_from_json(args.corpus.read_text(encoding="utf-8"))
+         normaliser = load_normaliser(args.normaliser_dir)
+         if args.command == "linkage":
+             report = _run_linkage(args, corpus, normaliser, report_file)
+         else:
+-            report = backtest(
+-                corpus,
+-                normaliser,
+-                max_distance=args.max_distance,
+-                min_margin=args.min_margin,
+-            )
++            report = _run_backtest(args, corpus, normaliser)
++    except _CoaFileError as exc:
++        if isinstance(exc.cause, ContractError):
++            return _refused("the coa file is not a valid `coa` contract", exc.cause, {COA_NAME})
++        return _fail(f"cannot read the coa: {type(exc.cause).__name__}")
++    except mining.MiningError as exc:
++        return _refused("the mining settings were refused", exc, _MINING)
+     except ContractError as exc:
+         return _refused("the corpus file is not a valid `corpus` contract", exc, {CORPUS_NAME})
+     except NormaliserError as exc:
+diff --git a/tests/ledger/test_export.py b/tests/ledger/test_export.py
+index 3f2f089..a1631ae 100644
+--- a/tests/ledger/test_export.py
++++ b/tests/ledger/test_export.py
+@@ -215,6 +215,9 @@ def test_the_exported_corpus_is_a_backtest_input(
+     assert export(ledger(tmp_path), "--contract", "corpus") == 0
+     (line,) = documents(capsys.readouterr().out)
+     corpus = write(tmp_path, "corpus.json", line + "\n")
++    assert export(ledger(tmp_path), "--contract", "coa") == 0
++    (coa_line,) = documents(capsys.readouterr().out)
++    coa = write(tmp_path, "coa.json", coa_line + "\n")
+     report = tmp_path / "report.json"
+     normaliser_dir = tmp_path / "normaliser"
+     normaliser_dir.mkdir()
+@@ -224,6 +227,8 @@ def test_the_exported_corpus_is_a_backtest_input(
+             "backtest",
+             "--corpus",
+             str(corpus),
++            "--coa",
++            str(coa),
+             "--out",
+             str(report),
+             "--max-distance",
+diff --git a/tests/test_backtest.py b/tests/test_backtest.py
+index 3d414d0..7cdd9f2 100644
+--- a/tests/test_backtest.py
++++ b/tests/test_backtest.py
+@@ -41,6 +41,29 @@ def _norm(tmp_path: Path) -> Any:
+     return normaliser.load(empty)
+ 
+ 
++def _coa() -> Any:
++    """The accounts of the synthetic corpus, as a `coa` contract object."""
++    roots: dict[tuple[str, ...], contracts.Root] = {
++        GIROKONTO: "assets",
++        ZWEITKONTO: "assets",
++        LEBENSMITTEL: "expenses",
++        MIETE: "expenses",
++        GEHALT: "income",
++    }
++    return contracts.CoaContract(
++        accounts=tuple(
++            contracts.CoaAccount(path, root, datetime.date(2020, 1, 1), None, ("EUR",))
++            for path, root in roots.items()
++        )
++    )
++
++
++def _coa_file(directory: Path) -> Path:
++    path = directory / "coa.json"
++    path.write_text(contracts.coa_to_json(_coa()), encoding="utf-8")
++    return path
++
++
+ def _row(
+     memo: str,
+     destination: tuple[str, ...],
+@@ -85,7 +108,7 @@ def _run(
+     min_margin: float = MIN_MARGIN,
+ ) -> dict[str, Any]:
+     return trial.backtest(
+-        corpus, _norm(tmp_path), max_distance=max_distance, min_margin=min_margin
++        corpus, _norm(tmp_path), coa=_coa(), max_distance=max_distance, min_margin=min_margin
+     )
+ 
+ 
+@@ -114,6 +137,8 @@ def _cli(source: Path, out: Path, normaliser_dir: Path) -> int:
+             "backtest",
+             "--corpus",
+             str(source),
++            "--coa",
++            str(_coa_file(out.parent)),
+             "--out",
+             str(out),
+             "--max-distance",
+@@ -188,10 +213,19 @@ def test_a_calendar_month_without_rows_is_listed_with_zero_counts(tmp_path: Path
+     # it holds no row.
+     assert (months["first"], months["last"], months["tested"]) == ("2025-01", "2025-03", 2)
+     zero = {"rows": 0, "accepted": 0, "correct": 0}
+-    assert months["by_month"]["2025-02"] == {"knn": zero, "token_bayes": zero}
++    assert months["by_month"]["2025-02"] == {
++        "knn": zero,
++        "token_bayes": zero,
++        "rule": zero,
++        "residual": {"knn": zero, "token_bayes": zero},
++    }
+     # The empty month does not cut the history: March is still classified on January.
+     one = {"rows": 1, "accepted": 1, "correct": 1}
+-    assert months["by_month"]["2025-03"] == {"knn": one, "token_bayes": one}
++    march = months["by_month"]["2025-03"]
++    assert (march["knn"], march["token_bayes"]) == (one, one)
++    # Three January rows are too few to mine a rule from: the whole row is the residual.
++    assert march["rule"] == {"rows": 1, "accepted": 0, "correct": 0}
++    assert march["residual"] == {"knn": one, "token_bayes": one}
+ 
+     # Two empty months across a year end, listed in calendar order.
+     corpus = _corpus(
+@@ -312,7 +346,8 @@ def test_a_relative_profile_path_never_reaches_stderr(
+     # A refused threshold is still named: that name comes from the code, not the data.
+     empty = tmp_path / "empty"
+     empty.mkdir()
+-    argv = ["backtest", "--corpus", str(source), "--out", str(out)]
++    argv = ["backtest", "--corpus", str(source), "--coa", str(_coa_file(tmp_path))]
++    argv += ["--out", str(out)]
+     argv += ["--max-distance", "1.5", "--min-margin", "0.5", "--normaliser-dir", str(empty)]
+     assert trial.main(argv) == 2
+     assert not out.exists()
+@@ -390,7 +425,7 @@ def test_seen_is_decided_within_the_source_account_and_sign(tmp_path: Path) -> N
+ def test_leave_one_out_is_reported_only_as_an_upper_bound(tmp_path: Path) -> None:
+     report = _run(_planted(), tmp_path)
+ 
+-    assert set(report["methods"]) == set(METHODS)
++    assert set(report["methods"]) == {*METHODS, "rule"}
+     strata = report["upper_bound"]["knn_leave_one_out"]["strata"]
+     # Every row is scored, the first month included. "Seen" means another row of the
+     # partition has the token: ALPHA and BRAVO four times each, ZULU KIOSK once.
+@@ -547,4 +582,4 @@ def test_leave_one_out_measures_age_from_the_row_itself(tmp_path: Path) -> None:
+ def test_thresholds_are_refused_even_when_no_month_is_tested(tmp_path: Path) -> None:
+     one_month = _corpus(*_january())
+     with pytest.raises(ValueError, match="max_distance"):
+-        trial.backtest(one_month, _norm(tmp_path), max_distance=1.5, min_margin=0.5)
++        trial.backtest(one_month, _norm(tmp_path), coa=_coa(), max_distance=1.5, min_margin=0.5)
+diff --git a/tests/test_linkage.py b/tests/test_linkage.py
+index 4f9442e..0989be4 100644
+--- a/tests/test_linkage.py
++++ b/tests/test_linkage.py
+@@ -279,9 +279,21 @@ def test_the_report_holds_the_planted_numbers(tmp_path: Path) -> None:
+ 
+ def test_the_residual_is_what_the_backtest_abstains_on(tmp_path: Path) -> None:
+     report = _report(tmp_path)
++    accounts: dict[tuple[str, ...], contracts.Root] = {
++        row.source_account: "assets" for row in ROWS
++    }
++    accounts.update({row.destination_account: "expenses" for row in ROWS})
++    accounts.update({GEHALT: "income"})
++    coa = contracts.CoaContract(
++        accounts=tuple(
++            contracts.CoaAccount(path, root, datetime.date(2020, 1, 1), None, ("EUR",))
++            for path, root in accounts.items()
++        )
++    )
+     knn = trial.backtest(
+         contracts.CorpusContract(rows=ROWS),
+         _norm(tmp_path),
++        coa=coa,
+         max_distance=MAX_DISTANCE,
+         min_margin=MIN_MARGIN,
+     )["methods"]["knn"]["strata"]["all"]
+diff --git a/tests/test_mining.py b/tests/test_mining.py
+new file mode 100644
+index 0000000..fbff442
+--- /dev/null
++++ b/tests/test_mining.py
+@@ -0,0 +1,957 @@
++"""Rule mining in the rolling-origin backtest (ch.5 5.2, proposals 0004 and 0005).
++
++Every memo, merchant, creditor ID and account here is invented. The thresholds the
++backtest takes are test inputs, not a recommendation.
++
++Only modules that exist without this change are imported at module scope. Every name the
++change adds (`autobook.pipeline.mining`, `trial.backtest`'s new options, the `trial`
++command of `autobook`) is reached inside a test body, as `tests/test_admission.py` reaches
++`autobook.staging`, so with the change reverted each test runs and fails instead of the
++file failing to import.
++"""
++
++from __future__ import annotations
++
++import datetime
++import importlib
++import json
++import re
++import sys
++from pathlib import Path
++from typing import Any
++
++import pytest
++
++from autobook import cli, contracts
++from autobook.pipeline import classifier, normaliser
++
++GIRO = ("Aktiva", "Girokonto")
++ZWEITKONTO = ("Aktiva", "Zweitkonto")  # imported: the source account of some rows
++VERRECHNUNG = ("Aktiva", "Verrechnung")  # a clearing account, when configured
++DARLEHEN = ("Passiva", "Darlehen")  # a loan no statement is imported for
++STROM = ("Ausgaben", "Strom")
++MIETE = ("Ausgaben", "Miete")
++LEBENSMITTEL = ("Ausgaben", "Lebensmittel")
++GEHALT = ("Einnahmen", "Gehalt")
++# Sixteen merchants of one partition, each booked to an account of its own.
++OTHERS = (
++    "ALPHA",
++    "BRAVO",
++    "CHARLIE",
++    "DELTA",
++    "ECHO",
++    "FOXTROT",
++    "GOLF",
++    "HOTEL",
++    "INDIA",
++    "JULIETT",
++    "KILO",
++    "LIMA",
++    "MIKE",
++    "NOVEMBER",
++    "OSCAR",
++    "PAPA",
++)
++OTHER_ACCOUNTS = tuple(("Ausgaben", f"Sonstiges{word.title()}") for word in OTHERS)
++
++MAX_DISTANCE = 0.5
++MIN_MARGIN = 0.5
++BAND_LABELS = ["[0,0.5)", "[0.5,0.7)", "[0.7,0.9)", "[0.9,1]"]
++CUTOFF = datetime.date(2025, 3, 1)
++
++
++def mining() -> Any:
++    """The mining module, loaded in the test body (see the module docstring)."""
++    return importlib.import_module("autobook.pipeline.mining")
++
++
++def trial() -> Any:
++    return importlib.import_module("autobook.pipeline.trial")
++
++
++def creditor(number: int) -> str:
++    """An obviously synthetic SEPA creditor identifier."""
++    return f"DE00ZZZ{number:011d}"
++
++
++def coa() -> contracts.CoaContract:
++    roots: dict[tuple[str, ...], contracts.Root] = {
++        GIRO: "assets",
++        ZWEITKONTO: "assets",
++        VERRECHNUNG: "assets",
++        DARLEHEN: "liabilities",
++        STROM: "expenses",
++        MIETE: "expenses",
++        LEBENSMITTEL: "expenses",
++        GEHALT: "income",
++    }
++    roots.update(dict.fromkeys(OTHER_ACCOUNTS, "expenses"))
++    return contracts.CoaContract(
++        accounts=tuple(
++            contracts.CoaAccount(path, root, datetime.date(2020, 1, 1), None, ("EUR",))
++            for path, root in roots.items()
++        )
++    )
++
++
++def row(
++    memo: str,
++    destination: tuple[str, ...],
++    *date: int,
++    cents: int = 1000,
++    source: tuple[str, ...] = GIRO,
++    sign: contracts.Sign = "out",
++) -> contracts.CorpusRow:
++    return contracts.CorpusRow(
++        raw_memo=memo,
++        amount_cents=cents,
++        sign=sign,
++        source_account=source,
++        destination_account=destination,
++        post_date=datetime.date(*date),
++    )
++
++
++def creditor_rows(
++    number: int, destination: tuple[str, ...], *dates: tuple[int, int, int], word: str = "STROM"
++) -> list[contracts.CorpusRow]:
++    """Rows whose memo carries creditor ``number`` before the purpose text."""
++    return [
++        row(
++            f"{word} ABSCHLAG {n} CRED+{creditor(number)} SVWZ+ RECHNUNG {n}", destination, *day
++        )
++        for n, day in enumerate(dates, 1)
++    ]
++
++
++JAN_FEB = [
++    (2025, 1, 3),
++    (2025, 1, 10),
++    (2025, 1, 17),
++    (2025, 2, 3),
++    (2025, 2, 10),
++    (2025, 2, 17),
++]
++
++# A row of the second, imported account: it makes `ZWEITKONTO` a transfer destination.
++IMPORTED = row("GEHALT", GEHALT, 2025, 1, 2, source=ZWEITKONTO, sign="in")
++
++
++def corpus(*groups: Any) -> contracts.CorpusContract:
++    rows: list[contracts.CorpusRow] = []
++    for group in groups:
++        rows.extend(group if isinstance(group, list | tuple) else [group])
++    return contracts.CorpusContract(rows=tuple(rows))
++
++
++def norm(tmp_path: Path) -> normaliser.Normaliser:
++    empty = tmp_path / "normaliser"
++    empty.mkdir(exist_ok=True)
++    return normaliser.load(empty)
++
++
++def run(data: contracts.CorpusContract, tmp_path: Path, **options: Any) -> dict[str, Any]:
++    report: dict[str, Any] = trial().backtest(
++        data,
++        norm(tmp_path),
++        coa=coa(),
++        max_distance=MAX_DISTANCE,
++        min_margin=MIN_MARGIN,
++        **options,
++    )
++    return report
++
++
++def mined(
++    data: contracts.CorpusContract,
++    tmp_path: Path,
++    cutoff: datetime.date = CUTOFF,
++    **options: Any,
++) -> tuple[Any, ...]:
++    library = mining()
++    result: tuple[Any, ...] = library.mine(
++        library.mining_rows(data, norm(tmp_path)),
++        coa=coa(),
++        cutoff=cutoff,
++        max_distance=MAX_DISTANCE,
++        min_margin=MIN_MARGIN,
++        **options,
++    )
++    return result
++
++
++def counts(entry: dict[str, Any]) -> tuple[int, int, int]:
++    return (entry["rows"], entry["accepted"], entry["correct"])
++
++
++def stratum(block: dict[str, Any], method: str, name: str = "all") -> tuple[int, int, int]:
++    return counts(block["methods"][method]["strata"][name])
++
++
++def transfers_add_up(report: dict[str, Any]) -> None:
++    """(9): every test-month transfer row is rule-decided or residual."""
++    rule = report["methods"]["rule"]["transfers"]
++    assert rule + report["residual"]["transfers"] == report["transfers"]
++
++
++# --- (1) the report ---------------------------------------------------------------------
++
++
++def planted_report(tmp_path: Path, **options: Any) -> dict[str, Any]:
++    return run(
++        corpus(
++            # Six rows of creditor 1, three in each of the first two months.
++            creditor_rows(1, STROM, *JAN_FEB),
++            [row("BRAVO", MIETE, 2025, 1, d) for d in (4, 11, 18)],
++            # March: three rows of creditor 1 (one of them booked elsewhere), a seen
++            # merchant and two novel ones. Only the creditor's rows are decided by `rule`.
++            creditor_rows(1, STROM, (2025, 3, 3), (2025, 3, 10)),
++            creditor_rows(1, MIETE, (2025, 3, 17)),
++            row("BRAVO", MIETE, 2025, 3, 5),
++            row("ZULU KIOSK", LEBENSMITTEL, 2025, 3, 12),
++            row("YANKEE BAR", LEBENSMITTEL, 2025, 3, 19),
++        ),
++        tmp_path,
++        **options,
++    )
++
++
++def test_the_report_carries_method_rule_like_knn(tmp_path: Path) -> None:
++    report = planted_report(tmp_path)
++
++    assert report["report_version"] == 2
++    rule, knn = report["methods"]["rule"], report["methods"]["knn"]
++    assert set(rule["strata"]) == set(knn["strata"]) == {"seen", "novel", "all"}
++    assert list(rule["bands"]) == list(knn["bands"]) == BAND_LABELS
++    assert set(rule["bands"]["[0.9,1]"]) == set(knn["bands"]["[0.9,1]"])
++    # February: three creditor rows, none decided yet, since January holds three rows of
++    # the creditor. March: six rows, three decided by the creditor's rule, one wrongly.
++    assert counts(rule["strata"]["all"]) == (9, 3, 2)
++    assert rule["strata"]["all"]["precision"] == pytest.approx(2 / 3)
++    assert counts(rule["strata"]["seen"]) == (7, 3, 2)
++    assert counts(rule["strata"]["novel"]) == (2, 0, 0)
++    # The confidence of a rule is the agreement of its mining rows: six of six.
++    bands = {label: counts(band) for label, band in rule["bands"].items() if band["accepted"]}
++    assert bands == {"[0.9,1]": (9, 3, 2)}
++    assert report["months"]["by_month"]["2025-03"]["rule"] == {
++        "rows": 6,
++        "accepted": 3,
++        "correct": 2,
++    }
++    assert report["months"]["by_month"]["2025-02"]["rule"] == {
++        "rows": 3,
++        "accepted": 0,
++        "correct": 0,
++    }
++    assert report["transfers"] == 0
++    transfers_add_up(report)
++
++
++def test_the_residual_counts_only_the_rows_rule_did_not_decide(tmp_path: Path) -> None:
++    report = planted_report(tmp_path)
++    residual = report["residual"]
++
++    # All 9 tested rows less the 3 that `rule` decided.
++    assert residual["rows"] == 6
++    assert residual["flagged"] == 0
++    assert residual["transfers"] == 0
++    for method in ("knn", "token_bayes"):
++        assert stratum(report, method)[0] == 9
++        assert stratum(residual, method)[0] == 6
++        assert list(residual["methods"][method]["bands"]) == BAND_LABELS
++        month = report["months"]["by_month"]["2025-03"]
++        assert month[method]["rows"] == 6
++        assert month["residual"][method]["rows"] == 3
++    # The residual of March is BRAVO (decided right by kNN), and the two novel merchants.
++    assert counts(report["months"]["by_month"]["2025-03"]["residual"]["knn"]) == (3, 1, 1)
++    assert report["months"]["by_month"]["2025-02"]["residual"]["knn"]["rows"] == 3
++
++    # `flagged` counts the residual rows whose token carries a flag: BRAVO in March.
++    flagged = planted_report(tmp_path, ambiguity_flags=["BRAVO"])
++    assert flagged["residual"]["flagged"] == 1
++    assert flagged["residual"]["rows"] == 6
++
++
++# --- (2) no row's future votes for it ---------------------------------------------------
++
++
++def test_a_group_that_reaches_six_only_with_the_origin_month_decides_nothing(
++    tmp_path: Path,
++) -> None:
++    data = corpus(
++        creditor_rows(2, STROM, (2025, 1, 3), (2025, 1, 10), (2025, 1, 17), (2025, 1, 20)),
++        creditor_rows(2, STROM, (2025, 1, 24)),
++        # February: with its own two rows the group has seven; the history has five.
++        creditor_rows(2, STROM, (2025, 2, 3), (2025, 2, 10)),
++    )
++    report = run(data, tmp_path)
++
++    assert report["months"]["by_month"]["2025-02"]["rule"] == {
++        "rows": 2,
++        "accepted": 0,
++        "correct": 0,
++    }
++    assert stratum(report, "rule") == (2, 0, 0)
++
++    # In March the history holds seven rows: the same rule now decides.
++    later = corpus(data.rows, creditor_rows(2, STROM, (2025, 3, 5)))
++    march = run(later, tmp_path)["months"]["by_month"]["2025-03"]["rule"]
++    assert march == {"rows": 1, "accepted": 1, "correct": 1}
++
++
++def test_rows_dated_after_the_origin_change_nothing_before_it(tmp_path: Path) -> None:
++    base = corpus(creditor_rows(3, STROM, *JAN_FEB[:5]), creditor_rows(3, STROM, (2025, 2, 20)))
++    future = creditor_rows(3, MIETE, *[(2025, 3, d) for d in range(1, 9)])
++    before = run(base, tmp_path)
++    after = run(corpus(base.rows, future), tmp_path)
++
++    assert (
++        after["months"]["by_month"]["2025-02"]["rule"]
++        == before["months"]["by_month"]["2025-02"]["rule"]
++    )
++    assert after["months"]["by_month"]["2025-02"]["rule"]["accepted"] == 0
++
++
++# --- (3) held-out scoring and the thresholds --------------------------------------------
++
++
++def test_a_candidate_with_no_held_out_rows_is_unproven_and_has_no_precision(
++    tmp_path: Path,
++) -> None:
++    (candidate,) = mined(corpus(creditor_rows(4, STROM, *JAN_FEB)), tmp_path)
++
++    assert candidate.key == creditor(4)
++    assert candidate.tier == 1
++    assert candidate.destination == STROM
++    assert candidate.rows == 6
++    assert candidate.agreement == pytest.approx(1.0)
++    assert candidate.unproven
++    assert candidate.held_out_coverage == 0
++    assert candidate.held_out_precision is None
++    assert candidate.held_out_disagreeing == ()
++
++
++def test_held_out_rows_score_a_candidate_and_a_group_wholly_after_the_cutoff_has_none(
++    tmp_path: Path,
++) -> None:
++    candidates = mined(
++        corpus(
++            creditor_rows(5, STROM, *JAN_FEB),
++            # Held out: one right, one wrong, and a row of another creditor, not decided.
++            creditor_rows(5, STROM, (2025, 3, 4)),
++            creditor_rows(5, MIETE, (2025, 3, 11)),
++            creditor_rows(6, STROM, (2025, 3, 12)),
++            # Seven rows, all on or after the cutoff: nothing was mined from them.
++            creditor_rows(7, STROM, *[(2025, m, 5) for m in (3, 3, 4, 4, 5, 5, 6)]),
++            # Five rows before it: too few, and the held-out row does not make a sixth.
++            creditor_rows(8, STROM, *JAN_FEB[:5]),
++            creditor_rows(8, STROM, (2025, 3, 6)),
++        ),
++        tmp_path,
++    )
++
++    assert [candidate.key for candidate in candidates] == [creditor(5)]
++    (candidate,) = candidates
++    assert not candidate.unproven
++    assert (candidate.held_out_coverage, candidate.held_out_correct) == (2, 1)
++    assert candidate.held_out_precision == pytest.approx(0.5)
++    (wrong,) = candidate.held_out_disagreeing
++    assert (wrong.destination_account, wrong.post_date) == (MIETE, datetime.date(2025, 3, 11))
++
++
++def test_mining_sees_no_row_dated_on_or_after_the_cutoff(tmp_path: Path) -> None:
++    # Six rows only if the row on the cutoff day itself were counted.
++    data = corpus(creditor_rows(9, STROM, *JAN_FEB[:5]), creditor_rows(9, STROM, (2025, 3, 1)))
++
++    assert mined(data, tmp_path, datetime.date(2025, 3, 1)) == ()
++    assert len(mined(data, tmp_path, datetime.date(2025, 3, 2))) == 1
++
++
++def test_a_row_two_agreeing_patterns_decide_counts_for_each_of_them(tmp_path: Path) -> None:
++    data = corpus(
++        [row("ZETA", LEBENSMITTEL, *day) for day in JAN_FEB],
++        [row("ZETA MARKT", LEBENSMITTEL, *day) for day in JAN_FEB],
++        # Held out: `^ZETA(?!\w)` and `^ZETA MARKT(?!\w)` both match the first row and
++        # agree, so it counts once for each; only `^ZETA(?!\w)` matches the second.
++        row("ZETA MARKT", LEBENSMITTEL, 2025, 3, 4),
++        row("ZETA", MIETE, 2025, 3, 5),
++    )
++    found = {candidate.key: candidate for candidate in mined(data, tmp_path)}
++
++    short, long = found["^ZETA(?!\\w)"], found["^ZETA\\ MARKT(?!\\w)"]
++    assert (short.tier, long.tier) == (4, 4)
++    assert (short.rows, long.rows) == (12, 6)
++    assert (short.held_out_coverage, short.held_out_correct) == (2, 1)
++    assert (long.held_out_coverage, long.held_out_correct) == (1, 1)
++    assert long.held_out_precision == pytest.approx(1.0)
++    assert short.held_out_precision == pytest.approx(0.5)
++
++
++def tier1_creditor(destination: tuple[str, ...], *day: int) -> contracts.CorpusRow:
++    return row(f"A CRED+{creditor(10)} SVWZ+ X", destination, *day)
++
++
++def test_a_candidate_needs_its_newest_rows_to_agree_whatever_its_agreement(
++    tmp_path: Path,
++) -> None:
++    library = mining()
++    cutoff = datetime.date(2025, 2, 1)
++    # 60 agreeing rows dated within 30 days of the newest row (2025-01-02 to 2025-01-31).
++    agreeing = [tier1_creditor(STROM, 2025, 1, 2 + n % 29) for n in range(60)]
++    newest_disagrees = tier1_creditor(MIETE, 2025, 1, 31)
++    oldest_disagrees = tier1_creditor(MIETE, 2025, 1, 1)
++
++    # The recency-weighted agreement is still over 0.98 with the newest row disagreeing,
++    # weighed as the miner weighs a row (the kNN half-life, ages to the cutoff).
++    def weight(*day: int) -> float:
++        age = (cutoff - datetime.date(*day)).days
++        return float(0.5 ** (age / classifier.HALF_LIFE_DAYS))
++
++    agree = sum(weight(2025, 1, 2 + n % 29) for n in range(60))
++    assert agree / (agree + weight(2025, 1, 31)) >= library.MIN_AGREEMENT
++
++    assert mined(corpus(agreeing, newest_disagrees), tmp_path, cutoff) == ()
++    # Two rows share the newest date and one of them disagrees.
++    twins = [tier1_creditor(STROM, 2025, 1, 31), tier1_creditor(MIETE, 2025, 1, 31)]
++    assert mined(corpus(agreeing, twins), tmp_path, cutoff) == ()
++    # The control: the same rows with the odd one oldest are a candidate.
++    (found,) = mined(corpus(oldest_disagrees, agreeing), tmp_path, cutoff)
++    assert library.MIN_AGREEMENT <= found.agreement < 1.0
++    assert (library.MIN_ROWS, library.MIN_AGREEMENT) == (6, 0.98)
++    # Five rows, however unanimous; six are a candidate.
++    assert mined(corpus(creditor_rows(11, STROM, *JAN_FEB[:5])), tmp_path) == ()
++    assert len(mined(corpus(creditor_rows(11, STROM, *JAN_FEB)), tmp_path)) == 1
++
++
++def test_the_default_cutoff_is_twelve_months_before_the_newest_row(tmp_path: Path) -> None:
++    library = mining()
++
++    def cutoff(*date: int) -> datetime.date:
++        rows = library.mining_rows(
++            corpus(row("ALPHA", STROM, 2023, 1, 1), row("ALPHA", STROM, *date)), norm(tmp_path)
++        )
++        found: datetime.date = library.default_cutoff(rows)
++        return found
++
++    assert cutoff(2024, 3, 31) == datetime.date(2023, 3, 31)
++    # The same day of the month, clamped to the month's last day.
++    assert cutoff(2024, 2, 29) == datetime.date(2023, 2, 28)
++    with pytest.raises(library.MiningError):
++        library.default_cutoff(())
++
++
++# --- (4) never mined, never credited ----------------------------------------------------
++
++
++def tier1(destination: tuple[str, ...], word: str = "STROM") -> contracts.CorpusContract:
++    return corpus(creditor_rows(12, destination, *JAN_FEB, word=word), IMPORTED)
++
++
++def tier4(destination: tuple[str, ...], word: str = "ZETA") -> contracts.CorpusContract:
++    return corpus(
++        [row(f"{word} MARKT {n}", destination, *day) for n, day in enumerate(JAN_FEB)],
++        IMPORTED,
++    )
++
++
++@pytest.mark.parametrize("build", [tier1, tier4], ids=["creditor", "pattern"])
++def test_no_ordinary_candidate_for_a_flag_a_transfer_or_a_clearing_account(
++    build: Any, tmp_path: Path
++) -> None:
++    # The control: the same rows book to an ordinary account and are mined.
++    (control,) = mined(build(STROM, word="ZETA"), tmp_path)
++    assert control.destination == STROM
++
++    # An ambiguity flag on the token.
++    flagged = build(STROM, word="ZETA")
++    assert mined(flagged, tmp_path, ambiguity_flags=["ZETA"]) == ()
++    # `^FLAG(?!\w)`: a longer word that merely starts with it carries no flag.
++    assert len(mined(flagged, tmp_path, ambiguity_flags=["ZET"])) == 1
++
++    # A transfer: the destination is an imported account.
++    assert mined(build(ZWEITKONTO), tmp_path) == ()
++    # A configured clearing account.
++    assert len(mined(build(VERRECHNUNG), tmp_path)) == 1
++    assert mined(build(VERRECHNUNG), tmp_path, clearing_accounts=[VERRECHNUNG]) == ()
++
++
++def test_a_loan_no_statement_is_imported_for_is_mined_like_any_account(tmp_path: Path) -> None:
++    (candidate,) = mined(tier1(DARLEHEN), tmp_path)
++
++    assert (candidate.tier, candidate.key, candidate.destination) == (1, creditor(12), DARLEHEN)
++    # Once the loan's statements are imported, its rows are transfers, never mined.
++    imported_loan = corpus(
++        tier1(DARLEHEN).rows, row("ZINS", GEHALT, 2025, 1, 2, source=DARLEHEN)
++    )
++    assert mined(imported_loan, tmp_path) == ()
++
++
++def test_the_exclusions_know_transfers_clearing_accounts_and_flags() -> None:
++    library = mining()
++    exclusions = library.Exclusions(coa(), [VERRECHNUNG], ["ZETA"], [GIRO, ZWEITKONTO])
++
++    assert exclusions.is_transfer(ZWEITKONTO)
++    assert not exclusions.is_transfer(DARLEHEN)
++    assert not exclusions.is_transfer(STROM)
++    assert exclusions.is_clearing(VERRECHNUNG)
++    assert not exclusions.is_clearing(ZWEITKONTO)
++    assert exclusions.carries_flag("ZETA MARKT")
++    assert exclusions.carries_flag("ZETA")
++    assert exclusions.carries_flag("ZETA.")
++    assert not exclusions.carries_flag("ZETAMARKT")
++    assert not exclusions.carries_flag("MARKT ZETA")
++
++
++def near_corpus(destination: tuple[str, ...]) -> contracts.CorpusContract:
++    """Three history rows, a seen row and a novel, near one: all accepted by both gates."""
++    return corpus(
++        [row("ALPHA MARKT", destination, 2025, 1, d) for d in (3, 10, 17)],
++        row("ALPHA MARKT", destination, 2025, 2, 5),  # seen
++        row("ALPHA MARKTS", destination, 2025, 2, 12),  # novel, near
++    )
++
++
++def assert_abstained_everywhere(report: dict[str, Any]) -> None:
++    for method in ("knn", "token_bayes"):
++        assert stratum(report, method) == (2, 0, 0), method
++        assert stratum(report["residual"], method) == (2, 0, 0), method
++        assert report["months"]["by_month"]["2025-02"][method] == {
++            "rows": 2,
++            "accepted": 0,
++            "correct": 0,
++        }
++    assert {entry["accepted"] for entry in report["novel_sweep"]} == {0}
++    # The rows are still the residual's: work for the human.
++    assert report["residual"]["rows"] == 2
++
++
++def test_a_prediction_of_a_clearing_account_counts_as_an_abstention(tmp_path: Path) -> None:
++    plain = run(near_corpus(VERRECHNUNG), tmp_path)
++    for method in ("knn", "token_bayes"):
++        assert stratum(plain, method) == (2, 2, 2)
++        assert stratum(plain["residual"], method) == (2, 2, 2)
++    assert max(entry["accepted"] for entry in plain["novel_sweep"]) == 1
++
++    report = run(near_corpus(VERRECHNUNG), tmp_path, clearing_accounts=[VERRECHNUNG])
++
++    assert_abstained_everywhere(report)
++    # The leave-one-out upper bound is a ceiling, and is not changed.
++    assert report["upper_bound"] == plain["upper_bound"]
++
++
++def test_a_prediction_for_a_flagged_token_counts_as_an_abstention(tmp_path: Path) -> None:
++    plain = run(near_corpus(LEBENSMITTEL), tmp_path)
++    for method in ("knn", "token_bayes"):
++        assert stratum(plain, method) == (2, 2, 2)
++    assert max(entry["accepted"] for entry in plain["novel_sweep"]) == 1
++    assert plain["residual"]["flagged"] == 0
++
++    report = run(near_corpus(LEBENSMITTEL), tmp_path, ambiguity_flags=["ALPHA"])
++
++    assert_abstained_everywhere(report)
++    assert report["residual"]["flagged"] == 2
++    assert report["upper_bound"] == plain["upper_bound"]
++
++
++def test_a_creditor_rule_decides_a_flagged_row_and_leaves_the_residual(tmp_path: Path) -> None:
++    # Proposal 0005 section 6: tier 1 comes before the ambiguity flag of tier 3. The
++    # March row's token carries the flag; the rows the rule was mined from do not.
++    data = corpus(
++        creditor_rows(23, STROM, *JAN_FEB),
++        creditor_rows(23, STROM, (2025, 3, 5), word="ZETA"),
++    )
++    report = run(data, tmp_path, ambiguity_flags=["ZETA"])
++
++    assert report["months"]["by_month"]["2025-03"]["rule"] == {
++        "rows": 1,
++        "accepted": 1,
++        "correct": 1,
++    }
++    assert report["months"]["by_month"]["2025-03"]["residual"]["knn"]["rows"] == 0
++    assert report["residual"]["flagged"] == 0
++
++
++# --- (6) tier 4 in a partition shared with other merchants ------------------------------
++
++
++def mixed_partition(zeta_rows: int) -> contracts.CorpusContract:
++    days = [(2025, 1, d) for d in range(2, 29)] + [(2025, 2, d) for d in range(2, 27)]
++    return corpus(
++        [row("ZETA MARKT", LEBENSMITTEL, *days[n]) for n in range(zeta_rows)],
++        [
++            row(word, account, *days[10 + n])
++            for n, (word, account) in enumerate(zip(OTHERS, OTHER_ACCOUNTS, strict=True))
++        ],
++    )
++
++
++def test_tier4_keeps_the_six_row_minimum_among_other_merchants(tmp_path: Path) -> None:
++    # 22 rows: every query in the partition has 15 voters or more, 16 of them other
++    # merchants with 16 other destinations. They take part in the gates, but cannot veto.
++    (candidate,) = mined(mixed_partition(6), tmp_path)
++
++    assert (candidate.tier, candidate.destination, candidate.rows) == (4, LEBENSMITTEL, 6)
++    assert re.compile(candidate.key).match("ZETA MARKT") is not None
++    # Five rows of the merchant are too few, as for any group.
++    assert mined(mixed_partition(5), tmp_path) == ()
++
++
++# --- (7) the pattern's anchor -----------------------------------------------------------
++
++
++@pytest.mark.parametrize("token", ["MUSTER GMBH.", "SHOP*"])
++def test_a_pattern_matches_a_token_that_ends_in_punctuation(token: str, tmp_path: Path) -> None:
++    library = mining()
++    data = corpus([row(token, LEBENSMITTEL, *day) for day in JAN_FEB])
++    rows = library.mining_rows(data, norm(tmp_path))
++    assert {item.row.token for item in rows} == {token}
++
++    (candidate,) = mined(data, tmp_path)
++
++    assert (candidate.tier, candidate.rows) == (4, 6)
++    for item in rows:
++        assert re.compile(candidate.key).match(item.row.token) is not None
++
++
++def test_a_pattern_stops_at_the_end_of_a_word(tmp_path: Path) -> None:
++    data = corpus(
++        [row("ZETA", LEBENSMITTEL, *day) for day in JAN_FEB],
++        # Held out, both booked elsewhere, so which ones it decides shows in its errors.
++        row("ZETAX", MIETE, 2025, 3, 4),
++        row("ZETA MARKT", MIETE, 2025, 3, 5),
++    )
++    (candidate,) = mined(data, tmp_path)
++
++    assert candidate.held_out_coverage == 1
++    # The ZETA MARKT row of 5 March, not the ZETAX row of the 4th.
++    (decided,) = candidate.held_out_disagreeing
++    assert decided.post_date == datetime.date(2025, 3, 5)
++
++
++# --- (8) the creditor ID ----------------------------------------------------------------
++
++
++def test_the_creditor_id_is_trusted_only_where_the_bank_put_it(tmp_path: Path) -> None:
++    library = mining()
++    cid = creditor(21)
++    memos = {
++        "plain": (f"EREF+X CRED+{cid} SVWZ+ ALPHA", cid, None),
++        "lower case": (f"cred+{cid.lower()} svwz+ alpha", cid, None),
++        "glued tags": (f"EREF+NOTPROVIDEDCRED+{cid}SVWZ+ALPHA", cid, None),
++        "tag split by a break": (f"C\nRED+{cid} SVWZ+ ALPHA", cid, None),
++        "break before the plus": (f"CRE\r\nD\n+{cid} SVWZ+ ALPHA", cid, None),
++        "value split by breaks and spaces": (
++            f"CRED+{cid[:7]}\n{cid[7:12]} {cid[12:]}",
++            cid,
++            None,
++        ),
++        "only in the purpose text": (f"SVWZ+ ALPHA CRED+{cid}", None, "after_purpose"),
++        "after the ultimate creditor": (f"ABWE+ ALPHA CRED+{cid}", None, "after_purpose"),
++        "after a split purpose tag": (f"SV\nWZ+ ALPHA CRED+{cid}", None, "after_purpose"),
++        "one real, one in the purpose text": (
++            f"CRED+{cid} SVWZ+ ALPHA CRED+{creditor(99)}",
++            None,
++            "multiple",
++        ),
++        "two before the purpose text": (f"CRED+{cid} CRED+{cid} SVWZ+ ALPHA", None, "multiple"),
++        "no tag": (f"ALPHA {cid}", None, None),
++        "no value": ("CRED+ SVWZ+ ALPHA", None, "malformed"),
++        "not an identifier": ("CRED+12345 SVWZ+ ALPHA", None, "malformed"),
++        "too long": (f"CRED+{cid}{'A' * 40} SVWZ+ ALPHA", None, "malformed"),
++    }
++    data = corpus([row(memo, STROM, 2025, 1, 5) for memo, _, _ in memos.values()])
++
++    found = {
++        name: item.creditor_id
++        for name, item in zip(memos, library.mining_rows(data, norm(tmp_path)), strict=True)
++    }
++    assert found == {name: expected for name, (_, expected, _) in memos.items()}
++    reasons = {name: library.creditor_id_refusal(memo) for name, (memo, _, _) in memos.items()}
++    assert reasons == {name: reason for name, (_, _, reason) in memos.items()}
++
++
++def test_a_creditor_id_in_the_purpose_text_mines_no_creditor_rule(tmp_path: Path) -> None:
++    # Six agreeing rows whose only `CRED+` is the counterparty's: they go to tier 4.
++    data = corpus(
++        [row(f"STROM SVWZ+ RECHNUNG CRED+{creditor(24)}", STROM, *day) for day in JAN_FEB]
++    )
++    candidates = mined(data, tmp_path)
++
++    assert [candidate.tier for candidate in candidates] == [4]
++    # The control: the same rows with the tag before the purpose text.
++    data = corpus(
++        [row(f"STROM CRED+{creditor(24)} SVWZ+ RECHNUNG", STROM, *day) for day in JAN_FEB]
++    )
++    assert [(c.tier, c.key) for c in mined(data, tmp_path)] == [(1, creditor(24))]
++
++
++def test_a_row_is_mined_by_its_creditor_id_not_by_its_token(tmp_path: Path) -> None:
++    # Different merchants' words, one creditor: a tier-1 group. No two tokens agree.
++    words = ["ALPHA", "BRAVO", "CHARLIE", "DELTA", "ECHO", "FOXTROT"]
++    data = corpus(
++        [
++            row(f"{word} CRED+{creditor(22)} SVWZ+ {word}", STROM, *day)
++            for word, day in zip(words, JAN_FEB, strict=True)
++        ]
++    )
++    (candidate,) = mined(data, tmp_path)
++    assert (candidate.tier, candidate.key) == (1, creditor(22))
++
++
++@pytest.mark.parametrize(
++    ("memo", "reason"),
++    [
++        (f"CRED+{creditor(25)} SVWZ+ X CRED+{creditor(26)}", "multiple"),
++        (f"SVWZ+ X CRED+{creditor(25)}", "after_purpose"),
++        ("CRED+NOTANID SVWZ+ X", "malformed"),
++        (f"CRED+{creditor(25)} SVWZ+ X", None),
++        ("SVWZ+ X", None),
++    ],
++)
++def test_the_report_counts_each_refused_creditor_id_by_reason(
++    memo: str, reason: str | None, tmp_path: Path
++) -> None:
++    data = corpus(row("ALPHA", STROM, 2025, 1, 3), row(memo, STROM, 2025, 2, 3))
++    report = run(data, tmp_path)
++
++    expected = dict.fromkeys(("multiple", "after_purpose", "malformed"), 0)
++    if reason is not None:
++        expected[reason] = 1
++    assert report["creditor_id_refused"] == expected
++
++
++def test_candidates_and_mining_rows_keep_personal_data_out_of_their_repr(
++    tmp_path: Path,
++) -> None:
++    library = mining()
++    both = corpus(tier1(STROM).rows, tier4(LEBENSMITTEL, word="OMEGA").rows)
++    candidates = mined(both, tmp_path)
++    assert {candidate.tier for candidate in candidates} == {1, 4}
++
++    secrets = [creditor(12), "omega", "markt", "abschlag", "rechnung"]
++    secrets += [part for account in (GIRO, STROM, LEBENSMITTEL) for part in account]
++    for candidate in candidates:
++        text = repr(candidate).lower()
++        for secret in secrets:
++            assert secret.lower() not in text, secret
++    for item in library.mining_rows(both, norm(tmp_path)):
++        text = repr(item).lower()
++        for secret in secrets:
++            assert secret.lower() not in text, secret
++
++
++# --- (9) transfers ----------------------------------------------------------------------
++
++
++def test_a_transfer_a_rule_decides_is_counted_and_scored_as_an_error(tmp_path: Path) -> None:
++    data = corpus(
++        creditor_rows(27, STROM, *JAN_FEB),
++        IMPORTED,
++        # March: the creditor's row booked to the imported account, and one left over.
++        creditor_rows(27, ZWEITKONTO, (2025, 3, 4)),
++        row("UMBUCHUNG", ZWEITKONTO, 2025, 3, 5),
++        row("ALPHA", STROM, 2025, 3, 6),
++    )
++    report = run(data, tmp_path)
++
++    rule = report["methods"]["rule"]
++    assert rule["transfers"] == 1
++    assert report["months"]["by_month"]["2025-03"]["rule"] == {
++        "rows": 3,
++        "accepted": 1,
++        "correct": 0,
++    }
++    assert report["residual"]["transfers"] == 1
++    assert report["transfers"] == 2
++    transfers_add_up(report)
++    # Every other report holds the same invariant.
++    for other in (planted_report(tmp_path), run(tier1(ZWEITKONTO), tmp_path)):
++        transfers_add_up(other)
++
++
++# --- (5) and (9) the command ------------------------------------------------------------
++
++
++def files(tmp_path: Path, data: contracts.CorpusContract) -> dict[str, Path]:
++    (tmp_path / "normaliser").mkdir(exist_ok=True)
++    names = {
++        "corpus": (tmp_path / "corpus.json", contracts.corpus_to_json(data)),
++        "coa": (tmp_path / "coa.json", contracts.coa_to_json(coa())),
++    }
++    for path, text in names.values():
++        path.write_text(text, encoding="utf-8")
++    return {
++        "corpus": names["corpus"][0],
++        "coa": names["coa"][0],
++        "normaliser": tmp_path / "normaliser",
++        "out": tmp_path / "report.json",
++    }
++
++
++def argv(paths: dict[str, Path], *extra: str, distance: str = "0.5") -> list[str]:
++    return [
++        "trial",
++        "backtest",
++        "--corpus",
++        str(paths["corpus"]),
++        "--coa",
++        str(paths["coa"]),
++        "--out",
++        str(paths["out"]),
++        "--max-distance",
++        distance,
++        "--min-margin",
++        "0.5",
++        "--normaliser-dir",
++        str(paths["normaliser"]),
++        *extra,
++    ]
++
++
++def autobook(arguments: list[str], capsys: pytest.CaptureFixture[str]) -> tuple[int, str]:
++    """``autobook ARGUMENTS``: the exit code (an argparse refusal is 2) and standard error."""
++    capsys.readouterr()
++    try:
++        code = cli.main(arguments)
++    except SystemExit as exc:
++        code = exc.code if isinstance(exc.code, int) else 1
++    return code, capsys.readouterr().err
++
++
++def test_autobook_trial_backtest_writes_a_report_without_identifying_data(
++    tmp_path: Path, capsys: pytest.CaptureFixture[str]
++) -> None:
++    data = corpus(
++        [
++            row(f"STROM CRED+{creditor(31)} SVWZ+ NR {n}", STROM, *day, cents=987654)
++            for n, day in enumerate(JAN_FEB)
++        ],
++        [
++            row(f"ZETA MARKT {n}", LEBENSMITTEL, *day, cents=987654)
++            for n, day in enumerate(JAN_FEB)
++        ],
++        row("ZETA MARKT", LEBENSMITTEL, 2025, 3, 4, cents=987654),
++        creditor_rows(31, STROM, (2025, 3, 6)),
++    )
++    paths = files(tmp_path, data)
++
++    code, err = autobook(argv(paths, "--json", "--ambiguity-flag", "OMEGA"), capsys)
++
++    assert (code, err) == (0, "")
++    text = paths["out"].read_text(encoding="utf-8")
++    report = json.loads(text)
++    assert report["report"] == "backtest"
++    assert report["report_version"] == 2
++    assert report["months"]["by_month"]["2025-03"]["rule"]["accepted"] == 2
++    lowered = text.lower()
++    for private in (
++        "strom",
++        "zeta",
++        "markt",
++        "omega",
++        "abschlag",
++        "rechnung",
++        creditor(31),
++        "aktiva",
++        "girokonto",
++        "ausgaben",
++        "lebensmittel",
++        "987654",
++        "9876.54",
++    ):
++        assert private.lower() not in lowered, private
++    # Only month labels carry a date: no day.
++    assert re.search(r"\d{4}-\d{2}-\d{2}", text) is None
++    # `python -m autobook.pipeline.trial backtest` takes the same options, same report.
++    other = tmp_path / "other.json"
++    again = argv(paths, "--ambiguity-flag", "OMEGA")[1:]
++    again[again.index("--out") + 1] = str(other)
++    assert trial().main(again) == 0
++    assert json.loads(other.read_text(encoding="utf-8")) == report
++
++
++def test_autobook_trial_backtest_refuses_a_setting_by_field_and_writes_nothing(
++    tmp_path: Path, capsys: pytest.CaptureFixture[str]
++) -> None:
++    paths = files(tmp_path, corpus(creditor_rows(32, STROM, *JAN_FEB)))
++    cases = [
++        # Not an account of the coa.
++        (
++            argv(paths, "--clearing-account", "Aktiva:Nirgendwo"),
++            "clearing_accounts[0]",
++            "nirgend",
++        ),
++        (
++            argv(
++                paths, "--clearing-account", "Aktiva:Verrechnung", "--clearing-account", "X:Y"
++            ),
++            "clearing_accounts[1]",
++            "x:y",
++        ),
++        (
++            argv(paths, "--clearing-account", "Aktiva::Verrechnung"),
++            "clearing_accounts[0]",
++            "::",
++        ),
++        # An account of the coa, under another root than `assets`.
++        (argv(paths, "--clearing-account", "Ausgaben:Strom"), "clearing_accounts[0]", "strom"),
++        (argv(paths, "--clearing-account", "Passiva:Darlehen"), "clearing_accounts[0]", "darl"),
++        (argv(paths, distance="ZULU"), "max_distance", "zulu"),
++        (argv(paths, distance="1.5"), "max_distance", "1.5"),
++        (argv(paths, "--ambiguity-flag", "zeta"), "ambiguity_flags[0]", "zeta"),
++        (argv(paths, "--ambiguity-flag", "ZETA MARKT"), "ambiguity_flags[0]", "zeta"),
++    ]
++    for arguments, field, value in cases:
++        code, err = autobook(arguments, capsys)
++
++        assert code == 2, arguments
++        assert field in err, (arguments, err)
++        assert value not in err.lower(), (arguments, err)
++        assert not paths["out"].exists()
++        assert err.count("\n") == 1, err
++
++    # A coa file that is not a `coa` contract.
++    paths["coa"].write_text(
++        '{"contract": "corpus", "version": 1, "rows": []}', encoding="utf-8"
++    )
++    code, err = autobook(argv(paths), capsys)
++    assert code == 2
++    assert "coa" in err
++    assert "corpus.json" not in err
++    assert str(tmp_path) not in err
++    assert not paths["out"].exists()
++
++    # A corpus destination the coa does not hold: named by field, never by account.
++    stray = files(
++        tmp_path,
++        corpus(
++            creditor_rows(32, STROM, *JAN_FEB), row("A", ("Ausgaben", "Geheim"), 2025, 3, 1)
++        ),
++    )
++    code, err = autobook(argv(stray), capsys)
++    assert code == 2
++    assert "corpus.rows[6].destination_account" in err
++    assert "geheim" not in err.lower()
++    assert not stray["out"].exists()
++
++    # The `python -m` entry point refuses the same way.
++    capsys.readouterr()
++    assert trial().main(argv(paths, distance="ZULU")[1:]) == 2
++    assert "max_distance" in capsys.readouterr().err
++
++
++def test_a_refusal_with_standard_error_closed_still_returns_2(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    paths = files(tmp_path, corpus(creditor_rows(33, STROM, *JAN_FEB)))
++    invalid = tmp_path / "invalid.json"
++    invalid.write_text("not a corpus\n", encoding="utf-8")
++    module = argv(paths)[1:]
++    module[module.index("--corpus") + 1] = str(invalid)
++    monkeypatch.setattr(sys, "stderr", None)
++
++    # The returned value, not a SystemExit: the module's own error writer is guarded.
++    assert trial().main(module) == 2
++    assert not paths["out"].exists()
++    assert cli.main(argv(paths, "--clearing-account", "Aktiva:Nirgendwo")) == 2
++    assert not paths["out"].exists()
+diff --git a/tests/test_skeleton.py b/tests/test_skeleton.py
+index c423f19..8daeb7b 100644
+--- a/tests/test_skeleton.py
++++ b/tests/test_skeleton.py
+@@ -25,6 +25,7 @@ IMPLEMENTED = {
+     "autobook.pipeline.admission",
+     "autobook.pipeline.bill_matcher",
+     "autobook.pipeline.classifier",
++    "autobook.pipeline.mining",
+     "autobook.pipeline.normaliser",
+     "autobook.pipeline.paperless",
+     "autobook.pipeline.statement_source",

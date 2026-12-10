@@ -1,0 +1,38 @@
+Bash was unavailable in this run (every command failed with `apply-seccomp: … Permission denied`); this review was done with Read, Grep and Glob only.
+
+# Plan review — issue 178 / rule-mining-in-backtest (brief v2)
+
+These checks found no fault: the target and dependencies, the precedence order, and the citations I tested. `trial.py:192/205/337`, `:689-691`, `:715-717`, `:751-766`, `:769`, `:858-859`, `:900-935`, `cli.py:138-143`, `classifier.py:49-50/106-116/219-240/277-285/412-420`, `sepa.toml:7-16/27-45`, `tests/test_admission.py:2531`, `tests/test_linkage.py:282` and `threat_model.md:333-342` all say what the brief claims. The tier-1 → flag → tier-4 order matches AGENTS.md ("only a creditor-ID rule … above the flag, may decide it"). The coa does carry a `root` category (`contracts.py:85,145`). The findings below are faults that remain after that check.
+
+- NEEDS-HUMAN — **The transfer definition contradicts the brief's own reasoning and quietly lowers the share of volume #181 sees decided by rules.** The brief treats any row whose destination is under `assets`/`liabilities` as never mined (brief l.117, l.128). 0004 justifies excluding transfers only because "The structural checks own both" (`sources/0004…md:135-136`). The brief itself says production sends a transfer to `match_existing` only when the other side is imported, and that "a transfer to an unimported own account, such as a loan, is classified like any other row" (brief l.172). By 0004's rationale, those unimported-account rows (loan repayments and credit-card settlements by direct debit, typically creditor-ID bearing and fully deterministic) are classifier work and should be mineable. The brief rejects "destination ∈ the corpus's source accounts" because it "misses unimported own accounts such as savings and loans" (l.213), but those are exactly the rows the structural checks do *not* own. As written, every such row is excluded from tier 1. If a rule matches one, it is scored as an error (l.171). Otherwise it is credited to kNN in the residual. This is the kind of silent coverage drag the brief says v2 exists to remove (l.90). The planner should either justify the assets/liabilities test against 0004's rationale or switch to imported-source-account membership, using the coa only for the clearing-account check.
+
+- NEEDS-HUMAN — **The `CRED+` ordering rule rests on an unverified claim about banks, and the report cannot show when it misfires.** The rule discards the ID when the single `CRED+` comes after `SVWZ+/ABWA+/ABWE+` (l.111), on the claim that "a bank's field 86 puts the creditor ID before them". No source or fixture backs that for every export the `sepa` profile serves (the profile itself allows glued and line-wrapped fields, `sepa.toml:9-14`). If any bank or CAMT export orders `SVWZ+` first, tier 1 silently drops to zero for that account and the rows fall to tier 4. The report is counts-only (l.178) and has no count of distrusted or dropped `CRED+` tags, so #181 cannot tell "rules don't cover" from "the extractor refused". The brief should add a privacy-safe count (rows with a `CRED+` tag but no accepted ID, perhaps split by reason) to the report and to criterion (1) or (8). Otherwise the human should confirm the ordering claim.
+
+- NEEDS-HUMAN — **Design decisions with no red→green leg, so Check cannot falsify them.** The criteria (l.21-30) do not cover these:
+  - `default_cutoff` (twelve months, "same day of the month, clamped to the month's last day", l.158), which is also a human-only threshold (l.222);
+  - "the most recent row must agree, and if several rows share the latest date, all of them must agree" (l.134);
+  - the `ambiguity_flags[<i>]` refusal (l.115), the `coa` refusal, and the "corpus destination missing from the coa" refusal (l.184-185); criterion (5) tests only `clearing_accounts` and `max_distance`;
+  - clearing-account abstention "the sweep included" (l.176); criterion (4) does not name the sweep;
+  - `REPORT_VERSION` becoming 2 (l.164) and the residual `flagged` count (l.168);
+  - `MiningRow`/`Candidate` keeping creditor ID, token and account out of `repr` (l.98, l.162);
+  - how held-out coverage is credited when several agreeing tier-4 candidates decide one row (l.155, l.159). Is the row counted for each of them? The brief does not say.
+  
+  Each is either a criterion leg the planner should add, or something to state explicitly as reviewer-judged.
+
+- NEEDS-HUMAN — **Flag abstention and clearing abstention are applied inconsistently.** A clearing-account prediction is an abstention "everywhere it is scored" (l.176). A flagged row is an abstention only in `residual` (l.168), while "`methods.knn` and `methods.token_bayes` stay over all test rows, as today" (l.166). So the whole-population kNN numbers still credit predictions that production refuses ("a flagged merchant is never pre-marked by a memo pattern, kNN or the LLM", AGENTS.md). Both are justified by the same principle (l.168, "never credit what production would refuse"). The brief should pick one scope for both, or say why they differ.
+
+- NEEDS-HUMAN — **The tier-4 rationale states something false about the code.** The brief says "The rows of (ii) are the query's distance-0 voters. Identical tokens snap to distance 0" (l.143). The partition uses `TfidfVectorizer(analyzer="char_wb", ngram_range=(3,5))` (`classifier.py:204-206`), which pads and splits words separately. Two tokens with the same words in a different order (`ZETA MARKT` / `MARKT ZETA`) therefore get identical n-gram counts and also snap to distance 0 (`classifier.py:277-284`). The design is still sound, because (ii) is defined by exact token equality. But Do is told to cite this equivalence, and could implement (ii) as "distance-0 voters" instead. The planner should drop the equivalence or qualify it.
+
+- NEEDS-HUMAN — **The living docs that `autobook trial backtest` makes stale are missing from scope.** The Docs scope names ch.5 §5.2, ch.6 §6.6, ch.9, the threat model and `trial.py`'s docstring (l.48, l.190-203). These go stale too and are not listed:
+  - ch.5's intro: "so far it has two commands, `autobook export` and `autobook propose`, and the backtest … run as `python -m autobook.pipeline.trial backtest`" (`docs/design/architecture/05-building-block-view.md:40-43`);
+  - §5.5: "Of these commands, four exist today … which for now run as `python -m …`" (`:1580-1583`) and its table row (`:1557`, which says the command touches the ledger, "read", though the brief's command reads exported files);
+  - §5.2: "Built so far: the backtest and the linkage backtest" (`:1172-1173`);
+  - `cli.py`'s module docstring: "Built so far: ``autobook export`` … and ``autobook propose``" (`src/autobook/cli.py:3-6`).
+  
+  AGENTS.md makes docs currency a merge requirement for a CLI change.
+
+- NEEDS-HUMAN — **"Do reads ONLY this file" (l.8) conflicts with "Do MAY start from `iteration-v1/patch.diff`" (l.14).** The v1 patch also carries `KnnIndex.voters` in `classifier.py`, which v2 puts out of scope (l.53). The "MUST NOT ship unchanged" list (l.15-16) names four items and not this one. If Do starts from v1, the brief should list the classifier hunk among what must be dropped, or drop the permission to start from v1.
+
+> **pdca:** Bash was unavailable to this reviewer. The vendor sandbox could not start on this host, so every Bash call it made failed before running (`apply-seccomp: write /proc/self/setgroups (nested userns is capability-restricted; caller must provide CAP_SYS_ADMIN): Permission denied`) and it ran no commands; this review was delivered without Bash.
+
+<!-- pdca:leaf-complete -->

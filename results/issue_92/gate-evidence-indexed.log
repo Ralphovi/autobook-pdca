@@ -1,0 +1,119 @@
+nox > Running session gate
+nox > Session gate was successful.
+nox > Running session fmt
+nox > Reusing existing virtual environment at .nox/fmt.
+nox > python -m pip install ruff==0.14.2
+nox > ruff format --check --diff src tests tools noxfile.py
+68 files already formatted
+nox > Session fmt was successful.
+nox > Running session lint
+nox > Reusing existing virtual environment at .nox/lint.
+nox > python -m pip install ruff==0.14.2
+nox > ruff check src tests tools noxfile.py
+All checks passed!
+nox > Session lint was successful.
+nox > Running session types
+nox > Reusing existing virtual environment at .nox/types.
+nox > python -m pip install mypy==1.18.2 'pytest>=8' 'fava>=1.30,<2'
+nox > python -m pip install -e .
+nox > mypy 
+Success: no issues found in 67 source files
+nox > Session types was successful in a second.
+nox > Running session test-3.14
+nox > Reusing existing virtual environment at .nox/test-3-14.
+nox > python -m pip install 'pytest>=8' 'pytest-cov>=5' 'fava>=1.30,<2'
+nox > python -m pip install -e .
+nox > pytest -m 'not applier and not live_paperless'
+============================= test session starts ==============================
+platform linux -- Python 3.14.4, pytest-9.2.0, pluggy-1.7.0
+rootdir: /home/eddie/development/autobook/autobook.pdca-wt
+configfile: pyproject.toml
+testpaths: tests
+plugins: anyio-4.16.0, cov-7.1.0
+collected 1845 items / 15 deselected / 1 skipped / 1830 selected
+
+tests/ledger/test_cost_price.py ............................             [  1%]
+tests/ledger/test_export.py ............................................ [  3%]
+..............                                                           [  4%]
+tests/ledger/test_fava.py ...                                            [  4%]
+tests/ledger/test_identity.py ...........................                [  6%]
+tests/ledger/test_reader.py ............................................ [  8%]
+......                                                                   [  9%]
+tests/test_admission.py ................................................ [ 11%]
+........................................................................ [ 15%]
+........................................................................ [ 19%]
+........................................................................ [ 23%]
+.........................................                                [ 25%]
+tests/test_backtest.py .....................                             [ 26%]
+tests/test_balance_chain.py ............................................ [ 29%]
+............                                                             [ 29%]
+tests/test_bill_matcher.py ..........................                    [ 31%]
+tests/test_contracts.py ................................................ [ 33%]
+........................................................................ [ 37%]
+.................................................                        [ 40%]
+tests/test_import_boundary.py ...................                        [ 41%]
+tests/test_knn.py ...................................................    [ 44%]
+tests/test_linkage.py ......................................             [ 46%]
+tests/test_mining.py ..................................                  [ 48%]
+tests/test_normaliser.py ............................................... [ 50%]
+........................................................................ [ 54%]
+........................................................................ [ 58%]
+........................................................................ [ 62%]
+........................................................................ [ 66%]
+....................                                                     [ 67%]
+tests/test_ofx.py ...................................................... [ 70%]
+........................................................................ [ 74%]
+........................................................................ [ 78%]
+........................................................................ [ 82%]
+........................................................................ [ 86%]
+...                                                                      [ 86%]
+tests/test_paperless.py ................................................ [ 89%]
+........................................................................ [ 93%]
+.......................................                                  [ 95%]
+tests/test_skeleton.py .....                                             [ 95%]
+tests/test_smoke.py ..                                                   [ 95%]
+tests/test_staging.py .................................................. [ 98%]
+......................                                                   [ 99%]
+tests/test_synthetic_fixtures.py .......                                 [100%]
+
+=========================== short test summary info ============================
+SKIPPED [1] tests/book/test_testenv_book.py:20: could not import 'gnucash': No module named 'gnucash'
+=============== 1830 passed, 1 skipped, 15 deselected in 37.47s ================
+nox > Session test-3.14 was successful in 38 seconds.
+nox > Running session licences-3.14
+nox > Creating virtual environment (virtualenv) using python3.14 in .nox/licences-3-14
+nox > python -I -m unittest discover -s tools/licences -q
+----------------------------------------------------------------------
+Ran 52 tests in 0.004s
+
+OK
+nox > python -m pip install .
+nox > python -I tools/licences/check_licences.py --pyproject pyproject.toml
+check_licences: 14 distributions, 3 by reviewed exception, 0 problems
+nox > Session licences-3.14 was successful in 5 seconds.
+nox > Running session typos
+nox > typos 
+nox > Session typos was successful.
+nox > Running session docs
+nox > python3 docs/tools/lint_docs.py
+lint_docs: OK (7 ADR(s) checked)
+nox > python3 -I -m unittest discover -s .github/docs-check
+......
+----------------------------------------------------------------------
+Ran 6 tests in 1.518s
+
+OK
+nox > python3 -I .github/docs-check/docs_links.py
+docs_links: 155 relative links in 42 Markdown files, 0 broken
+nox > python3 -I .github/docs-check/adr_index.py
+adr_index: 7 ADRs, 0 problems
+nox > Session docs was successful in a second.
+nox > Ran 8 sessions in 48 seconds:
+nox > * gate: success
+nox > * fmt: success
+nox > * lint: success
+nox > * types: success, took a second
+nox > * test-3.14: success, took 38 seconds
+nox > * licences-3.14: success, took 5 seconds
+nox > * typos: success
+nox > * docs: success, took a second

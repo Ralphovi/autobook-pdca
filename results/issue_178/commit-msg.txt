@@ -1,0 +1,23 @@
+Mine rules in the rolling-origin backtest; add `trial backtest`
+
+The backtest measured only kNN and token-Bayes, so the premise test
+asked kNN to carry volume that deterministic rules would decide anyway.
+
+At every origin month the backtest now mines creditor-ID and
+merchant-pattern rule candidates from the rows before it, and reports
+what they decide as method `rule`, with the same strata and bands as
+`knn`. kNN and token-Bayes are also reported on the residual the rules
+left. Every test-month transfer row is counted as rule-decided or
+residual. Mining is a library function (`pipeline/mining.py`) scored on
+held-out rows, so it is never circular.
+
+A creditor ID is trusted only from a memo with one `CRED+` tag ahead of
+the purpose text; the report counts refusals by reason. Flagged tokens,
+transfers and clearing accounts are never mined, and kNN or token-Bayes
+predictions for them count as abstentions.
+
+`autobook trial backtest` runs the backtest (it needs `--coa`), and
+`trial._fail` no longer raises when standard error is closed. The report
+is version 2. Chapters 5, 6 and 9 and the threat model are updated.
+
+Fixes #178
