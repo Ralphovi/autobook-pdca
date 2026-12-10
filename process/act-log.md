@@ -182,10 +182,11 @@ cycles; the earlier 15 were reviewed on 12-02 and 12-06.)
   - §10 follow-ups went unfiled for the 3rd review in a row: 8 items across issue_141,
     178 and 181; PRs #184/#187/#188 link none of them (#1095 open).
   - The size backstop fired on issue_141 at 13 KB / 4 files / 2 rounds (#719).
-- **New: the Check reviewer has never had a working shell.** All 20 cycles (25 review
-  runs) record "Bash was unavailable" (`apply-seccomp … setgroups: Permission denied`),
-  including every 12-09 cycle, so every Check was reading-only. Example: issue_174's
-  reviewer could not re-confirm the 13 red seeds. The host side is installed
+- **New: the Plan advisory reviewer has never had a working shell.** All 23
+  plan-reviewer runs, in 19 of the 20 cycles, record "Bash was unavailable"
+  (`apply-seccomp … setgroups: Permission denied`), including every 12-09 cycle, so each
+  brief was reviewed by reading only. The Check reviewers are not affected: they reran
+  the tests (issue_174's reviewer reproduced the 13 red seeds). The host side is installed
   (`/etc/apparmor.d/pdca-harness-bwrap`, 2026-12-03), but the harness code that uses it
   (eduralph/pdca-harness#950, fixed by #1022) is only on upstream `main`. It ships in
   0.60.0 and is not in v0.59.1; the instance is on v0.59.0.
@@ -217,13 +218,13 @@ cycles; the earlier 15 were reviewed on 12-02 and 12-06.)
     (issue_181): https://github.com/Ralphovi/autobook/issues/192
 - Open Act item, owner Eduard: run `copier update` to v0.59.1 now (P1 fixes; a sandbox
   that fails to start is recorded as `sandbox-empty`, #934), then to 0.60.0 when it is
-  released (#950/#1022, a working reviewer shell). Next step: the upgrade, then confirm at
+  released (#950/#1022, a working plan-reviewer shell). Next step: the upgrade, then confirm at
   the next review.
 - Still open from earlier reviews: #140–#143 and #168–#176 are not yet scheduled.
 
 ## How effectiveness will be judged
-- After the 0.60.0 update: no "Bash was unavailable" in any reviewer output of the next 3
-  cycles, and reviewers re-run the named test themselves.
+- After the 0.60.0 update: no "Bash was unavailable" in any plan-reviewer output of the
+  next 3 cycles.
 - After #1119 is fixed: a patch that adds or renames files gets no false C4-ci red. Watch
   the next bundle that moves a file.
 - Earlier criteria still stand for #575, #1093, #1094 and #1095.
