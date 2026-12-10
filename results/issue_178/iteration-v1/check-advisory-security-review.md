@@ -1,0 +1,29 @@
+# Advisory security review — issue 178 (rule mining in the backtest)
+
+**Untrusted inputs this diff touches:** the corpus rows' `raw_memo` (counterparty text, threat-model input 1, which reaches the new creditor-ID extractor) and the normalised token derived from it (tier-4 pattern keys, flag matching). The `--coa` and corpus files and the `--clearing-account`/`--ambiguity-flag`/threshold arguments come from the user running the tool by hand: they are trusted intent, but the tool must refuse bad values without quoting them. The diff has no ledger write path, no model adapter, no paperless client and no staging. It writes only the `--out` report.
+
+## Findings
+
+- NEEDS-HUMAN [human] — **Low today, Medium once #179/#42 reuse it** — `src/autobook/pipeline/mining.py:121-137` (`_CRED`, `_creditor_id`), used at `mining.py:324` (tier 1 decides *before* the ambiguity-flag check). Whoever writes the memo's free text controls the creditor ID. That is the payer on an incoming row, or a payee whose reference the user copies into an outgoing transfer. The extractor takes the **first** `CRED+` anywhere in the memo, needs no word boundary in front, and also matches `CRED+` inside the `SVWZ+` purpose text. The test locks in the "last tag" case (`tests/test_mining.py:518`). Reproduced on a copy of the regex with synthetic memos:
+  - `"SVWZ+ DANKE CRED+DE00ZZZ00000000009 EREF+X CRED+DE00ZZZ00000000001"` gives `…09`. The forged ID typed in the purpose text wins over the real tag.
+  - `"SVWZ+ ACCRED+DE00ZZZ00000000009"` gives `…09`.
+
+  Today the only effect is a skewed measurement. A forged ID that hits a mined `(source_account, sign, creditor_id)` group makes the backtest count that row as `rule`-decided, including a flagged row, which tier 1 outranks. This inflates `methods.rule` coverage and drops the row from `residual`, which feeds #181's decision. But `mine`/`apply_candidates` is the fixed API that #179 and #42 build on. If production does the same, a counterparty can steer a flagged merchant into a creditor-ID rule, the "flag bypass" in the threat model's Medium tier. The brief specified tag-at-any-position extraction to mirror `profiles/sepa.toml`, so the trust rule is a design call: first `CRED+` vs. only a tag outside the `SVWZ+` value, or treating a memo with two `CRED+` occurrences as having no creditor ID. Whichever is chosen, add a test with a `CRED+` inside the purpose text and one with two `CRED+` tags.
+- NEEDS-HUMAN [impl] — **Process, unrated** — `.oss-scanner/threat_model.md:333-342` (gate T2-threat-model: unverifiable, `classifier.py` touched without a threat-model update). That file says each change that lands code updates it, and its *Rolling-origin backtest* bullet is now stale:
+  - It still says the backtest "measures the kNN tier" and "reads only the corpus file and the normaliser profiles". It now also reads `--coa`, mines rules from `raw_memo` creditor IDs, and runs as `autobook trial backtest`.
+  - It does not mention that `mining.Candidate`/`MiningRow` carry creditor IDs, tokens and accounts. These are personal data kept out of `repr` and messages, and reaching #179's candidate file is the next exposure.
+
+  Fix: update that bullet, adding `creditor ID` to the "report holds no …" list and noting the counterparty-controlled creditor-ID input.
+
+## Checked, no finding
+
+- **Report contents:** `trial.backtest` adds only counts, rates and the two threshold constants (`rule_min_rows`, `rule_min_agreement`). There is no candidate list, token, creditor ID or account. `tests/test_mining.py:724` asserts this end to end through `autobook.cli.main`.
+- **Refusals:** `MiningError` messages are field-only (`clearing_accounts[i]`, `ambiguity_flags[i]`, `corpus.rows[i].destination_account`). `_refused` (`trial.py:909-924`) prints only a leading field path whose root is in `_MINING` (`trial.py:879`). A bad coa is reported as `ContractError` at root `coa`, or as an exception type name only (`trial.py:1104-1107`). Thresholds no longer use `type=float`; `_number` gives `max_distance: not a number`. Gate C4-verify shows `tests/test_mining.py:772` green. `type(cutoff).__name__` in `mine` names a type, not a value.
+- **ReDoS / resource use from memo text:** the `_CRED` pattern has no adjacent or nested unbounded quantifiers. Timings on synthetic memos of 2k–8k repeated `E\n`, `C\n` and `CRED\n…` units grow linearly (≤2 ms). Tier-4 keys are `re.escape`d before `re.compile` (`mining.py` tier-4 key and `RuleSet`), so a token cannot inject regex syntax. Tier 4 is quadratic in distinct tokens per partition per origin month (`mining.py:409-426`). That is a cost on the user's own corpus in a hand-run tool and has no rating in the threat model.
+- **repr / personal data:** `MiningRow`, `Candidate` (source account, key, destination, disagreeing rows) and `Decision.destination` are `repr=False`. `Exclusions` and `RuleSet` use the default object repr.
+- **No look-ahead (criterion 2):** `backtest` passes `mine` only rows dated before the origin's first day, with `cutoff=start`, and `mine` filters `< cutoff` again.
+- **Clearing-account abstention:** applied to kNN, token-Bayes and leave-one-out (`trial.py:459-460`, `:553`). Flagged residual rows become abstentions with their distances cleared, so the sweep cannot credit them.
+- **Classifier change:** `KnnIndex.voters` is read-only and shares `query`'s validation and lookup. `query`'s results are unchanged, and the gate is green on the unchanged `tests/test_classifier.py`.
+- **Ledger / writes / boundary:** no ledger, staging or paperless access. The `trial` import in `cli.py` is lazy, so `export`/`propose` behave as before. No `beancount`/`gnucash` import. Fixtures use `DE00ZZZ…`-style synthetic IDs and synthetic memos. No float touches money: `cents` appear only in fixtures, and rule confidence is a vote share, not an amount.
+
+<!-- pdca:leaf-complete -->

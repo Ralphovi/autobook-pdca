@@ -1,0 +1,19 @@
+docs: record the R1 backtest result and the decision to proceed
+
+The R1 backtest has been run on real history, but the design documents
+still said no report was recorded and the decision was open.
+
+Proposal 0004 now has an "R1 result" section with the counts, their limits
+and the decision: proceed, with kNN gates max_distance 0.4 and min_margin
+0.9. Mined rules decide 28.0 % of 21,310 held-out rows at 99.4 %
+precision. The roadmap's order-3 row summarises the result and links to
+that section.
+
+The figures are the author's counts-only report. The corpus came from a
+Beancount ledger built outside the GnuCash conversion, so they are not on
+the verified conversion. Proposal 0004 stays a draft; its acceptance is
+tracked in #92.
+
+Refs #92
+
+Fixes #181

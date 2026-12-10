@@ -1,0 +1,1655 @@
+---
+created: 14.10.2026 23:50
+type: architecture
+status: living
+tags:
+  - architecture
+  - building-blocks
+---
+# 5. Building block view
+
+> Living document. Describes the designed decomposition and the package layout
+> that implements it (below). The design is
+> [proposal 0005](../proposals/draft/0005-beancount-ledger.md): Autobook is handed
+> OFX statement files and books them into a Beancount v3 plain-text ledger.
+> Diagram source: [`diagrams/c4-container.mermaid`](diagrams/c4-container.mermaid).
+
+### Package layout
+
+All under `src/autobook/`, one module per building block. Each stub module sets
+`__all__` to the one name of its entry point; a block that has been built
+(`normaliser`, `classifier`, `trial`, `contracts`, `paperless`, `bill_matcher`,
+`statement_source`, `admission`, `staging`, `config`)
+exports its real API instead.
+
+| Path | Block |
+|------|-------|
+| `contracts.py` | The versioned contracts (section 5.1). Standard library only. |
+| `staging.py` | The staging store (section 5.1). Its own top-level block, because both the pipeline and the ledger package use it. Standard library only. Built as far as `propose` needs it (*Staging store*, below). |
+| `config.py` | The configuration file (proposal 0005 §4.5): `[ledger]` and `[[sources]]`, read with `tomllib`. Standard library only. |
+| `cli.py` | The `autobook` command (section 5.5), one for the whole program, declared as a console script in `pyproject.toml`. Of its commands `export` and `propose` are built. It reaches the ledger only through `book.reader` and the contracts; never imports `beancount`. |
+| `pipeline/` | `statement_source`, `admission`, `normaliser`, `correlator`, `bill_matcher`, `paperless`, `classifier`, `model_adapter`, `disposition`, `batch_gate`, `review_file`, `trial` (section 5.2). Never imports `beancount`. `pipeline/profiles/` is package data, not a block: the normaliser's shipped profiles. |
+| `book/` | The **ledger package** (section 5.3): reader, writer, read-back, assertions, undo. The only package that may import `beancount`. The directory name is historical: it dates from the earlier design, which booked into a GnuCash book. |
+
+The modules under `book/` are still the stubs of that earlier design today
+(`session`, `exporter`, `applier`, `readback`, `assertions`, `undo`). They are
+replaced by the components of section 5.3 when the ledger package is built
+(proposal 0005, *Backward compatibility*).
+
+There is no launcher script: sequencing a run is the driver's job, and the
+driver is a separate project (section 5.4). The `autobook` command (section 5.5)
+is `cli.py`; so far it has two commands, `autobook export` and `autobook propose`, and the backtest and
+the linkage backtest run as `python -m autobook.pipeline.trial backtest` and
+`… linkage`. `import autobook` does not import the subpackages.
+
+## 5.1 One process and one store
+
+Autobook is one program and runs as one process. It has four parts and is
+called by a program outside it.
+
+| Block | Where | May import `beancount` | Purpose |
+|-------|-------|------------------------|---------|
+| **Input** | `pipeline/statement_source`, `pipeline/admission` | No | Parse the OFX files it is handed; admit each statement whole or not at all |
+| **Pipeline** | the rest of `pipeline/` | **No — enforced by the linter** | Everything from admitted statement to approved proposal: normalise, dedup, correlate, classify, dispose, batch gate, stage, review file |
+| **Staging store** | `staging.py`; SQLite in `$XDG_DATA_HOME` (default) or a PostgreSQL URI | No | Audit trail, correction corpus, undo list; the seam between classification and writing |
+| **Ledger package** | `book/` | Yes, and nothing else does | Every read from and write to the ledger, in two parts: the **reader** (accounts, corpus, existing entries) and the **writer** (append, read back, assert, undo) |
+| **Driver** (outside Autobook) | a separate project | — | Gets statements, converts them to OFX, decides when to run, calls Autobook's commands, opens the review file in an editor, notifies the user (section 5.4) |
+
+Terms used throughout this chapter:
+
+- A **statement** is one OFX file; a **line** is one transaction in it.
+- The **ledger** is the user's Beancount ledger: a main file and the files it
+  includes.
+- The **owned file** is the one ledger file Autobook writes to. It is named in
+  the configuration, created by `autobook init`, and included from the user's
+  main file by a line the user adds.
+- The **proposal ID** is `AB-` followed by a ULID, generated once per staged
+  line. An entry Autobook creates carries it as `autobook-id` metadata.
+
+**The import rule.** Only the ledger package imports `beancount`, per file, as
+each module needs it; the linter enforces this. Nothing in Autobook imports
+`ofxstatement` or `gnucash`. Everything else reaches the ledger through the
+typed contracts below. This is what keeps input, pipeline and staging testable
+against fixtures, with no ledger on disk (proposal 0005 §3).
+
+There is no second process. The earlier design needed one because the GnuCash
+bindings could not be installed into a virtual environment. Beancount is an
+ordinary dependency with wheels, so the ledger package is tested like the rest:
+in `nox -s gate`, against synthetic ledgers in temporary directories, on every
+supported Python version, with no Docker image. The Docker test environment
+keeps paperless. Its GnuCash image, with the `nox -s applier` session and the
+pytest `applier` marker, stays only for the export half of the one-off
+conversion from GnuCash and is removed with it (proposal 0005 §16, *Tests*).
+
+### The JSON contracts
+
+The ledger package and the rest of Autobook exchange typed contract objects, in
+process. Each contract serialises to JSON, for test fixtures, for `--json`
+output and for `autobook export`. Each contract is versioned; widening one is a
+documented change that updates this section in the same PR.
+
+Wire shape, implemented in `autobook.contracts` for `corpus` and `coa`:
+
+- Every document is a JSON object with its `contract` name (`"corpus"`,
+  `"coa"`) and an integer `version`, starting at `1`. A reader accepts only a
+  name and version it knows, and rejects anything else with `ContractError`.
+- Money is a plain integer of cents. A float or a boolean is rejected.
+- An account is a **list of path components**, never a separator-joined string
+  (`["Ausgaben", "Lebensmittel"]`, not `"Ausgaben:Lebensmittel"`). Nothing in
+  the contracts joins or splits a path. Ledger text and the review file write
+  the components joined by `:`; a contract never does.
+- A missing or unknown field is rejected, as is a value outside a closed set.
+- The same checks run when a contract object is built in Python, so a writer
+  cannot serialise a document a reader would refuse (for example a bare string
+  where a path belongs, which would otherwise come out as one component per
+  character).
+- `corpus` is `{"contract", "version", "rows"}`. A row has `raw_memo`,
+  `amount_cents` (the magnitude, an integer greater than zero), `sign`,
+  `source_account`, `destination_account`, `post_date` (`YYYY-MM-DD`) and
+  `provenance`. `sign` is `"out"` when the money leaves `source_account` and
+  `"in"` when it enters it; the kNN index is keyed by `(source_account, sign)`.
+  `provenance` is always `"observed"`: the contract refuses `corrected`. This
+  design does not change the `corpus` contract.
+- `coa` is `{"contract", "version", "accounts"}`, version 2. An account has
+  `path`, `root` (one of `assets`, `liabilities`, `equity`, `income`,
+  `expenses`, whatever the ledger names its roots), `open` (`YYYY-MM-DD`),
+  `close` (`YYYY-MM-DD` or null, not before `open`) and `currencies` (the
+  currencies its `open` directive allows, in the order written, none twice;
+  empty means any). No path is listed twice. Version 1 had the fields of the
+  earlier GnuCash design (`type`, `placeholder`, `commodity`, `fraction`) and is
+  refused.
+- The reader (section 5.3) builds `corpus` from **confirmed** transactions only
+  (flag `*`): a `!` entry and the loader's own (padding and the like) are not
+  history. Exactly one of the two postings is in a source account, so a transfer
+  between two source accounts is not a row; the two amounts are exact opposites
+  in whole cents. `raw_memo` is the narration; the payee is not used (proposal
+  0005, open question *Payee*).
+
+| Contract | Direction | Carries | State |
+|----------|-----------|---------|-------|
+| `corpus` | ledger package → pipeline | One row per historical transaction with exactly two postings, one of them in a configured source account, both in the same currency, neither with a cost or a price, and none in a commodity the ledger declares as a security (proposal 0005 §4.4; the wire format is unchanged, only eligibility): `(raw memo, amount_cents, sign, source_account, destination_account, post_date)`, every one with provenance `observed`. `corrected` rows never come from the ledger; the pipeline adds them from staging. | Implemented, version 1, unchanged; read from the ledger since B0 |
+| `coa` | ledger package → pipeline | The live account list. Per account: the path (a component list); the root category (`assets`, `liabilities`, `equity`, `income`, `expenses`, whatever the ledger's root names are); the date of its `open` directive; the date of its `close` directive, or null; the currencies its `open` directive allows (empty means any). | Implemented, version 2 (B0) |
+| `existing` | ledger package → pipeline | Autobook IDs found in the ledger, each with its file and line and the entry as loaded (idempotency). For every searched account (a source account and each transfer destination leg), the match candidates in a date window, each with its claim key (the `autobook-id` if it has one, else the content hash), its **content hash** and its review fingerprint (what approvals bind to, proposal 0005 §18.1), claim-blind (the pipeline applies claims; proposal 0005 §4.4), for the `match_existing` search; for every settlement account also its settlement-window evidence: every entry in the window moving that account, trade evidence or ordinary, at any amount, claim-blind, independent of the exact-match filter (proposal 0005 §18.1). The ledger's root-name options. Every loaded file with its SHA-256. The errors the load reported. Per candidate, its date, payee, narration and postings, its net movement per account and currency, and a **trade-evidence** flag computed by the reader (proposal 0005 §18.1).  Also, per source account and per searched destination leg into one of the user's accounts (unimported ones included), the raw, claim-blind movements for §7's amount-independent transfer screen in each line's window, in that account's own sign and currency, as a list of occurrences (each with its `autobook-id`, fingerprint and the ID's ledger-wide count; proposal 0005 §4.4).| Designed, not implemented |
+| `apply-in` | pipeline → ledger package | Approved rows: `proposal_id`, disposition, source and destination accounts (or split specification), `amount_cents`, currency, date, narration, optional document URL, optional match hash; for a trade create its expected clearing account; for a match how it was decided and its canonical identity; and every check input apply, read-back and recovery need, all journaled: approval baselines, FX gate inputs and results, the clearing-account registry, the claims and claim fingerprints the screens rely on, the holds in force and the closing-balance inputs (proposal 0005 §4.4, which points to the `apply-in` specification for the field-by-field list). | Designed, not implemented |
+| `positions` (S2) | ledger package → pipeline | Per investment account and commodity: units on a date, lots with cost and date, the booking method, each commodity's ISIN and any declared `ofx-secid:`. With S2, `apply-in` also carries units, commodity, cost or price and the lots reduced (proposal 0005 §4.4, §18). | Planned with S2 |
+| `apply-out` | ledger package → pipeline | Per row `{proposal_id, entry, status}`, where `applied` is reported only after the read-back and every assertion have passed; per batch the assertion results. | Designed, not implemented |
+
+A **content hash** identifies an entry the user wrote by hand, which has no
+permanent identifier: its file and line move whenever anything above it is
+edited. The hash covers date, flag, payee, narration, tags, links and postings,
+and excludes metadata and position, field-delimited (not Beancount's
+`hash_entry`; proposal 0005 §8.2).
+
+The `match_existing` search runs in the pipeline, over the `existing` contract,
+so that a row can be queued as a pending transfer and the review file can show
+the match. Nothing is ever written to a matched entry, so apply has no write to
+guard there: its filter step drops matched rows whose validated `applied_entry`
+is still present in the ledger; a row with only a proposed `matched_entry` goes
+on to be checked (section 5.3). `existing` is needed before the
+pipeline runs, because the transfer search comes before classification.
+
+## 5.2 Pipeline components
+
+### Statement source
+
+Autobook's input is **OFX files handed over by the driver**: `autobook propose
+FILE…` takes one or more. Autobook never fetches a statement, never runs a
+converter and never imports or runs ofxstatement; discovering and downloading
+statements from paperless or a bank, and converting them to OFX, is the driver's
+job (section 5.4).
+
+- **The parser is Autobook's own**, standard library only. From each file it
+  reads the account ID, the currency, the statement period and the ledger
+  balance, and per line the ID, date, amount, name and memo.
+- **The memo must arrive unmodified.** Normalisation is Autobook's (the
+  normaliser, below), never the converter's.
+- The files follow the **OFX profile** (proposal 0005 §4.6): the OFX 1.0.2
+  header with ofxstatement's body, the closing balance wherever the statement
+  shows one, the period the statement prints (for a bank that prints none,
+  a **periodless** source, the dates the profile fixes, chained one statement
+  after another), exact amounts, a real account identity (cards as `CCSTMTRS` with the
+  issuer in `<FI>`, loans as `CREDITLINE`), byte-identical re-conversion and a
+  versioned memo format.
+- The driver may pass a **producer string** per file: the converter plugin's
+  name, version and memo-format version. It is recorded with the statement and is part of
+  the version tuple (section 8.3): a changed producer string means a converter
+  was updated, which can change every memo without any Autobook code changing.
+  **The memo-format version comes last** (proposal 0005 §4.1): it is the string's last
+  space-separated token, where that is a non-negative integer in ASCII digits. A producer
+  string of any other shape has an unknown version.
+- The **configuration** binds a file to the ledger. Per source it names the
+  qualified OFX account identity (the account ID with its institution
+  qualifier, for a credit card the configured issuer matched against the
+  sign-on `ORG`/`FID`, and from S2 the investment `INVACCTFROM` identity;
+  proposal 0005 §4.5 and §18.2 are authoritative), the ledger account (the *source account*), whether the line IDs
+  are bank-supplied or synthesised, the statement currency or currencies,
+  whether the source is periodless (proposal 0005 §4.5, §5), the
+  normalisation profile, the payment-provider settings where relevant (below), and for a broker the
+  clearing account, a replaced one kept as retired (proposal 0005 §4.5, §7, §18.1); and `known_currencies`, commodities the user declares to be currencies beyond the statement currencies (§18.1); from S2 the investment account, the gains account and where fees go, and from FX the account pairs that may transfer between currencies (phase-gated, proposal 0005 §4.5). Autobook cannot learn any of these from
+  the file. Today the implemented normaliser reads its account-to-profile
+  mapping from its own `accounts.toml` (below).
+
+**As built (#160).** `pipeline/statement_source.py` is the parser: a pure function,
+`read_statements(bytes)`, from the bytes of one file to its one `Statement`, or a
+`Refused` with a fixed reason (not OFX, OFX 2.x, another header, another character set,
+several statements, an investment statement). It reads the profile of proposal 0005 §4.6 and no more:
+unclosed leaf elements, `<BALAMT />` as absent, `NAME` and `MEMO` byte for byte (the five
+XML escapes and numeric references decoded, no length limit, nothing trimmed: an unclosed
+one's text is all of it up to the next markup, a line break and an indent before the next
+tag included, so the same bytes read the same closed or unclosed; normalisation is
+Autobook's, never the parser's), a date as its day
+(`DTUSER` unread; on `DTSTART`, `DTEND` and `DTASOF` the time is kept, a fraction of a
+second included, so that `000000.001` is an intraday cutoff), an amount as integer cents or as "missing", "invalid", "not whole
+cents" or "out of range" (whole cents decided on the exact decimal value, never rounded,
+never through a float; the range is SQLite's signed 64-bit integer), a line's or a
+balance's currency as its `CURRENCY`'s `CURSYM` over `CURDEF` (never `ORIGCURRENCY`), and
+the presence of `CORRECTFITID`, `CORRECTACTION` and `REVERSALFITID`. A date and an amount
+are read from ASCII digits only: a fullwidth or an Arabic-Indic digit names no number, so
+such an amount is "invalid" and such a date unusable. Every stated balance
+is read, its amount held to the same rules: `LEDGERBAL` (the closing balance), `AVAILBAL`
+(never the closing balance) and the entries of `BALLIST` that are money. An entry whose
+`BALTYPE` is `PERCENT` or `NUMBER` is a rate or a count, no balance, and is not read; one of
+another type, or of none, is read as money. A balance whose amount is empty
+dates nothing (§4.6 rule 2): its `DTASOF` is kept for the intraday check only. An element
+the profile allows once in its aggregate (a second `BANKTRANLIST`, `LEDGERBAL`, account
+aggregate or `CURDEF`; a second `TRNAMT`, `DTPOSTED`, `FITID`, `NAME`, `MEMO` or `CURRENCY`
+in a record), an element the parser reads standing anywhere but directly in its profile
+parent (a `BANKTRANLIST`, `LEDGERBAL` or account aggregate not directly in the statement, a
+record not directly in `BANKTRANLIST`, a correction marker not directly in a record, an
+`FI` outside the sign-on, and the like), a tag name not all in upper case (`<stmttrn>`), an
+aggregate of the profile written as a leaf or as an empty element (`<LEDGERBAL>12.50</LEDGERBAL>`,
+`<STMTTRN />`: an aggregate is always read as one, and text in it is a syntax error), and a
+`CURRENCY` that names no currency (no `CURSYM`, or an empty one) refuse the file as not
+OFX: the parser never picks the first of two values, never drops a record and never takes
+`CURDEF` for a currency the file left unsaid. So does markup that is no tag: a `<` followed
+by a letter, `/`, `!` or `?` that makes no `<NAME>`, `</NAME>`, `<NAME />` or comment
+(`<NAME x>`, a `<NAME` with no `>`, `<!x>`) is a syntax error, never text, since the
+profile writes a `<` in text as `&lt;`; a `<` followed by anything else is text. So text
+shaped like a tag can hide neither a record nor a correction marker in a `NAME` or `MEMO`.
+Only a start tag has an empty form: a closing tag written with its `/` (`</NAME/>`,
+`</STMTTRN />`) refuses the file too, though it is still read as the closing tag it names.
+A statement nested in another counts as a
+second statement. A card's issuer is read from the sign-on's `FI` (`SONRS`) only. A
+refusal still carries the **scan** admission needs for its holds: for every readable cash
+statement of the file, complete, misshapen or truncated (inside a character included), all
+in its encoding or not (a byte that is not is read as U+FFFD, so what follows it is
+scanned as what precedes it), its identity, every intact end-of-day closing balance and
+whether any intact record in it carries a correction marker, at any depth in the
+statement and whatever wraps them (past the nesting limit too, in elements of any kind)
+and whatever the case of the tag names. The header's `ENCODING` and `CHARSET` rows say
+how the body is read (proposal 0005 §4.6 rule 1): `ENCODING:UTF-8`, or `ENCODING:USASCII`
+with `CHARSET:NONE`, a row left out reading as `UTF-8` or `NONE` (the row's name in any
+case, its value exactly). Any other value (a code page such as `1252`, another spelling,
+an empty value) or either row given twice refuses the file as another character set: it
+is never read as UTF-8 in its place, which would make its names and memos other
+characters than the file says. An ASCII file is read as ASCII, so a byte above 127 in it
+is a syntax error. A file refused for its header (another version, a required row
+missing, a stray row, another character set) is refused with the header's reason, and
+the body behind it is still read, as UTF-8, for the scan; only a file that opens with an
+XML declaration (OFX 2.x) is not read, and yields no scan. The scan reads on past a
+syntax error (stray text, markup that is no tag, a stray or missing closing tag, an SGML
+comment, a byte not in the file's encoding, nesting deeper than 40 levels): a record that
+is itself well formed — its own start and end tags read, nothing of the profile left open
+in it — is intact wherever it stands, one whose closing tag is written `</STMTTRN/>`
+included. Markup that is no tag is read past as if it were not there, but one that begins
+with a correction marker's name (`<CORRECTACTION x>`) still marks the record it stands in.
+What a comment holds is not read. The header is checked one row at a time and none of it
+is kept; the body is read one tag ahead; no more than 40 levels are kept open: past that,
+to open one more, the parser lets go of one open below the element the new one opens in:
+the innermost one the scan reads nothing of (one of no profile, a list, a message set, a
+record), or, only where every one open there is one it reads (a statement, an account
+aggregate, a closing balance or its `CURRENCY`, the sign-on's path to its `FI`), the
+innermost one but the statement the new element is in. An element let go of ends there
+for the scan as if closed, but stays open, remembered in a few bytes, and ends where it
+would below the limit: at its own closing tag or at one around it, never at a closing tag
+of another name. Of what it holds until then no leaf is a value, but a record, an account
+aggregate, a closing balance or a statement opened in it is read whole, and a correction
+marker in it, or in what is still open in a record let go of, counts at once (but in a
+record opened there, which counts it if intact). So wrappers of any depth and of any kind
+(records, balances, accounts and statements included, and mixed) hide no record, closing
+balance or statement from the scan, which reads them as behind fewer wrappers; a stray
+closing tag after a nesting in a record ends nothing, so it hides no marker; what an
+element holding a nesting holds after it is read too, unless that element is one the
+scan reads let go of, which takes 38 such elements open one in another; and a closing
+tag finds what it ends in a few steps, however many elements are open: the innermost
+aggregate of the profile, or an element of no profile by its name, in a hash table of
+the names open. Only the one statement the reader may return is kept as a tree, and only
+while the file can still be well formed; the scan keeps only what it reports, statements
+that yield the same sharing one entry. So a large file of junk, or a long header, is
+refused in a few times its size in memory, and in time in proportion to its size.
+The configuration is `config.py` (`$XDG_CONFIG_HOME/autobook/config.toml`, or `--config
+PATH`): `[ledger]` `main` and `owned` (`owned` is recorded and not used yet), and per
+`[[sources]]` the ledger account as a path-component list, `kind = "bank" | "card"`, for
+a bank `bankid`, optional `branchid`, `acctid` and `accttype`, for a card `acctid` and an
+`issuer` of `org`, `fid` or both (each one given must match), `ids = "bank" |
+"synthesised"`, `currencies` and `periodless` (default false). An unknown key or a
+duplicate source is a usage error (exit 2) whose message never quotes a value.
+
+Autobook does not second-guess a well-formed statement. It cannot know how an
+OFX file was produced; it checks the file for consistency and its own work for
+correctness.
+
+The driver may pass, per file, the checksum of the **original statement**
+the file was converted from (proposal 0005 §4.1). It is recorded with the
+statement, and a file whose original checksum is already recorded for an
+admitted statement (from an earlier call, or earlier in the same call) of the same source and currency with a different OFX checksum is rejected as already
+admitted ("already admitted from the same original statement"; the rejection
+itself raises no hold, though the file is scanned for holds like any rejected
+file). Of two conversions of one original for the same source and currency
+in one call, the one admitted first (in the call's fixed order, retries
+included) is kept (unless a periodless source's first call then discards
+it, proposal 0005 §5) and the other is rejected against it; conversions of one
+original for different sources or currencies are judged independently. So a statement
+converted twice is never admitted twice. Autobook cannot verify
+the value, so it only ever rejects; without it, a repeat is caught only
+where the overlap rule or the balance checks catch it, on days both files
+cover.
+
+### Admission and dedup
+
+**Admission** is the decision to accept a statement. A statement is **admitted
+whole or not at all** (proposal 0005 §5). It is rejected, with the reason
+recorded and no line staged, if:
+
+- the file does not parse as OFX;
+- a line lacks a date, an amount or a currency (from S2, amount and
+  currency only for cash records; a valid unit-only investment record still
+  needs its date, proposal 0005 §18.2), or an amount is not a whole
+  number of cents;
+- the account ID is not in the configuration;
+- the statement's currency, a line's, or a stated balance's is not one the
+  ledger account's `open` directive declares, or not one the configuration lists for that
+  source (the FX-leg gate relies on that list, proposal 0005 §7); for an
+  investment statement, from S2, the source's clearing accounts replace both
+  checks (proposal 0005 §5, §18.2);
+- it is an investment statement, which v1 cannot parse (proposal 0005 §18);
+- the lines do not reconcile with the closing balance (the **balance
+  check**, after dedup and the overlap rule): the opening balance is the
+  latest admitted closing balance of the same source and currency before it
+  that can anchor the interval (**chaining**), and the lines in between (within its period its own, before
+  and after it the admitted statements', each counted once) must add up; uncovered
+  days directly before the first day the statement newly covers (after the
+  latest earlier covered day)
+  reject it until the missing statement is admitted, while an older gap in
+  the interval only makes its check not possible
+  (a periodless source's statements instead chain one after another, each
+  from its predecessor's closing balance) (a gap after its period end, up to a later
+  closing-balance date, defers its check instead), and a failed recheck of
+  another statement holds the source; any two dated closing balances of the
+  source and currency with every day after the earlier one's date through
+  the later one's covered in that currency
+  must also agree with the lines between them, or the statement is
+  rejected and the source held (not for a periodless source, whose chained
+  days are inferred and which compares only same-date balances; and not the statement's own opening and
+  closing balance: that is its balance check, whose failure only rejects
+  it, though a rejected statement's balance is still scanned against
+  admitted balances over admitted coverage alone, which can hold the
+  source; proposal 0005 §5);
+- it overlaps an admitted statement, on the days both cover (proposal 0005
+  §5), in a way the overlap rule cannot resolve (proposal 0002 §3.4).
+
+Every statement gets a `statements` row, keyed by the checksum of the OFX file,
+so handing over a file that was already **admitted** changes nothing. A
+statement that fails admission is recorded with status `rejected` and its
+reason, and is checked again from the start when it is handed over again: a
+rejection for a reason outside the file (an account ID missing from the
+configuration) must not block the file for good. `propose` exits
+with code 7 and reports the reason per file. Other statements in the same call
+are admitted one at a time in a fixed order, each as if handed over alone
+(a file rejected only as a missing statement is retried after the others; a
+periodless source's first call admits all its files or none; copies of one
+file not yet admitted with conflicting producer strings or original
+checksums are all rejected; proposal 0005 §5). Where the batch or version gate refuses the
+run, it exits 3 instead and keeps only the source holds (proposal 0005 §9.3).
+
+Where a statement states no closing balance or has no predecessor, the
+balance check is not possible, and
+coverage reports show which accounts are protected by it and which are not
+(proposal 0002 §3.3). The outcome is staged per statement: `passed` with
+the anchor statement whose closing balance was the opening, or
+`not_possible` with one reason from a fixed list (proposal 0005 §5,
+*Recording the check*); the balances themselves are `NULL` when absent.
+Apply records each closing-balance assertion beside it, `asserted` or
+`deferred` with its reason (proposal 0005 §10.3 step 7). The coverage
+report is part of `autobook status` (proposal 0005 §4.2).
+
+**Dedup** assigns each line its key. Every key includes `source_account`. The
+configuration says, per source, whether the line IDs are bank-supplied. A
+bank-supplied ID is the key, and a line without one rejects the statement
+(proposal 0005 §5). Otherwise the ID was synthesised by
+the converter (ofxstatement hashes date, memo and amount, so two identical card
+payments on one day collide) and is not trusted as an identity: the key is
+`(source_account, statement checksum, line ordinal)`, and the period-overlap
+rule decides whether a later statement repeats the line. The overlap rule's line
+matching is **count-aware** on `(post_date, amount, currency, name, raw_memo)`
+(where the IDs are bank-supplied, the both-ways match of proposal 0005 §5
+matches on the bank's ID instead): two
+identical lines in the overlap need two identical staged lines, and the same
+number in another currency is a different line. A reused line keeps its one
+proposal and is recorded for every statement it appears in
+(`statement_lines`), so each statement's closing-balance assertion knows which
+of its lines are not yet applied.
+
+**As built (#160, #161, #31).** `pipeline/admission.py` judges the files of one call one at a time
+in the fixed order of proposal 0005 §5 (the last day each covers, its closing date, its
+checksum; a file whose order cannot be read last; a closing balance without an amount
+dates nothing, so it moves no file ahead), each against staging as the files before
+it left it. A file rejected as a missing statement is tried again after the others, until a
+pass admits none. Every file not skipped on an admitted checksum is also **scanned**, whatever
+rejects it, and the holds it raises (`cash_correction`, `balance_conflict`) are recorded;
+a hold raised again by the same file is the same hold. However many statements a file
+holds, its scan reads staging a bounded number of times, all while the call holds the
+store: the sources of the admitted identities once, the admitted statements of each
+source an identity of the file belongs to once, and each distinct hold is written once.
+A rejected file, refused or not, is also compared by the pair rule over admitted coverage
+alone (not for a periodless source; a balance on a date an admitted statement states one has
+the same-date comparison only, as the admitted ones agree among themselves). That reads the
+admitted statements and lines of each source once more, however many statements the file
+holds, and compares with the nearest admitted balance.
+A rejection records a fixed, value-free
+reason: never a memo, name, account or institution ID, amount or path. What is built, in the
+order the checks run:
+
+- the file: copies of one file with different producers or originals ("one file, two
+  producers", "one file, two originals"), parse failure, OFX 2.x, another header,
+  another character set ("unsupported character set"), several statements, an investment
+  statement;
+- the identity: "account identity is not configured", "matches several sources", and for a
+  card "card issuer not established";
+- "already admitted from the same original statement", a cash correction or reversal record
+  (with its hold), balances in more than one currency (a balance whose amount is empty is
+  no balance, §4.6 rule 2: its currency counts neither here nor for the currencies the
+  ledger account and the source must declare), a line without date, amount or
+  currency, "statement currency missing", an amount not in whole cents, an amount out of
+  range (outside SQLite's signed 64-bit integer: an ordinary rejection of that file, the
+  others of the call go on);
+- the ledger and the configuration: "ledger account is not open" (the account is missing,
+  opens after a line's day or the closing balance's as-of day — days of the period with
+  neither may come before it — or is closed before the last day the statement uses), a
+  currency the account's `open` directive does not declare (an `open` that names no
+  currency declares none: Beancount then allows any, but apply needs each one declared), a
+  currency the source does not list;
+- the period: "period missing", "intraday cutoff not supported" (a time of day on
+  `DTSTART`, `DTEND` or the `DTASOF` of any stated balance, `AVAILBAL`'s and `BALLIST`'s
+  included), "period ends before it starts", a closing balance dated before the period
+  starts, a line after the period end or the closing balance, a line before `DTSTART`;
+- bank-supplied IDs: "bank ID missing", "duplicate bank ID in the statement";
+- for a periodless source: "periodless source configured with more than one currency",
+  "periodless statement without an end-of-day closing balance", "periodless statement dates
+  not as the profile writes them" (`DTEND` other than `DTASOF`, or `DTSTART` other than the
+  earliest line's date, without lines that same date);
+- "conflicting closing balance" (the same as-of date, another amount), with its hold. It is
+  judged before the chain: such a statement would mostly share a covered day with the
+  admitted one, or not come after it, and that reason would otherwise always be given first;
+- **dedup**, so that each line is staged once however many statements carry it. With
+  bank-supplied IDs, a line whose ID is staged is that proposal if its date, amount and
+  currency agree, else "conflicting line for a known bank ID"; the proposal is not changed,
+  and a different name or memo is recorded on the statement's `statement_lines` row. With
+  synthesised IDs the lines of one `(post_date, amount, currency, name, raw_memo)` take,
+  one each, the proposals of that tuple the source's admitted statements hold, and what is
+  left over is new, keyed `(checksum, ordinal)`. A new key already staged (the
+  `(checksum, ordinal)` key of a source whose `ids` turned to synthesised, which a bank ID
+  staged before was written as) is "line key already staged", one file's rejection and
+  never a failed write;
+- **the overlap rule**, for a source that is not periodless, against each admitted
+  statement of the source on the days both cover, each currency on its own. In a currency
+  both carry, the lines on those days match count-aware **both ways**, on the bank's ID
+  where the IDs are bank-supplied and else on the tuple above, so the same number in
+  another currency is another line and separate statements per currency are both admitted.
+  In a currency one carries and the other only observes (a line's own `CURRENCY`), the
+  carrying statement holds every line the other has in it on those days, whichever arrived
+  first. In a currency neither carries, neither can show whether two lines in it are one,
+  so every line in it in either statement, on a shared day or not, must be shown to be
+  one line or another by something else: it is a proposal that an admitted statement
+  carrying the currency holds (and so covers its day; one each, counting repeats), or it
+  is keyed by a bank ID on both sides. A line an admitted statement staged under a
+  synthesised `(checksum, ordinal)` key, before its source's `ids` turned to bank, is
+  not found by the bank ID it now comes with, so it needs a carrier too. Any other line
+  rejects the incoming statement, whichever arrived first; a statement with no line in
+  the currency is not rejected for one a carrier holds. A failure is "overlap with an
+  admitted statement is incomplete";
+- "memo format changed from N to M" in its place (synthesised IDs only), where the overlap
+  would match with names and memos left out, this statement's producer string states
+  memo-format version M, and every admitted statement it fails against states another
+  one, N (the first of them in coverage order names it). The two numbers are the only part
+  of any reason that comes from the input. The original-checksum reason is checked first;
+- "previous statement not admitted": **in each currency the statement carries**, an
+  uncovered day before the first day it covers that no admitted statement already covers,
+  after the latest earlier day admitted statements of the source carrying that currency
+  cover, with or without movement in it. A statement with no earlier covered day (it
+  arrives before the ones admitted), or whose first day is already covered, is not rejected
+  for it. A statement and a staged statement carry their `CURDEF` and the currency of every balance they state with an
+  amount and a usable date (section 5): an undated balance carries nothing, and neither does
+  one whose amount is empty, which dates nothing (§4.6 rule 2). Staging records
+  `balance_currency` only from such a balance, so both sides count alike;
+- the balance check by chaining: `passed` with the anchor's checksum, or `not_possible` with
+  `no_closing_balance`, `undated_balance`, `no_predecessor` or `uncovered_day` (a day of the
+  interval, a day after the period end up to a later as-of date included, that no statement
+  carrying the currency covers), and "lines do not reconcile with the previous statement's
+  closing balance", without a hold. The lines between are summed exactly, past 64 bits,
+  each proposal once however many statements hold it; on the days this statement covers the
+  overlap rule has made them its own. There
+  is no ledger seeding and no declared gap: a source's first statement records
+  `no_predecessor`;
+- **the pair rule**, once the statement's own check has not failed: in each currency, any two
+  dated closing balances with every day after the earlier one's through the later one's
+  covered (this statement's days included) must differ by the lines on those days, from
+  statements carrying the currency. Otherwise "does not reconcile with an admitted
+  statement" (the report on standard error names the checksums), and nothing of the
+  newcomer is kept. A recheck that fails is such a pair, its anchor's balance and its own.
+  Every failing pair of neighbouring balances and every admitted statement whose recheck
+  fails is named: each gets a `balance_conflict` hold naming the pair's two statements;
+- **the rechecks**: the record of every admitted statement whose check the newcomer changes
+  is overwritten, in the transaction that admits the newcomer. So a statement may arrive
+  before its predecessor, and stays admitted, with `uncovered_day`, if that reveals a gap;
+- **a periodless source** has none of the coverage, overlap, missing-statement, pair or
+  recheck rules: each statement continues the latest admitted one. "currency differs from the
+  periodless chain's", "periodless statement out of order" (a closing date not after the
+  predecessor's, so also one before the source's first), "line before the previous
+  statement's closing date", and a check from the predecessor's closing balance that fails
+  ("previous statement not admitted, or lines do not reconcile", without a hold).
+  `coverage_start` is the day after the predecessor's closing date. A source with no admitted
+  statement starts its chain only from a call in which all its files are admitted, and none
+  from a call holding a rejected file attributed to no single source; what is withdrawn takes
+  with it the holds raised only against it.
+
+Before any file is judged, a source whose `periodless` setting differs from the one recorded
+on its admitted statements refuses the run with exit code 3 (proposal 0005 §9.3), and nothing
+is recorded: not yet the holds §9.3 has a refused run keep, which come with the rest of the
+version gate (#46).
+
+Each line of an admitted statement is recorded in `statement_lines`, pointing at its one
+proposal: a new `pending` one keyed by its bank ID, or by `(checksum, ordinal)`, or the one
+an earlier statement staged. What v1 does not resolve stays rejected (decision D3 of #160):
+a changed memo format, a replaced or corrected statement, a declared gap, a ledger seed and
+a restarted chain.
+
+### Normaliser
+
+Strips the noise from a raw memo (SEPA tags and references, dates, card fragments,
+sequence numbers) until the merchant token remains. It is the only place that
+normalises a memo (section 8.4). **Profiles are per source account**, loaded from
+the installed package and from a user directory, so a new bank or country does not
+need a release. The normaliser version is part of the version gate tuple.
+
+Implemented in `autobook.pipeline.normaliser`:
+
+- `load(user_dir=None)` reads the package profiles and the user directory once and
+  returns a `Normaliser`; `None` means the default user directory (below). Every bad
+  input raises `NormaliserError` (a `ValueError`) naming the file or directory and
+  what is wrong; nothing falls back silently. Error messages never carry a memo.
+- `Normaliser.normalise(raw_memo, source_account)` returns a `NormalisedMemo` with
+  `raw_memo` (unchanged), `token`, `profile` (the profile used for the account) and
+  `version`. `source_account` is a tuple of path components, as in the contracts.
+  Neither the memo nor the token appears in the `repr`, so a logged result carries
+  no memo (section 8.5).
+- `Normaliser.version` is the normaliser version (below); `NORMALISER_VERSION` is
+  the code's part of it.
+
+**Profiles.** A profile is a named, ordered list of rules. Each rule is a Python
+regular expression whose matches are removed (replaced by a space). The name is the
+file name without `.toml`. Users write these files by hand, so the layout is a
+compatibility promise:
+
+```toml
+# <name>.toml
+extends = "default"     # optional
+
+[[rules]]
+pattern = '\bKARTE \d+'
+
+[[rules]]
+pattern = '\bREF \d+'
+```
+
+- The top-level keys are `rules`, an array of tables, and the optional `extends`, a
+  profile name. A file with no `[[rules]]` is a profile with no rules of its own.
+  Each rule has exactly one key, `pattern`, a string. Any other key, a value of the
+  wrong type or a pattern that does not compile is an error, so a typo never
+  becomes a rule that silently does nothing.
+- Patterns match regardless of case (`re.IGNORECASE`). TOML literal strings
+  (`'…'`) keep backslashes as written.
+- A profile's effective rules are its own rules in file order, followed by the
+  effective rules of the profile it `extends`. `extends` is resolved after the
+  user's overrides (below), so a user `default.toml` also changes every profile that
+  extends `default`, `sepa` included. Chains are allowed; an unknown name or a cycle
+  is an error.
+
+To normalise a memo: upper-case it, apply the effective rules in order, collapse
+runs of whitespace to one space and strip both ends. The token may be empty when
+the memo is all noise. The raw memo is never changed or discarded: it is returned in
+`NormalisedMemo.raw_memo` and stays the stored form in the corpus.
+
+Two profiles ship in the package, in `src/autobook/pipeline/profiles/`:
+
+- `default` strips noise in general form, in this order: the `SAGT DANKE`
+  boilerplate; card fragments (`KARTE <digits>`); reference fragments
+  (`REF <digits>`, `NR. <digits>`, `NR.<digits>`); ISO dates with an optional time
+  (`2025-03-05T10:11:12`); clock times (`10:11`, `10:11:12`); day-month dates
+  (`DD.MM.`, `DD.MM.YYYY`); month-year (`01.2025`); standalone digit runs; and
+  whitespace-delimited fragments made only of punctuation. The date and time rules
+  run before the digit-run rule. Digits inside a word, as in a creditor ID, and
+  multi-word merchant names survive.
+- `sepa` extends `default` with the structured-purpose tags of the German MT940
+  field 86 and the CAMT export. The full tag set is `EREF+` `KREF+` `MREF+` `CRED+`
+  `DEBT+` `COAM+` `OAMT+` `SVWZ+` `ABWA+` `ABWE+` `IBAN+` `BIC+` `BREF+` `RREF+`
+  `PURP+`. Every tag of the set ends the value of the tag before it, and a tag is
+  found with no word boundary in front, because some exports glue the fields
+  (`EREF+NOTPROVIDEDSVWZ+…`). Each tag is handled one of two ways:
+
+| Tags | Handling | Why |
+|------|----------|-----|
+| `SVWZ+`, `CRED+`, `ABWA+`, `ABWE+` | The tag is removed and the value kept; the `default` rules then clean it | They tell merchants apart: the purpose text, the creditor ID (a registered business identifier, allowed in shareable data by section 8.5), the ultimate debtor and the ultimate creditor (the real payee when a provider pays on a merchant's behalf) |
+| `EREF+`, `KREF+`, `MREF+`, `DEBT+`, `COAM+`, `OAMT+`, `IBAN+`, `BIC+`, `BREF+`, `RREF+`, `PURP+` | The tag and its value are removed, up to the next tag of the set or the end | References and amounts change from one payment to the next. An IBAN must never reach the model adapter (section 8.5) and may belong to a person, and so may the originator ID after `DEBT+`. A BIC names a bank, not a merchant |
+
+Known limit, on purpose: a value kept from `ABWA+`/`ABWE+`, and the `SVWZ+` text,
+can be a person's name, and an IBAN the sender typed into the `SVWZ+` text is not
+removed (a rule for any IBAN-shaped text would also remove creditor IDs, which have
+the same shape). The guard is the adapter boundary (section 8.5): a remote backend
+receives a token only if it matches a pack entry or the user's allowlist.
+
+**User directory.** `$XDG_CONFIG_HOME/autobook/normaliser/`, or
+`~/.config/autobook/normaliser/` when `XDG_CONFIG_HOME` is unset, empty or not an
+absolute path (section 8.8). A directory that does not exist means package profiles
+only and no mapping. `load` reads the top level only:
+
+- An entry whose name ends in exactly `.toml` (lower case) and does not start with
+  `.` is a profile file, or the mapping file `accounts.toml`. It must be a regular
+  file or a symlink to one. Every other entry is ignored and does not enter the
+  version: subdirectories, dotfiles, editor backups (`sepa.toml~`, `sepa.toml.bak`),
+  other suffixes (`SEPA.TOML`), notes. A user directory that cannot be listed, a
+  user directory path that is a dangling symlink, and one that is a file are errors.
+- A `<name>.toml` replaces the package profile of the same name entirely; there is
+  no merge. A new name adds a profile. Names are case-sensitive: `Default.toml` adds
+  a profile `Default`. To change only the accounts mapped to `sepa`, override `sepa`.
+- A user profile must be used: one that replaces no package profile, is named by no
+  `accounts.toml` entry and is extended by no profile is an error. This catches
+  `defualt.toml`, which would otherwise sit unused while the package `default` keeps
+  applying.
+- `accounts` is reserved for the mapping file. It maps source accounts to profiles,
+  each account a list of path components, never a separator-joined string
+  (section 5.1):
+
+```toml
+# accounts.toml
+[[accounts]]
+path = ["Aktiva", "Girokonto"]
+profile = "sepa"
+```
+
+The only top-level key is `accounts`, an array of tables; each entry has exactly
+`path` (a non-empty array of non-empty strings) and `profile`. A profile that does
+not exist, or an account mapped twice, is an error. An account with no mapping uses
+`default`; the package maps no account.
+
+**Version.** `Normaliser.version` is `"<NORMALISER_VERSION>-<12 hex digits>"`.
+`NORMALISER_VERSION` is the code's algorithm version, bumped when the code (not a
+profile) changes what a token looks like. The hex digits start a SHA-256 digest
+over the effective rules of every profile, the account mapping and the interpreter's
+Unicode database version: `str.upper()` and the regex classes `\d`, `\b`, `\s`
+follow the Unicode database, and CI runs Python 3.11 to 3.14, which ship different
+versions. The digest is taken over a canonical form, sorted by profile name and
+account path, holding no file path, other file name or timestamp. So the same files
+give the same version from any directory, and one changed rule, mapping line or
+Unicode version gives a new one.
+
+The version is global on purpose: a change for one account changes it for every
+account. That costs nothing extra, because the kNN index is rebuilt whole every run
+(proposal 0005 §6.2); the cost is a backtest re-run, which is what the version gate
+forces. This string, not `NORMALISER_VERSION` alone, is the normaliser version that
+is recorded with every vector, in the version tuple (section 8.3) and in the
+`normaliser_version` staging column; the integer alone would miss a user's profile
+edit (section 8.8).
+
+### Correlator
+
+The only pipeline component with a cross-account view, which staging gives it.
+Pairs the two sides of transfers between the user's own accounts and emits the
+transfer from one canonical side (the account listed first in the
+configuration). When both sides are staged before either is booked, the other
+side is queued as "pending transfer" and resolves through `match_existing` once
+the canonical side is applied; `transfers_pending` is recorded at proposal, and
+apply queues the second of two created rows in one batch that are the same
+transfer. Without it every transfer is booked twice.
+
+Transfers also span batches. Every transfer row first goes through a
+`match_existing` search in its **source** account, before classification: the
+second side of a transfer booked in an earlier batch resolves to the entry the
+first side created, which has a posting in both accounts. A transfer booked
+from one side records a `transfers_pending` entry (counterpart account, amount, currency,
+date window, the first side's proposal ID). An unmatched second side whose
+counterpart is pending, with the same amount and currency, is queued as "pending transfer": still classified, so both proposals can be compared, but never pre-marked or booked while the reservation stands.
+
+A **payment provider** (a wallet that pays merchants and is funded from a bank
+account) is configured per provider, with the memo pattern that marks a bank line
+paid through it and a `mode`:
+
+- `account` (default): the provider is a source account of its own and its
+  statements are imported. Bank lines that match its pattern are transfers to
+  it, resolved here.
+- `pass_through`: the provider's statements are never imported. A bank line that
+  matches its pattern is classified by the merchant the pattern captures from
+  the memo (`PROVIDER .VENDORX` → `VENDORX`).
+
+### Bill matcher (proposal 0002)
+
+Links bills to bank rows **batch-wide** (`pipeline/bill_matcher`). It is built, and
+the linkage backtest calls it (*Trial tooling* below); staging (build step 3) and the
+review file's hint line come with later steps. It changes no amount, date or account. Its only downstream effects are to
+make document conditions (correspondent, document type, tag) available to rules, and a
+document URL available to the writer: a created entry with a linked bill carries it as
+`autobook-doc` metadata. On a `match_existing` row nothing is written to the ledger,
+and the link is recorded in staging only.
+
+| Function | Does |
+|----------|------|
+| `match_bills(rows, forms, config=, already_linked=)` | Pure, no I/O. Pairs the batch's rows with its bills, each given with its kind, and returns one `BillMatch` per row, in the order of the rows: the row's key, `doc_match`, `doc_id` and `doc_candidates`, and nothing else. Also returns `duplicates_dropped`, `conflicts` and `bills` (below) |
+| `read_and_match_bills(reader, rows, config=, already_linked=)` | Reads the batch's bills through a `PaperlessReader` and calls `match_bills`. Returns the same, and `skipped`: the reader's skip counts, summed over both queries |
+
+Its inputs:
+
+- a `BankRow` per row: an opaque hashable key, unique in the batch, the amount in
+  cents (above zero) with its sign (`out` or `in`, as in the contracts), the currency,
+  the posting date and the normalised merchant token;
+- a `MatchConfig`, every field required and none defaulted: `before_days` and
+  `after_days` (not negative; their values come from D2's measurements, proposal 0002
+  §4.2), the names of the bill and of the credit-note document types (disjoint,
+  ignoring case as paperless does; at least one bill type, while the credit-note types
+  may be empty), the name of the monetary custom field, and the
+  **confirmed associations**: for each paperless correspondent ID, the merchant tokens
+  confirmed for it. They are keyed by correspondent ID, so no correspondent name
+  reaches the matcher (section 8.5). How they are derived, confirmed and stored is
+  proposal 0002 §4.4's;
+- the IDs of the bills that earlier batches linked.
+
+`read_and_match_bills` asks the reader twice per batch, **bills first**: once for the
+bill types, then once for the credit-note types, each for the documents created from
+the earliest posting date minus `after_days` to the latest plus `before_days` (both
+ends included, clamped to the calendar). With no credit-note type there is no second
+query. A bill's kind (bill or credit note) is the query that returned it: a `Bill`
+carries its type's ID, not its name. An empty batch asks nothing. An error from the reader propagates unchanged; no document aborts the
+batch.
+
+The rules are computed for the whole batch at once, so whether a row is linked depends
+only on the rows and the bills as sets, never on their order:
+
+1. **Invoices.** Paperless keeps duplicate uploads, so the bills are first grouped into
+   invoices. Two documents are one invoice when they share an `original_checksum` or a
+   document ID, transitively: a document returned with two checksums joins both
+   groups. An invoice is **conflicting** when one of its documents was returned in
+   more than one form (by both queries, or as two different records), or when two of
+   its documents disagree on the total, the currency, `created`, the correspondent or
+   the kind. Copies that differ only in their tags or their document type ID, with the
+   same kind, agree. Every other invoice is **consistent**, and is represented by its
+   lowest document ID. An invoice with a document among the already linked IDs is
+   **consumed**. A consumed consistent invoice is dropped, whichever copy carried the
+   link. A consumed conflicting invoice is kept, because dropping a candidate can turn
+   an ambiguous row into a linked one.
+2. An invoice is a **candidate** for a row when one of its forms has the row's
+   currency, exactly its amount in cents, the kind its sign takes (a bill for `out`, a
+   credit note for `in`), `created − before_days ≤ post_date ≤ created + after_days`
+   (both ends included), and a compatible correspondent. The fit is **strong** when the
+   correspondent's confirmed associations include the row's token, and **weak** when
+   the bill has no correspondent or its correspondent has no confirmed association (an
+   empty set counts as none). A correspondent whose confirmed associations hold only
+   other tokens is not compatible.
+3. A row and an invoice **pair** when the row has exactly one candidate, strong or
+   weak, that invoice is a candidate for no other row of the batch, and it is
+   consistent. A strong pair is `linked`, a weak pair `weak`. A conflicting invoice
+   never pairs.
+4. A row with candidates but no pair is `ambiguous`; a row with no candidate is `none`.
+5. `doc_candidates` counts the row's candidate invoices.
+6. `doc_id` is the invoice's lowest document ID for `linked` and for `weak`, and empty
+   otherwise.
+
+So weak candidates count toward ambiguity. Among the documents the two queries return,
+copies that disagree, or a document that changed between the queries and came back in
+two forms, make a conflicting invoice, which can only make a row ambiguous. The matcher
+compares nothing else: a copy that neither query returns cannot conflict, and a change
+between the queries shows only in a document returned twice (see the residuals below).
+Only `linked` is a link: the `doc_id` of a `weak` row names the document for the review
+file's hint line (proposal 0002 §7) and is never input to a rule. This refines proposal
+0002 §4.3, which deduplicates bill candidates by `original_checksum`: copies are grouped
+by checksum or by document ID, and a conflicting invoice never pairs.
+
+The other results: `duplicates_dropped` is the number of distinct document IDs read
+minus the number of invoices, `conflicts` the number of conflicting invoices, consumed
+ones included, and `bills` the lowest-ID `Bill` of every consistent, unconsumed invoice,
+in order of document ID. The linkage report uses `duplicates_dropped` and `bills`; it
+does not report `conflicts`.
+
+The matcher sees only what its two queries return, each document as it was returned.
+That leaves five residuals. The first two are left to staging (build step 3). Closing
+the other three needs more from the reader than #27's `PaperlessReader` gives: which
+documents it skipped, or one consistent read of paperless. Where that goes is not
+decided yet.
+
+- If the copy that carries an earlier link is missing from a batch's read for any
+  reason (deleted, retyped to an unconfigured type, its total no longer readable, or
+  its `created` date moved out of the range), or has since been given a new checksum,
+  the matcher cannot see that the invoice was used, and another copy can link again.
+  Storing the linked checksums belongs to staging.
+- Bills are read first, so a bill retyped to a credit note between the two queries is
+  returned by both queries and becomes a conflict. A credit note retyped to a bill
+  between them is returned by neither, so the matcher never sees it.
+- A copy that disagrees with its twin but is missing from the read, for any of the
+  reasons above, makes no conflict: the copies that were read agree, and the invoice
+  can link. Which copies are read depends on the range the batch's posting dates span,
+  so a row's link can depend on the other rows of the batch, though still only on the
+  batch as a set.
+- A bill the reader skips (its total missing, or not one the reader accepts) is no
+  candidate, so a row whose other candidate was skipped can link. `skipped` counts
+  such documents but does not name them.
+- A bill and a credit note that share a checksum are one conflicting invoice. If both
+  get a new checksum between the two queries, the matcher reads the bill with the old
+  one and the credit note with the new one: two consistent invoices, and each can link.
+
+Which paperless document types count as bills and which as credit notes is
+configuration, and part of the version tuple.
+
+This is the one place where Autobook still talks to paperless. Statements no
+longer come from there (they are the driver's), but bills do. Autobook keeps its
+own read client; bill candidates handed over by the driver in a file were
+considered and rejected (proposal 0005, *Relation to the other proposals* and
+*Alternatives considered*, #103).
+
+#### The paperless client (`pipeline/paperless`)
+
+The read side is built, and so is the matcher, which reads bills through it; of the
+pipeline, only the linkage backtest calls the matcher so far. The client uses the standard library only
+([ADR-0005](../adr/0005-relicense-gpl-2-or-later.md)) and is today the only module
+that opens a network connection. The matcher depends on the
+`PaperlessReader` protocol, which the live `PaperlessClient` implements and the
+tests' in-memory fake (`tests/fakes/paperless.py`) keeps to as well:
+
+| Method | Returns |
+|--------|---------|
+| `bills(document_types=, created_from=, created_to=, total_field=)` | For document types given by name, a `created` range that includes both ends and the name of a monetary custom field: one `Bill` per document (document ID, total in integer cents, currency, `created` date, correspondent ID or none, document type ID, tag IDs, original checksum), and a count of the skipped documents by reason |
+| `history(document_id)` | The history entries in paperless's order: timestamp and the actor's user name, or none |
+| `count_outside_types(allowed_types)` | How many documents the token sees that have no document type or one not named: does Autobook's user see anything but bills? |
+
+A total is read from paperless's prefixed form (`EUR42.90`) with `Decimal`. A
+document whose field is missing or empty, has no currency code, does not parse,
+has more than two decimals or is not above zero is skipped and counted under that
+reason; nothing is rounded or defaulted. The currency is carried as it is.
+
+The checksum is the `original_checksum` of `/api/documents/{id}/metadata/`
+without `?version=`, so it is the **current version's**: one stored file, one
+checksum, which is what grouping the copies of a bill into one invoice needs.
+
+The client is built from the instance's URL (`http` or `https`) and the token,
+which `lookup_token` reads from the Secret Service (section 8.8). Both refuse a
+URL with credentials, a query or a fragment; `check_base_url` applies the same
+check alone, for a caller that checks its settings before it reads the token. Names are
+resolved to IDs on every call, ignoring case; there is no cache, no retry and no
+configuration of its own. It sends `GET` only, with the API version pinned to 10
+and a timeout on every request. It connects to the configured scheme, host and
+port and nowhere else: no redirect is followed, a `next` link to another origin
+is refused and proxy environment variables are not read. A list is asked for in
+paperless's largest page (`page_size=100000`), so in practice it is one request.
+Of a `next` link only the page number is used. Every page is requested with the
+client's own query, and the walk is bounded by the list's `count`: an empty page
+before the last, more or fewer rows than `count`, or an ID that comes back twice is
+an error. Those checks do not catch a longer list that changes between two of its
+pages: a document deleted from an earlier page while another is added moves a row
+onto the page already read, and the count stays the same. The document
+list is asked for the record's fields only, on every page, so no title or content
+is transferred, and a row with any other field is an error. `/metadata/` and
+`/history/` cannot be narrowed in 3.3.0. History entries carry the changed values,
+which can include a title or the content. The client keeps only the checksum and
+each entry's time and actor, and drops the rest unread. It logs nothing, and no
+error quotes the token, a configured name or anything paperless sent, or chains to
+an exception that does (`__cause__` and `__context__` are empty).
+
+Errors are all `PaperlessError`, raised as such when an answer is not what the
+API gives:
+
+| Error | Means |
+|-------|-------|
+| `PaperlessUnreachableError` | No HTTP answer: connection refused, timeout, name or TLS failure |
+| `PaperlessRefusedError` | A status other than 200, a redirect included, even when its body then breaks off; carries the status |
+| `AuditLogDisabledError` | History only: HTTP 400 `Audit log is disabled` (`PAPERLESS_AUDIT_LOG_ENABLED` is off) |
+| `PaperlessConfigurationError` | An unknown or invisible name, a field that is not monetary, an unusable URL or token (a URL with a space, a control or a non-ASCII character included), or a `next` link to another origin. Never an empty result instead |
+| `PaperlessSecretError` | No token could be read from the Secret Service |
+
+Two permission rules of paperless-ngx 3.3.0 matter here (`testenv/README.md`):
+
+- A user sees a **document type** by name only if it owns it, nobody does, or it
+  is granted. Autobook's paperless user needs that for every bill and credit-note
+  type, or the query fails with `PaperlessConfigurationError`.
+- A document's **history** needs the `auditlog.view_logentry` permission **and**
+  a document that is unowned or the user's own (or a superuser). A dedicated
+  view-only user therefore cannot read the history of bills someone else owns,
+  which proposal 0002 §5.2 tag provenance assumes it can. How to resolve that is
+  open (#146); bill matching does not read history.
+
+### Classifier
+
+The cascade runs **rules → kNN → LLM** (k-nearest-neighbour, then a large
+language model). Precedence is one table, which governs everywhere. It is
+stated in full in proposal 0002 §5.1 (document conditions); proposal 0005 §6
+points to it. In short:
+
+| Tier | Source | Condition |
+|------|--------|-----------|
+| 1 | Creditor-ID rule (SEPA Gläubiger-ID) | Exact match |
+| 2 | Document-keyed rule | Only with a confirmed correspondent association, `auto: true`, and passed shadow mode |
+| 3 | Ambiguity flag (`AMAZON`, `PAYPAL` …) | Forces `?`: the row is never pre-marked |
+| 4 | Memo-pattern rule | |
+| 5 | kNN | Both gates pass |
+| 6 | LLM tail | Optional; always `?` until shadow mode has measured its precision |
+
+A rule's `priority` field orders rules **within** a tier only. Every rule has
+an `auto` field: default `true`, except document-keyed rules, which default to
+`false`; a rule with `auto: false` proposes but never pre-marks. The rule
+builder reports conflicts between any two tiers on historical rows.
+
+- **Rules.** A versioned, git-tracked file owned by the user, plus bundled
+  packs. Rules may target a split specification; they are the only tier that
+  may. Fixed split amounts are integer cents (`cents: 1250`), never a decimal
+  value. Most user rules are **mined from history** and accepted by the user
+  (proposal 0004): creditor-ID and memo-pattern candidates, scored on a held-out
+  period, with `created-by: mined` and `mined_cutoff`. Mining never produces a
+  split specification.
+- **kNN.** Character n-gram TF-IDF (term frequency–inverse document frequency;
+  `char_wb`, 3–5) over the user's own corpus, one index per
+  `(source_account, sign)`, cosine distance, exponential recency decay
+  (~18-month half-life), rebuilt every run in-process. A prediction is accepted
+  only if the **nearest-neighbour distance** is within its cutoff **and** the
+  **vote margin** clears its threshold. Corpus rows are tagged `observed` or
+  `corrected`; nothing else can enter.
+
+  In `autobook.pipeline.classifier`: `index_rows(corpus, normaliser)` turns a
+  corpus into `IndexRow`s (one per corpus row, token and `normaliser_version`
+  from `Normaliser.normalise`, `provenance` copied from the corpus row);
+  `KnnIndex.build(rows, *, max_distance, min_margin, half_life_days=HALF_LIFE_DAYS)`
+  fits one `TfidfVectorizer` per `(source_account, sign)`;
+  `KnnIndex.query(token, source_account, sign, *, as_of, normaliser_version,
+  exclude=None)` returns a `KnnResult` (`account`, `candidate`,
+  `nearest_distance`, `margin`, `share`, `failed_gates`, and `accepted`). A query
+  never sees another partition, and is compared with every row of its own.
+  - *Distance.* Measured over every n-gram of the query, including those no row
+    of the partition contains. Each distinct n-gram, counted `c` times in the
+    query, weighs `(1 + ln c) * idf`, with scikit-learn's smooth idf on the
+    partition's counts: `ln((1 + n) / (1 + df)) + 1` for `n` rows of which `df`
+    contain the n-gram. The idf of one that no row contains is therefore
+    `ln(1 + n) + 1`, the idf a term no row contains would get. The query is
+    L2-normalised over all of its n-grams, and its distance to a row is one minus
+    its dot product with the row's fitted (L2-normalised) vector. Text that
+    history never contained matches no row but still counts in the query's
+    length, so it moves the query away from history.
+    `TfidfVectorizer.transform` alone would drop it: a known merchant followed by
+    new words would score as an exact match. A query whose n-grams are all unseen
+    is at distance `1` from every row. Distance is clamped to `[0, 1]`, and a
+    distance under `1e-9` (rounding noise on identical vectors) is read as `0`.
+    Without `exclude`, a query whose n-grams are all known gets the plain cosine
+    distance, and an exact token match is at distance `0`, so it passes even
+    `max_distance = 0`. With `exclude`, neither is guaranteed (see *`exclude`*).
+  - *Vote.* Every row at or below the 15th smallest distance votes (every row,
+    in a partition of fewer than 15). Rows tied with the 15th all vote, so a
+    group of identical memos votes as a whole and recency decides among them:
+    the result depends on the set of rows, not on the order they were given in.
+    A voter's weight is `(1 - distance) * 0.5 ** (age_days / half_life_days)`,
+    with `age_days = max(0, (as_of - post_date).days)` and
+    `HALF_LIFE_DAYS = 548` (18 months). An account's *share* is its weight over
+    the total weight; the candidate is the account with the largest share (on an
+    exact tie, the smaller path tuple); *margin* is
+    `share(candidate) - share(runner-up)`, with a runner-up of `0` when only one
+    account voted and a margin of `0` when the total weight is `0`.
+  - *Gates.* Distance passes iff `nearest_distance <= max_distance`; margin passes
+    iff `margin >= min_margin`. Both are evaluated and every failure is listed in
+    `failed_gates`; `account` is set only when the set is empty. A partition with
+    no rows, or an empty token, gives `nearest_distance = None` and
+    `{"distance"}`. Thresholds are required, have no default, and are validated
+    (`0 <= max_distance < 1`, `0 < min_margin <= 1`), so a tie is never accepted.
+    The distance gate is `<=`, not a strict "under the cutoff": distances take
+    continuous values apart from exactly `0` and `1`, and `max_distance < 1`, so
+    the two differ only at `max_distance = 0`, where `<=` means "exact matches
+    only" and `<` would mean "nothing ever passes".
+  - *`exclude`.* A leave-one-out that does not rebuild the index, for the
+    backtest: the query is measured as if one row equal to `exclude` were not in
+    history. That row is taken out before the voters are chosen, and out of the
+    query's idf (`n` and the `df` of each of its n-grams are one lower, so an
+    n-gram only that row contains weighs as unseen). The other rows are not
+    refitted: their vectors keep the idf fitted with the row in, so a
+    leave-one-out distance is exact on the query's side only. As a result, a
+    remaining row with the query's own token is usually a little above distance
+    `0`, not at it: one row fewer changes an n-gram's idf by an amount that
+    depends on its `df`, so when the query's n-grams have different `df`, its
+    weights are no longer proportional to that row's. With `BEISPIELMARKT` twice
+    and `BEISPIEL GMBH` in one partition, `BEISPIELMARKT` with one of its rows
+    excluded is at `0.000877` from the other, above the `1e-9` snap, so a
+    leave-one-out of a repeated merchant can fail `max_distance = 0`. An
+    `exclude` that the query's partition does not hold (no such row, or a row of
+    another `(source_account, sign)`) raises `KnnError` before any result is
+    returned: a leave-one-out that left nothing out would score the row against
+    itself.
+  - *Provenance and version.* `IndexRow` refuses any provenance but `observed` or
+    `corrected` when built, and `build` checks every row again; both raise
+    `KnnError`, and no partial index exists. `index_rows` copies each corpus
+    row's provenance rather than setting one, so the check sees the real value.
+    `build` takes only `IndexRow` itself, not a subclass, and the checks require
+    exact `str` and `tuple` field types, so neither a subclass nor a field with
+    its own `__eq__` can pass the check; `query` checks an `exclude` row the same
+    way. One index holds one `normaliser_version` (`build` raises on a mix;
+    `query` raises on a version other than the index's). The index is rebuilt
+    every run and never persisted, so it has no version of its own yet; that
+    arrives with the version tuple.
+- **LLM tail.** Through the model adapter only. The label space is the live
+  account list, generated from the ledger at run time (the `coa` contract) and
+  never written into the steering document. The answer is validated against it:
+  output outside it is rejected, and so are accounts not open on the line's
+  date, accounts whose `open` directive does not allow the line's currency, and
+  accounts under the Equity root. Temperature is pinned to 0, and the model ID
+  is recorded in the version tuple. An LLM proposal is always `?` until shadow
+  mode has measured per-method precision for `method=llm`; only then may a
+  threshold pre-mark LLM rows. Optional: running with no language model at all
+  is a first-class configuration.
+
+A row nothing accepts goes to `queue`. kNN and the LLM return a single account,
+never a split.
+
+**Category indirection.** Bundled packs map patterns to semantic categories
+(`groceries`, `insurance`), not accounts. A per-user category → account mapping
+binds them, derived from history and confirmed by the user.
+
+### Model adapter
+
+The redaction boundary. Accepts a normalised merchant token, amount and sign;
+cannot be handed a raw memo, an IBAN or document content by its type signature.
+The account list is sent as **numeric indices**, mapped back to accounts
+locally; account names never cross. OpenAI-compatible with a configurable
+`base_url`; credentials from the Secret Service. Absent entirely in no-AI mode.
+Like the paperless client, it uses the standard library or an HTTP library whose
+licence is compatible with GPLv2 (ADR-0005).
+
+The default backend is **local** (Ollama, llama.cpp …). A remote backend is
+opt-in, and then receives a token only when it matches a rule-pack entry or the
+user's allowlist of business names; for any other token the LLM abstains and the
+row is queued.
+
+### Disposition
+
+Assigns each row exactly one of `create | create_split | match_existing |
+out_of_scope | queue`. Out-of-scope rows (lines a phase of proposal 0005 §18
+would book before its build step lands, and investment-statement events that S2
+leaves to an applied cash line; S1 settlement lines are ordinary lines) are recorded and visible but excluded from the queue and
+from coverage and drift metrics — except a row on a multi-currency source
+account, which stays in the review (`m`, `s`, `x`; no create) while still
+excluded from the metrics (proposal 0005 §7), and a row the FX-leg gate
+holds back on any source, which is shown with `m` when it has a candidate
+and for an evidence-only decision on its exact candidates and settlement
+evidence (no create; proposal 0005 §7, §18.1).
+
+**`queue`** means the row is shown for review as `?`, neither booked nor lost,
+and counted as outstanding in the balance check. A queued row carries its
+reason: confidence under threshold; no rule and a kNN distance over the cutoff;
+the proposed account not open on the line's date; a currency the account does
+not allow; an ambiguous match; a pending transfer. A payment whose parts change
+every period (a loan instalment's interest and principal) cannot be split from
+the statement line and is queued. If the user writes that entry by hand, the
+line resolves as `match_existing`.
+
+**`match_existing`** means the line is already in the ledger: the user wrote it
+by hand, or it is the second side of a transfer. The search looks in the row's
+**source** account for a posting with the same amount and the same currency within ±5 days, among
+entries not already claimed for that source account. An entry is *claimed for a
+source account* when a staged row of that account created it or matched it;
+another pending, approved or applied row of that account refers to the entry (a row never excludes its own candidate; a rejected or skipped row releases its claim) through `matched_entry` from proposal on, and through
+`applied_entry` once validated; both count, so two pending rows cannot claim the
+same entry. An `autobook-id` alone does
+not exclude an entry: the first side of a transfer creates an entry that is
+claimed for its own account only, so the second side's search in the other
+account finds it and matches it once. Whether the user has asserted a balance since does not matter.
+One candidate: nothing is created, and staging records in `matched_entry` the matched entry's
+`autobook-id` if it has one, otherwise its content hash (section 5.1). No candidate or more than one: the row is queued. The search
+never guesses.
+
+Nothing is written to a matched entry; it is in a file Autobook does not own.
+If the user later edits a matched hand-written entry, its hash changes and the
+staged row no longer finds its entry. The claim is not dropped: it becomes an
+*orphaned claim*. While it exists, matching is paused for that whole source
+account: every line that would match there is queued ("a matched entry
+changed"), because Autobook cannot tell which entry the edited one is. `autobook status` lists orphaned claims, and the orphaned row returns
+to the review file as `?`, with one candidate line per entry that passes the
+row's match predicate, identified by its content-hash prefix. `m` on exactly
+one candidate rebinds the row (`decide` runs the predicate again under the
+writer lock; `match_source` becomes `rebound`); `x` on the row releases the
+claim and rejects it. A rebound row must pass the predicate, unclaimed, at
+apply and in the read-back, rather than be the only candidate (proposal 0005
+§8.2).
+
+### Batch gate
+
+Decides whether anything is written at all: coverage below a rolling baseline,
+LLM-fallback spike, unusual share of rarely used accounts, a changed version
+tuple, paperless unreachable. Any of these writes nothing (except that a
+refused `propose` still records the source holds its admission would raise,
+proposal 0005 §9.3); the command exits with code 3 and the reason, and notifying the user is the driver's job. The
+ledger is a text file and stays usable. Proposals stay pending.
+
+A file that does not parse is no longer a batch-gate matter: the statement is
+rejected whole at admission (exit code 7).
+
+### Review file
+
+Generates a `git rebase -i`-style text file listing the batch's in-scope rows.
+`autobook review-file` writes it to standard output; the driver decides where
+it lives and opens the editor. The file holds counterparty names, so it should
+be private to the user and short-lived; `decide` and `apply` refuse (exit 5)
+a review file that is not a regular file owned by the user with no group or
+other permission (proposal 0005 §12). Each row has a status: `a` accept, `?`
+needs a decision, `s` skip, `x` reject (recorded as a negative example), and
+`m` on a listed candidate line for a chosen match: an orphaned row, a row the
+trade screens queued, a §7 FX confirmation, or any line of a multi-currency
+source account (proposal 0005 §7, §8.2). Rows
+that passed the gates are pre-marked `a`; everything else is `?`. **Saving the
+file is the user's approval of every row marked `a` in the saved file**, with
+the account, amount, currency and date shown. Every row shows its currency.
+Nothing else reaches the ledger.
+
+The file is parsed back **by ID, never by position**, strictly: an unknown ID,
+an unknown status character, an account that is not open in the ledger or an
+amount or currency that differs from staging aborts the whole parse with a line number. A split row's posting lines, the source posting first, carry the row's ID and a posting number; destination accounts may be changed and are checked against the live chart of accounts, amounts may not
+(exit code 5) and applies nothing. A row with a weak bill match carries a hint
+line, nothing more. What was proposed and what was saved are both recorded per
+row; corrections are recorded as `corrected` corpus rows. `autobook decide`
+records the decisions to staging and writes nothing to the ledger; until the
+writer exists (build step 5) that is all saving the file can do.
+
+### Trial tooling (scenario 1)
+
+Never writes to a ledger; it reads one only through the reader's contracts
+(`autobook export`). The linkage backtest also reads paperless, through the read-only
+client, and changes nothing there. Until the conversion from GnuCash is done, the backtest
+can run on a `corpus` document from the GnuCash export, because the `corpus`
+contract is unchanged (proposal 0005 §16).
+Contains the **backtest**, which is **rolling-origin**: for each calendar month m
+after the first, the index holds the rows dated before the first day of m and the
+test set is month m. Nothing dated in m or later enters m's index or token-Bayes
+counts (a row's own date does not bound the past; the month boundary does), so a
+row's future never votes for it. Results are reported per method and per
+confidence band, with token-Bayes as a negative control, and stratified by whether
+the memo was seen before in the index or is novel; gate thresholds are set on the
+**novel** stratum. Leave-one-out remains only as an upper bound and for the rule
+builder's quick "matches N historical rows" verdict. Also the **rule miner**
+(candidates from history, scored on a held-out period, accepted in a text file;
+proposal 0004; `autobook trial mine`), the **rule builder** (cluster, propose,
+backtest immediately, accept; `autobook rules cluster`, `test` and `accept`),
+the **pack validator**, and from proposal 0002 the **linkage backtest**.
+Recurring debits get no special treatment: they are mined like any other group
+and mostly become creditor-ID rules.
+
+Built so far: the backtest and the linkage backtest, with their command lines
+(`python -m autobook.pipeline.trial backtest` and `… linkage`, section 6.6).
+
+The backtest's method:
+
+- **Methods.** `knn` is the gated kNN of the classifier (confidence is the vote
+  share of the winner); `token_bayes`, the negative control, is multinomial naive
+  Bayes over the words of the token per `(source_account, sign)`, Laplace
+  smoothing over the partition's vocabulary, class priors from counts, no
+  recency, and abstains only on an empty partition (confidence is the winner's
+  normalised posterior). A word the partition's history does not hold is
+  skipped, so a token with no known word (or a blank one) goes by the priors.
+- **Strata.** A test row is `seen` if the index holds a row of the same
+  `(source_account, sign)` with the same token, `novel` otherwise; every result
+  is also given for `all`. Each carries `rows`, `accepted`, `correct`,
+  `precision` (correct / accepted) and `coverage` (accepted / rows).
+- **Bands.** Confidence bands `[0,0.5)`, `[0.5,0.7)`, `[0.7,0.9)`, `[0.9,1]`
+  (`trial.BANDS`) split the accepted rows by confidence, with the same fields.
+  A band's `rows` is every tested row of the method, the denominator of its
+  coverage, so the bands' `accepted` add up to the method's.
+- **Sweep.** For the kNN novel stratum, the gates re-applied over a grid of
+  `max_distance` and `min_margin` (`trial.SWEEP_DISTANCES`, `SWEEP_MARGINS`) to
+  the stored results; no re-query, and it never feeds back into the run. A row
+  that passes a cell's gates counts as correct when the vote's candidate is the
+  truth.
+- **Upper bound.** `upper_bound.knn_leave_one_out`: one index over all rows,
+  every row queried with `exclude=row`. Never under `methods`, never in the sweep.
+- **Report** (JSON): `report`, `report_version`, `normaliser_version`,
+  `thresholds`, `bands`, `months` (`first`, `last`, `tested`, `by_month`; every
+  calendar month after the first is tested and listed, one with no rows with zero
+  counts), `methods`, `upper_bound`, `novel_sweep`. **Privacy:** counts, rates,
+  versions, thresholds and months only; no memo, token, merchant, account, amount
+  or day, and no per-account breakdown (ch.8 section 8.5).
+- **Not yet:** per-cluster results (they come with the rule builder).
+
+The linkage backtest's method (`trial.linkage`, proposal 0002 §8 *D2*):
+
+- **Inputs.** A `corpus`, the normaliser, a `PaperlessReader`, the currency, the
+  window (`before_days`, `after_days`), the bill and credit-note type names, the
+  monetary field's name and the kNN thresholds. None has a default.
+- **One currency.** The `corpus` contract carries no currency, so every row is taken
+  to be in the one given, and a bill in another currency matches no row. Multi-currency
+  corpora are out of scope (the FX milestone).
+- **Rows to the matcher.** One bank row per corpus row: its position as the key, the
+  amount, sign and posting date, the token as `index_rows` normalises it, and the
+  currency. No association is confirmed (proposal 0002 §4.4: historical links use
+  amount and date alone), so every pair is `weak`.
+- **Batches.** Rows are matched one calendar month at a time, in date order, as a
+  monthly run would see them: a bill paired in an earlier month is passed to the
+  matcher as already linked. A bill two months' rows could take is paired once, in the
+  earlier month.
+- **Counts.** `matching`: `rows`, `paired` (linked or weak), `ambiguous`, `none`, and
+  `rates`, each of the three over `rows`. `months`: the same four counts for every
+  calendar month from the first to the last.
+- **Lag.** `lag_days`: for every paired row, `post_date − created` in whole days,
+  signed, as `{lag: count}`.
+- **Documents.** `skipped` (the reader's skipped documents by reason) and
+  `duplicates_dropped` come from one further read over the range of all rows, so a
+  document that two months' ranges both hold is counted once; a document outside that
+  range is not counted. `outside_types` is the visibility probe: the visible documents
+  of neither a bill nor a credit-note type.
+- **Residual** (`residual`, `residual_basis: knn_abstentions`). The rows the gated kNN
+  abstains on, over the backtest's test months (every month after the first, with the
+  rows dated before the month's first day as history). Rule tiers (creditor IDs, the
+  ambiguity flag, memo rules) do not exist yet, so this is a proxy for proposal 0002
+  D2's "rows that 0001's cascade would abstain on": it is the **kNN's abstentions, not
+  the full cascade's**. It gives `abstained`, how many of those gained a pair
+  (`paired`), and `split`, those pairs four ways: the bill has no correspondent
+  (`no_correspondent`); the correspondent has no pair in an earlier month
+  (`no_earlier_pair`); its dominant token, derived **only from the pairs of months
+  before the row's month**, is the row's token (`agrees`) or is not (`disagrees`). No
+  future pair speaks for a row.
+- **Associations** (`upper_bound.associations`). For every correspondent with a pair in
+  the whole corpus, its *dominant* token is its most frequent paired token (a tie goes
+  to the smallest in code-point order) and its *agreement* is dominant pairs over
+  pairs. The report gives the correspondents and pairs per agreement band (the edges of
+  `trial.BANDS`). It is derived from all months, the future included: an upper bound,
+  like the backtest's `upper_bound`. The token of a memo the normaliser strips
+  entirely is blank, and counts here like any other.
+- **Report** (JSON): `report` (`linkage`), `report_version`, `normaliser_version`,
+  `thresholds` (with `half_life_days`), `window`, `currency`, `matching`, `months`
+  (`first`, `last`, `by_month`), `lag_days`, `documents`, `residual`, `upper_bound`.
+  **Privacy:** counts, rates, versions, thresholds, window days, the currency code, lag
+  days and months only; no memo, token, account, amount, date, document or
+  correspondent ID, or type name (ch.8 section 8.5).
+- **Limits.** The months are read one after another, so a change in paperless during a
+  run can show in some figures and not in others. The matcher's residuals (*Bill
+  matcher*) apply.
+- **Not yet:** the split by whether a document-keyed rule could resolve a row needs
+  confirmed associations and those rules; the agreement split above is what can be
+  measured without them. Tag provenance and document history are not read.
+
+### Staging store
+
+This is the single staging schema: proposal 0005 §11, plus the document columns
+of proposal 0002 §7.
+
+```
+statements(checksum PK,                   -- of the OFX file
+           source_account, producer,      -- producer string from the driver, or NULL
+           original_checksum,             -- of the original statement, from the driver, or NULL
+           period_start, period_end,
+           periodless,                          -- the source's periodless mode at admission (proposal 0005 §5, §9.3)
+           coverage_start,                      -- the first day it covers: period_start (also for a periodless source's first statement), or for a later periodless one the day after its predecessor's closing date (proposal 0005 §5)
+           opening_balance, closing_balance,  -- integer cents; opening chained from the previous statement (proposal 0005 §5), NULL without one
+           balance_currency, closing_balance_date,  -- the dated balances' currency (NULL if none states an amount with a usable date); the closing balance's as-of date (LEDGERBAL DTASOF)
+           statement_currency,            -- the declared currency (CURDEF), for the FX-leg gate (proposal 0005 §7)
+           ofx_identity,                  -- the qualified OFX identity admitted; a remap is refused (proposal 0005 §7)
+           status, reason,                -- admitted | rejected; why rejected
+           balance_check, balance_check_reason,  -- passed | not_possible, and the reason (proposal 0005 §5)
+           balance_anchor,                -- passed: the statement whose closing balance was the opening
+           assertion, assertion_reason,   -- asserted | deferred, and why, from the last committed apply
+           assertion_batch,               -- or recovery that passed it (proposal 0005 §10.3 step 7)
+           admitted_ts)                   -- time of the admission decision
+
+proposals(source_account, line_key,       -- PK (source_account, line_key)
+          statement_checksum,
+          proposal_id,                    -- AB- + ULID; autobook-id on created entries only
+          post_date, amount, currency,
+          name, raw_memo, normalised_memo,  -- name: the OFX NAME, for the overlap tuple (proposal 0005 §5)
+          disposition, queue_reason,
+          proposed_account, confidence, method, rule_id,  -- method: rule | knn | llm
+          approved_account,               -- create only: the destination as saved; what apply books
+          proposed_splits,                -- every proposed posting, account and cents: for a split, and for a row
+                                          -- the FX-leg gate excluded (it still counts as a counterpart, proposal 0005 §7)
+          approved_splits,                -- create_split only: the postings as saved; what apply books
+          matched_entry,                  -- match_existing: the candidate found at proposal
+          released_entry,                 -- the matched_entry an undo released; audit only
+          match_source,                   -- search | rebound (orphaned row) | chosen (trade-screen choice, proposal 0005 §18.1)
+          revision,                       -- incremented on every re-proposal of the row
+          status,                         -- pending|approved|skipped|rejected|applied|unverified
+                                          -- skipped releases the row's claim; it returns as `?` next time;
+                                          -- unverified keeps its claim and approval evidence until resolved (proposal 0005 §10.4)
+          applied_entry,                  -- set only after validation: created: the proposal ID;
+                                          -- matched: = matched_entry
+          applied_hash,                   -- the validated entry's review fingerprint (proposal 0005 §18.1)
+          batch, human_correction,
+          doc_id, doc_match, doc_candidates,  -- proposal 0002: linked bill, linked|weak|ambiguous|none, count
+          classifier_version, normaliser_version, ts)
+
+correction_holds(hold_id PK, kind,       -- a source hold: cash_correction | balance_conflict (proposal 0005 §5)
+                 ofx_identity, checksum, balance_checksums, ts)  -- balance_checksums: the statements whose two balances disagree; no clearing path in v1/S1; full shape: proposal 0005, open question
+
+clearing_accounts(account PK, source_account, currency, state)  -- every clearing account ever configured; active | retired (proposal 0005 §7)
+
+reviews(review_id PK, version_tuple, row_revisions, ts,
+        gate_results,                     -- per row and leg: account, currency, FX-leg gate result shown (proposal 0005 §7)
+        baselines)                        -- per row, every approval baseline shown (§18.1); kept on unverified rows for resolve
+
+transfers_pending(counterpart_account, amount, currency, window_start, window_end,
+                  proposal_id)            -- first side of a cross-batch transfer
+
+statement_lines(statement_checksum, ordinal,  -- PK; every line of every admitted statement
+                source_account, line_key, -- its proposal, also when an earlier statement staged it
+                name, raw_memo)           -- what this statement says where it differs from
+                                          -- the proposal's (bank-supplied IDs); else NULL
+
+operations(operation_id PK,              -- a ULID per apply or undo attempt, also in its journal
+           batch, operation,              -- apply | undo
+           committed_ts)                  -- set with the row updates; recovery then only cleans up
+
+preimages(path PK,                        -- .autobook-preimage-<batch>-<ULID>: the exchange's temporary file, never renamed
+          batch, operation,               -- apply | undo
+          kind,                           -- before | rejected (a failed batch exchanged back)
+          sha256, kept_ts)                -- hash of the content at the path, so later saves to it are detected
+
+```
+
+`line_key` is the bank-supplied line ID, or for sources whose IDs are
+synthesised the `(statement checksum, line ordinal)` pair. The **proposal ID**
+is something else: `AB-` followed by a ULID (a 26-character sortable unique
+ID), generated once per staged row. Only an `autobook-id` value matching
+`^AB-[0-9A-HJKMNP-TV-Z]{26}$` counts as Autobook's; it is written on entries
+Autobook creates and on nothing else. `matched_entry` holds the candidate a matched row found at proposal: its
+`autobook-id` if it has one (the first side of a transfer), otherwise its
+content hash. `applied_entry` is set only after the read-back and every
+assertion have passed: the row's own proposal ID for a created row, the
+`matched_entry` for a matched row. `approved_splits` holds them as saved by `decide`, with any edited accounts; apply books those, and `proposed_splits` stays as the audit. `proposed_splits` holds every posting of a
+`create_split` row, so the review file shows and the writer books the same
+postings. `batch` names the batch
+a row was applied in; it is what `autobook undo BATCH` works from. A row is
+`applied` only after the ledger package's read-back and every assertion have
+passed.
+
+Amounts are integer cents. Document fields are IDs and counts, never content.
+
+**As built (#160, #31).** `staging.py` creates or opens SQLite at
+`$XDG_DATA_HOME/autobook/staging.sqlite3` (`~/.local/share/…` without it) with `PRAGMA
+user_version = 2`, and holds every table and column of the block above except the three
+document columns (`doc_id`, `doc_match`, `doc_candidates`), which come with proposal 0002's
+linking. `proposals` has the primary key `(source_account, line_key)`, so a line cannot be
+staged twice. `propose` writes `statements`, `statement_lines`, `proposals` (the line facts,
+`name`, `raw_memo`, `status = pending`, `proposal_id` = `AB-` and a ULID made from the
+standard library, `revision` 0 and `ts`; no disposition yet) and `correction_holds` (its
+`hold_id` is derived from the kind, the file and the identity, so a hold raised again is the
+same row). `clearing_accounts`, `transfers_pending`, `reviews`, `operations` and `preimages`
+are created empty and nothing writes them yet, and no assertion is recorded.
+
+**Upgrade.** A version 1 store (the four tables `propose` wrote first) is upgraded in place
+when it is opened: columns and tables are added in one transaction, and no row is dropped or
+changed. That upgrade is committed before the call judges any file, so it stands even if
+the call then fails. A new store has the same schema as an upgraded one.
+
+**Queries.** `pending_queue(store)` is the pending review queue and `status_counts(store)`
+the number of proposals per status. Both leave out rows dispositioned `out_of_scope`
+(proposal 0005 §8). No command calls them yet, and nothing writes that disposition yet.
+The coverage and drift metrics do not exist yet; whatever builds them **must** leave
+`out_of_scope` rows out too.
+
+The directory is mode 0700 and the file 0600; a store that is another user's, or that group
+or others can reach, or whose schema version is unknown, is refused (exit 2). The
+PostgreSQL URI below is not built yet.
+
+**One transaction per call (D4).** The writer lock, the journal and the pre-image checks are
+#38's. Until then a `propose` call holds SQLite's `BEGIN IMMEDIATE` from before its first
+staging read to one commit at the end, so a call that fails anywhere (a seam in staging that
+raises after the first file was written, a ledger that does not load) leaves every table as it
+was, and a second run waits, then is refused, instead of interleaving.
+
+Staging is SQLite under `$XDG_DATA_HOME` by default, with a PostgreSQL URI as
+an option, for one machine only: the writer lock and the batch journal are
+local files, so a run from another host is refused (exit 2; proposal 0005
+§11). No production staging data exists; this schema is the first released
+one.
+
+## 5.3 Ledger package components
+
+The ledger package has two parts: the **reader**, which only reads, and the
+**writer**, which writes and exists from build step 5. The reader starts with
+milestone B0, as a spike that emits `coa` and `corpus` from a synthetic ledger
+(chapter 9): `autobook.book.reader`, with the content hash in
+`autobook.book.identity`. It loads through Beancount's uncached loader, because
+`load_file` reads and writes a pickle cache beside the main file. It reads each
+file once and has Beancount parse those bytes, and it refuses a ledger that
+includes an encrypted file (which would run `gpg`), a file that is not a regular
+file, or `insert_pythonpath` outside the main file. Nothing
+outside the ledger package parses ledger text.
+
+| Component | Responsibility |
+|-----------|----------------|
+| **Reader** | Loads the whole ledger through Beancount's loader and produces `corpus`, `coa` and `existing`: accounts with their `open` and `close` dates and currencies, existing Autobook IDs, match candidates with content hashes, the root-name options, the SHA-256 of every loaded file, and the load's errors. Every assertion goes through it. |
+| **Writer** | `autobook init` creates the owned file with its header and prints the `include` line for the user to add. **Apply**, for a batch of approved rows: (1) *read* — re-hash every kept pre-image (a changed one is a displaced save), then load the ledger; the owned file must be among the loaded files, with root-name options matching the main file's, otherwise exit code 4; (2) *filter* — drop rows whose proposal ID is already in the ledger, and matched rows that already have an `applied_entry` still present (a matched row approved for the first time has only a `matched_entry` and goes on); (3) *check each row* — no source hold in force (a cash correction or `balance_conflict` hold) on its source account or, for a create, on any account a posting of it moves, also for a row approved before the hold was raised (proposal 0005 §5, §10.3 step 3), both accounts open on its date, its currency declared on the source account and allowed on the other, postings in whole cents summing to exactly zero, and no posting but the source posting in the source account (matched rows, trade-screen rows and FX-gated rows: proposal 0005 §7, §10.3 step 3, §18.1); for a matched row the search again, which must find exactly one candidate, the recorded entry, in an account with no orphaned claim (a **chosen match**, proposal 0005 §8.2 — orphan rebind, trade-screen choice or §7 FX confirmation — is held to the chosen-match conditions instead); a row that fails is queued; a batch with only matched rows skips (4) and (5), makes no journal or pre-image, and is validated against a fresh load taken immediately before staging is updated: the search must still find each recorded entry, and no ledger file and no kept pre-image may have changed since step 1; (4) *render* the entries; the new content is the current owned file plus the entries; (5) *compare, then replace* — re-hash every ledger file and every kept pre-image; if any differs from step 1, stop with exit code 4 and write nothing; otherwise write the batch journal and make it durable, write a temporary file in the same directory (created `0600`, then given the owned file's mode, checked with `fstat` along with the owner; an owned file with an ACL or extended attributes is refused) and `fsync` it, **compare again** — every ledger file, the resolved include set and every kept pre-image, immediately before the exchange; any change is exit code 4 — then **exchange** it with the owned file in one atomic step (`renameat2` with `RENAME_EXCHANGE`) and `fsync` the directory. Never a plain rename: after the exchange the swapped-out content is hashed, and if it is not the content the batch was rendered from, a save got in, so the writer exchanges back, writes nothing and exits with code 4. The exchange back is checked the same way; if the file was saved again in between, every version is kept as a file beside the journal and the conflict is reported. A displaced version is never deleted. Where the exchange is unavailable, the writer refuses (exit 4). Then read-back and assertions, below. `match_existing`: nothing is created and nothing is written. |
+| **Read-back** | Loads the ledger again after the replace. Every created row's proposal ID must appear exactly once, with the approved date, accounts and amounts, and — for a v1 cash row — exactly one posting in its source account (an S2 sale's lot postings: proposal 0005 §18.2). A matched row wrote nothing, so its ID is not looked for: its recorded entry must still be present, and the search, run again, must still find exactly one candidate: the recorded entry (a chosen match, proposal 0005 §8.2, is held to the chosen-match conditions instead and need not be the only candidate). A row is reported `applied` (in `apply-out`, and in staging) only after the read-back and every assertion have passed. |
+| **Assertions** | After the read-back: (a) the load reports no error that the first load did not report; (b) the owned file's hash is exactly the rendered content's (an edit inside the appended entries is a conflict, kept, exit code 4), and no other ledger file changed; (c) the balance of every account the batch wrote postings to moved by exactly the sum of those postings, and no other account's balance moved (a matched row writes none and moves nothing); (d) for every admitted statement's stated closing balance on the source account of a validated row (matched rows included) or on an account a create's posting moves (an investment statement's cash balance excepted, proposal 0005 §18.2), the account's balance in the staged `balance_currency` at the end of the staged `closing_balance_date` equals that closing balance minus the account's staged lines up to that date not yet applied, from every admitted statement, with the cutoff, candidate and deferral rules of proposal 0005 §10.3 step 7. **On any failure of the read-back or an assertion**, the writer restores the previous content of the owned file (only if the file still holds exactly what the replace wrote), exits with code 6 and marks nothing applied. |
+| **Undo** | Removes an entry only if its `autobook-id` is the proposal ID of a staged row with disposition `create` or `create_split` in that batch **and** the entry is in the owned file, asserting both before each removal. It removes exactly that entry's lines, through the same compare-then-replace and read-back as apply. An entry the user edited is still removed, with its differences listed before confirmation. Undo of a matched row changes staging only. |
+
+**A created entry** looks like this (proposal 0005 §10.2):
+
+```beancount
+2026-07-14 * "REWE SAGT DANKE"
+  autobook-id: "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKD"
+  Aktiva:Bank:Girokonto   -42.90 EUR
+  Ausgaben:Lebensmittel    42.90 EUR
+```
+
+The flag is `*`, because the row was approved in the saved review file. Every
+posting carries an explicit amount; the writer never leaves one for Beancount to
+fill in. Money is `Decimal` built from integer cents and printed with exactly
+two decimals; a float never reaches `Decimal`. The currency is read from the
+statement and checked against both accounts' `open` directives; none is
+hard-coded. A linked bill adds `autobook-doc: "<URL>"`. The exact bytes (key
+names, ordering, quoting, the header of the owned file) are a contract with
+other tools and with undo; they get a specification under `docs/design/specs/`
+when the writer is built.
+
+**Why the writer checks the sum itself.** Beancount's own balance check is
+tolerant: it infers a tolerance of half the last printed digit, so two-decimal
+postings that are off by half a cent load without error.
+
+**A ledger that already has errors can still be booked into.** Only a *new*
+load error rolls a batch back.
+
+**The owned file's header.** An included file does not inherit the main file's
+`name_assets` … `name_expenses` options. `autobook init` copies those five
+options into the owned file's header, and every run compares them with the main
+file's. This is the one thing other than transactions that Autobook writes.
+
+**The owned file is not private.** The user may correct an entry in it, and
+Fava (a web interface for Beancount ledgers) can edit or delete entries in any
+included file. So the writer never regenerates the file: it appends, and on
+undo it removes exact spans.
+
+**Idempotency.** Ledger and staging are two stores with no shared transaction.
+A crash between "file replaced" and "marked applied" leaves them disagreeing.
+Two things settle it. The proposal ID in the ledger: before each batch the
+reader finds created rows by ID and the filter step drops them, so nothing is
+created twice. And the **batch journal**, which the writer writes beside the
+staging store before the replace and removes after staging is updated. It
+holds the complete baseline: proposal IDs, the hash of every loaded file, the
+owned file's hash after the replace and its previous content, the path of the
+temporary file (which holds the swapped-out content after the exchange), the
+first load's errors and every account's balance. It is made durable before the
+exchange (`fsync` of the file and its directory; the owned file's directory is
+synced after the exchange). A run that finds a journal first checks the
+swapped-out file: if it is not the previous content, a save got in just before
+the exchange, so the writer exchanges back and marks nothing applied (exit 4).
+Otherwise it validates that batch against the journal's baseline: read-back and assertions pass and
+the rows are marked applied, or the previous content is restored — also when
+another ledger file changed in the meantime. If the owned
+file matches neither hash, Autobook touches nothing and reports (exit 4). IDs
+found in the ledger prove presence, not validation (section 6.5). `autobook status` lists Autobook entries that differ from
+what staging recorded, and proposal IDs that staging holds as applied but the
+ledger no longer contains. Both are reports, never writes: a missing entry is
+not silently created again.
+
+**No ledger lock; one writer lock.** Two Autobook runs are a different matter: both could pass the compare before either exchanges, and the second would overwrite the first. So `propose`, `apply`, `undo` and `decide` take Autobook's own **writer lock** (an advisory lock on a file in the staging store's state directory (keyed by the store's UUID, proposal 0005 §11), never in the ledger's directory) before the first read and hold it until staging is updated. A run that cannot take it writes nothing and exits with code 4. The lock binds Autobook only; editors and Fava do not know it.
+
+Against editors and Fava: Beancount has no lock. The guards are the compare before the
+replace on every ledger file, the single atomic exchange (`renameat2` with
+`RENAME_EXCHANGE`) whose swapped-out content is checked, so that a save that got
+in after the last hash is put back instead of overwritten and no reader sees a
+half-written file, and the read-back with the previous content kept. An editor
+holding unsaved changes to the owned file is not covered (proposal 0005,
+*Risks*).
+
+The ledger package writes transactions only, and only into the owned file. It
+never writes `open`, `close`, `balance`, `pad`, `price`, `commodity`, `plugin`
+or `include`, so it never creates accounts and never asserts a balance: balance
+assertions are the user's independent check on everything Autobook does. It
+never changes an entry Autobook did not create, and never edits any other file.
+
+## 5.4 The driver (outside Autobook)
+
+Autobook has no launcher and is not the driver of a run. The **driver** is a
+separate project in its own repository. It is described here only so that the
+hand-over is clear; none of it is Autobook code.
+
+The driver does what Autobook does not (proposal 0005 §1):
+
+1. gets a statement from the bank or from a document store;
+2. converts it to OFX with ofxstatement, so that the file meets the OFX profile
+   (proposal 0005 §4.6): it sets `SOURCE_DATE_EPOCH` and ofxstatement's
+   `exact_amounts` for every conversion, and supplies the period where a
+   statement of a period without transactions prints none (a bank that
+   prints no period at all is configured as a periodless source, and the
+   converter writes the dates the profile fixes, proposal 0005 §4.6 rule 3,
+   §5);
+3. decides when to run;
+4. calls Autobook's commands (section 5.5) and reads their exit codes and
+   `--json` output;
+5. puts the review file somewhere private (a per-user directory such as
+   `$XDG_RUNTIME_DIR`, mode `0600`, never a shared or synced folder), opens
+   it in an editor, hands the saved file back only after the editor has
+   exited, and removes it when the run ends; Autobook refuses a file it can tell is not private;
+6. notifies the user, for example when a gate refuses or a statement is
+   rejected.
+
+What the driver hands over (proposal 0005 §4.1):
+
+| In | Notes |
+|----|-------|
+| One or more OFX files | To `autobook propose`. Parsed by Autobook's own parser. The memo must arrive unmodified. |
+| Optionally, a producer string per file | The plugin's name, version and memo-format version (`MEMO_FORMAT_VERSION`). Recorded with the statement and part of the version tuple. |
+| Optionally, an original checksum per file | The checksum of the statement the file was converted from, opaque to Autobook. A file whose original checksum is already recorded for an admitted statement of the same source and currency with a different OFX checksum is rejected as already admitted. |
+| The saved review file | To `autobook decide` or `autobook apply`, which refuse one that is not a private regular file of the user, or whose privacy they cannot check. |
+
+What it gets back: an exit code, `--json` output on standard output, and the
+review file from `autobook review-file`.
+
+No Autobook command starts an editor or another program. A driver that runs
+ofxstatement and Autobook as separate commands combines nothing, which matters
+for the licence: ofxstatement is GPLv3 and Beancount is GPL-2.0-only
+([ADR-0005](../adr/0005-relicense-gpl-2-or-later.md)).
+
+Unattended runs (homelab, no editor) are **[DEFERRED]** beyond v1: approval is a
+save of the review file, which needs a human (section 7).
+
+## 5.5 Command line
+
+The command line is Autobook's whole interface; there are no windows. Every
+command accepts `--json` for machine-readable output. None of them starts an
+editor or another program (proposal 0005 §4.2).
+
+| Command | Does | Touches the ledger |
+|---------|------|--------------------|
+| `autobook init` | Create the owned file with its header; print the `include` line for the user to add | creates the owned file |
+| `autobook propose [--config PATH] [--producer FILE STRING]… [--originals-from -] [--json] FILE…` | Attach a producer string to the named `FILE`; original checksums are read from standard input, never from the arguments, which other users can see (proposal 0005 §4.2). Admit the statements, dedup, correlate, classify, dispose, run the batch gate, stage | read |
+| `autobook pending` | Count and list pending proposals; exit 1 when there are none | none |
+| `autobook review-file` | Write the review file to standard output | read (account list) |
+| `autobook decide --from FILE` | Parse a saved review file and record its decisions to staging; `--check` parses only | read (account list) |
+| `autobook apply --from FILE` | `decide`, then book the approved rows: write, read back, assert | **write** |
+| `autobook undo BATCH` | Remove what a batch created; asks for confirmation unless `--yes` — except a batch holding an S1 trade create, whose confirmation `--yes` cannot bypass (proposal 0005 §18.1): non-interactively it refuses without writing | **write** |
+| `autobook forget PATH` | Remove the staging record of a pre-image the user has deleted; refuses while the file exists | writes staging (under the writer lock) |
+| `autobook status` | Last run, pending counts, the version tuple in force, entries that differ from staging, kept pre-images whose content changed. | read |
+| `autobook export` | Print the reader's contracts (`coa`, `corpus`, `existing`), for inspection and for the trial | read |
+| `autobook trial backtest …` | Rolling-origin backtest | read |
+| `autobook trial linkage …` | Linkage backtest, proposal 0002 D2; reads paperless | none |
+| `autobook trial mine` | Mine rule candidates from history (proposal 0004) | read |
+| `autobook trial accept` | Record this trial's version tuple for production | none |
+| `autobook rules cluster` · `test RULE` · `accept RULE` | Cluster unresolved rows; score a candidate rule against history; add a scored rule to the rules file | read |
+
+Exit codes (proposal 0005 §4.3):
+
+| Code | Meaning | Written |
+|------|---------|---------|
+| 0 | Done | as the command says |
+| 1 | Nothing to do | nothing |
+| 2 | Usage or configuration error | nothing |
+| 3 | The batch gate or the version gate refused | nothing, except the source holds a refused `propose` records (proposal 0005 §9.3) |
+| 4 | The ledger is not writable as expected: the owned file is not included, its root-name options differ from the main file's, a ledger file changed during the run, another Autobook run holds the writer lock — or a **conflict**: the owned file was saved, or its permissions changed, during the write | nothing, in a refusal. In a conflict, staging records nothing as applied, but the entries may still be in the ledger (a save that kept them, such as an edited narration, stays at the owned path): the user's saved version is at the owned path, every displaced version is kept as a file beside the journal, and `autobook status` names them; the driver reports a conflict for the user to resolve, not a clean refusal, and must not retry until `autobook status` shows it resolved |
+| 5 | The review file did not parse, or is not private (proposal 0005 §12); the line number or the reason is on standard error | nothing from the review file; for `apply`, a journal recovery that ran before the parse stands and is reported |
+| 6 | The read-back or an assertion failed; no row of the batch was committed | nothing of Autobook's remains: the owned file holds its previous content again. A change to another included file that caused the failure is someone else's edit and is left as it is. If the batch was exchanged in, the previous file was restored and the rejected batch is kept as a pre-image beside the owned file and recorded in staging; a matched-only batch wrote nothing, so there is nothing to restore and no pre-image |
+| 7 | A statement was rejected at admission; the reason is reported per file | no line staged from that statement; its rejection and any source hold it raises are recorded (proposal 0005 §5); the other statements of the call proceed (a periodless source's first call: all or none, its holds against a discarded statement discarded too, proposal 0005 §5) |
+
+The numbering is fixed: `propose` returns 7, so the first command that returns 3–7 has
+landed. The ledger-load errors of `export` and `propose` stay at 2, provisionally, until
+the writer lock of #38 lands and the reader separates the refusals that are code 4.
+
+Of these commands, four exist today: `autobook export` and `autobook propose` (below), and the
+backtest and the linkage backtest, which for now run as `python -m
+autobook.pipeline.trial backtest` and `python -m autobook.pipeline.trial linkage`
+(section 6.6).
+
+### `autobook propose`
+
+```
+autobook propose [--config PATH] [--producer FILE STRING]… [--originals-from -]
+    [--json] FILE…
+```
+
+It reads the configuration (`$XDG_CONFIG_HOME/autobook/config.toml`, or `--config`), opens
+the staging store (`$XDG_DATA_HOME/autobook/staging.sqlite3`), loads the ledger the
+configuration names through the reader as `export` does (for the `coa`), and admits each
+`FILE` as *Admission and dedup* describes. It writes staging only: never the ledger. It
+starts no editor or other program.
+
+- `--producer FILE STRING` attaches a producer string to the `FILE` argument of the same path
+  string, and `--originals-from -` reads the original checksums from standard input as
+  NUL-ended `checksum<TAB>path` records, the path compared as raw bytes with the `FILE`
+  argument as the system passed it (proposal 0005 §4.2). The value is stored in
+  `statements.producer` and `statements.original_checksum`. Standard input is read as bytes
+  only, never as text encoded again, which could not say which bytes a path was.
+- A checksum that is not 1 to 128 printable ASCII characters without spaces, a record
+  without a tab or not ended by a NUL byte, a record or `--producer` naming no `FILE`, a second
+  one for the same file, a `--producer` string that is not UTF-8 (staging stores it as text;
+  "--producer N is not UTF-8"), the same path given twice, and, with `--originals-from -`, a
+  standard input that is closed or offers no stream of bytes are usage errors (exit 2) whose
+  message names the record's or argument's position and never the checksum or the producer
+  string.
+- Standard error carries one line per rejected file: `file N: rejected: REASON`, with the
+  argument position and the fixed reason only. Standard output carries `file N: admitted` or
+  `skipped` for the rest, or with `--json` one document, a list of `{position, checksum, status,
+  reason}`.
+- Standard output is kept for that report as `export` keeps it for the contracts (below):
+  what the ledger's plugins write to it, while the ledger loads or as the process ends,
+  goes to standard error. A report that cannot be written (a full disk, a closed pipe) is
+  said on standard error; the decisions were committed before it, so the exit code still
+  tells what admission did.
+- **Exit codes:** 0 when nothing is rejected (a call whose files are all skipped included); 7
+  when any statement is rejected, the others of the call proceeding and every decision
+  committed once; 2 for a usage, configuration or store error and for a ledger that does not
+  load (provisional, above). In exit 2 the store's rows are left as they were (a version 1
+  store may already have been upgraded, *Staging store*).
+
+### `autobook export`
+
+```
+autobook export --ledger <main file> --source-account <account>
+    [--source-account <account> …] [--contract coa|corpus] [--json]
+```
+
+It loads the ledger once through the reader (section 5.3) and writes nothing but
+standard output. The configuration file (proposal 0005 §4.5) does not exist yet,
+so its inputs are flags:
+
+- `--ledger` names the ledger's main file.
+- `--source-account`, at least one, is a source account as the ledger writes it
+  (`Aktiva:Girokonto`). It decides which transactions are `corpus` rows, and the
+  ledger must open it.
+- `--contract coa` or `--contract corpus` prints that contract only, so
+  `--contract corpus > corpus.json` is a `--corpus` input of the backtest.
+- `--json` is accepted, as by every command. The output is JSON either way.
+
+**Output.** One document per line, `coa` then `corpus`, each exactly the text
+`autobook.contracts` serialises (section 5.1), in UTF-8. The `existing` contract
+is not built; `export` gains it when the reader emits it. Every contract is built
+before any is written. Standard output is kept for them: before the ledger loads,
+`export` takes a copy of standard output to write them to, and points standard
+output at standard error for the rest of the process, or at the null device if
+standard error is closed (`2>&-`, as cron or a supervisor can start a command).
+Whatever else is written to standard output, by the ledger's plugins while it loads
+or as the process ends (through `sys.stdout`, to the file descriptor, through C's
+stdio, from an exit handler), goes there. A failure prints no contract and says why
+on standard error, without a traceback; with standard error closed, the exit code
+is all it gives. Load errors are listed as the reader reports them,
+`file:line: message`. A Python traceback, which Beancount puts in a load error
+for a plugin that fails or cannot be imported, is shown without its stack frames:
+every exception in it stays, with its chained causes, an exception group's
+sub-exceptions and a syntax error's file and line. Text that only mentions a
+traceback is shown as it is. Ctrl-C ends the run with a one-line message, also
+when a plugin passes it on inside an exception group. Only a failure or an
+interrupt while the output is being written (a full disk, a closed pipe, Ctrl-C)
+can leave part of it behind.
+
+**Exit codes.**
+
+| Code | When |
+|------|------|
+| 0 | The contracts were printed |
+| 2 | Usage or configuration error: arguments missing or refused, `--ledger` is not a file, a `--source-account` the ledger does not open |
+| 2, **provisional** | The ledger loaded with errors, or the reader refused it; also any other failure to read it or to write the output |
+| 130 | Interrupted (Ctrl-C), the status a shell gives a command its interrupt ended |
+
+The provisional 2 does not say these are usage errors. Proposal 0005 §4.3 gives
+some of the reader's refusals code 4 (a ledger file changed during the run), but
+the reader does not yet separate those refusals from the others. They move to 4
+when the numbering is fixed.
+
+**Saving the review file stays the only approval.** `decide` and `apply` take
+the saved file; there is no other path from a command to staging decisions or
+to the ledger. Whether anything richer than the review file is built (a Fava
+extension, a terminal UI) is **[OPEN]** and decided at the last build step (packs and packaging), on
+what the review file has turned out to lack (proposal 0005, *Open questions*).

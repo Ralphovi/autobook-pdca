@@ -168,3 +168,62 @@ this instance on the next `copier update`.
   "decisions not in the tracker record".
 - After #1095 lands: the next Act review finds no unfiled §10 follow-up.
 - Still open from last review: T5 should leave Check §6 once #575 lands.
+
+# Act review — 2026-12-09 — cycles considered: issue_92, issue_141, issue_174, issue_178, issue_181
+
+New since the 2026-12-06 review: issue_92, 141, 174, 178, 181. (The index lists all 20 frozen
+cycles; the earlier 15 were reviewed on 12-02 and 12-06.)
+
+## What the cycles' records exposed
+- **Already-routed problems still recur, as expected while upstream is pending:**
+  - T5/C1 prior art is NEEDS-HUMAN in issue_141, 178, 181 and 92 (#575 still open).
+  - issue_92 was briefed as if #181 had recorded its decision while
+    `dependency-state.json` still said `PLANNED`, the 7th occurrence (#1093 open).
+  - §10 follow-ups went unfiled for the 3rd review in a row: 8 items across issue_141,
+    178 and 181; PRs #184/#187/#188 link none of them (#1095 open).
+  - The size backstop fired on issue_141 at 13 KB / 4 files / 2 rounds (#719).
+- **New: the Check reviewer has never had a working shell.** All 20 cycles (25 review
+  runs) record "Bash was unavailable" (`apply-seccomp … setgroups: Permission denied`),
+  including every 12-09 cycle, so every Check was reading-only. Example: issue_174's
+  reviewer could not re-confirm the 13 red seeds. The host side is installed
+  (`/etc/apparmor.d/pdca-harness-bwrap`, 2026-12-03), but the harness code that uses it
+  (eduralph/pdca-harness#950, fixed by #1022) is only on upstream `main`. It ships in
+  0.60.0 and is not in v0.59.1; the instance is on v0.59.0.
+- **New: the gate worktree does not track files a patch adds or renames** (issue_92). The
+  harness applies `patch.diff` without `--index`, so the target's `git ls-files`-based docs
+  link checker reported 11 false broken links. The same red repeated for 3 auto-iterate
+  rounds. Upstream `main` is unchanged (`template/src/pdca_harness/worktree.py:492-501`), so
+  0.60.0 will not fix it.
+- **Seen once, no delta:**
+  - In issue_178, mutations that removed tier-4 gates survived the tests.
+  - Plan advisory caught criteria that over-promise (issue_141) or contradict the scope
+    (issue_181, criterion 5); catching that is plan review working.
+  - The C4 test-only exit 77 in issue_174 is the expected result for a test-only patch.
+
+## Process deltas
+- No new process delta. The recurring signals are each already routed (#575, #719, #1093,
+  #1094, #1095) and repeating the request adds nothing. The two new findings are a harness
+  bug and an instance upgrade, routed below.
+
+## Follow-ups routed (not process deltas — work handed to an owner)
+- Harness issue, upstream: the gate worktree applies `patch.diff` without `--index`
+  (issue_92 §6/§10): https://github.com/eduralph/pdca-harness/issues/1119
+- Bugs in Autobook, §10 follow-ups (filed in Ralphovi/autobook, human approved):
+  - (a) no guard that a space-split SEPA tag stays unrecognised (issue_141):
+    https://github.com/Ralphovi/autobook/issues/190
+  - (b) untested tier-4 gates and creditor-ID extraction edges, two items before
+    #42/#179 (issue_178): https://github.com/Ralphovi/autobook/issues/191
+  - (c) two over-strong claims in 0004's R1 result, to fix before #92 freezes it
+    (issue_181): https://github.com/Ralphovi/autobook/issues/192
+- Open Act item, owner Eduard: run `copier update` to v0.59.1 now (P1 fixes; a sandbox
+  that fails to start is recorded as `sandbox-empty`, #934), then to 0.60.0 when it is
+  released (#950/#1022, a working reviewer shell). Next step: the upgrade, then confirm at
+  the next review.
+- Still open from earlier reviews: #140–#143 and #168–#176 are not yet scheduled.
+
+## How effectiveness will be judged
+- After the 0.60.0 update: no "Bash was unavailable" in any reviewer output of the next 3
+  cycles, and reviewers re-run the named test themselves.
+- After #1119 is fixed: a patch that adds or renames files gets no false C4-ci red. Watch
+  the next bundle that moves a file.
+- Earlier criteria still stand for #575, #1093, #1094 and #1095.

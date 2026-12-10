@@ -1,0 +1,2 @@
+{"event": "spawn", "bound": "16G"}
+{"ts": "2026-12-10T00:32:58", "elapsed": 15.0, "unit": "run-p2787489-i27950450.scope", "memory": 49549312, "peak": 71602176, "procs": 1, "top": [{"cmd": "/home/eddie/.local/bin/claude -p --agent security-review --permission-mode acceptEdits --allowedTools Read,Bash,Grep,Glob --output-format stream-json --verbose", "n": 1, "rss": 191787008}]}

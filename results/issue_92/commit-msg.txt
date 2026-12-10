@@ -1,0 +1,12 @@
+docs: accept proposal 0004, rules first mined from history
+
+Proposal 0004 was to be accepted once R1, rule mining in the backtest, had
+reported. The report on real history and the decision to proceed are recorded
+in its "R1 result" section (#181), but the repository still presented the
+proposal as an open draft.
+
+Move it to docs/design/proposals/accepted/ with status "accepted", and update
+the links to it, the proposals index and the statements of its status to match.
+The body is accepted unedited. Acceptance does not mean it is implemented.
+
+Fixes #92

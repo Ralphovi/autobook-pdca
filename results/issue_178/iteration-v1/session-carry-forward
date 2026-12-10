@@ -1,0 +1,7 @@
+Design gaps sit in the brief itself, not the implementation — fix them in Plan. Size (109 KB) is NOT a reason: no split required (size matters only above ~150 KB of production logic).
+Decide in the revised brief:
+(1) Tier 4 "every voter carries token t" with k=15 silently raises MIN_ROWS from 6 to 15 on any real partition. Restrict voters to rows with token t (or drop that condition) so 0004 §2's 6-row minimum holds; add a fixture with a mixed partition of 15+ other-merchant rows.
+(2) Tier-4 key "^"+re.escape(t)+"\b" never matches a token ending in punctuation (e.g. "MUSTER GMBH.", "SHOP*"); use (?!\w) or equivalent and test it.
+(3) CRED+ trust rule: the extractor takes the first CRED+ anywhere, including inside counterparty-written SVWZ+ text. Ignore CRED+ inside SVWZ+ and/or treat two CRED+ tags as no creditor ID; test both cases.
+(4) Transfers matched by a learned rule are scored as rule errors and vanish from the residual transfer tally; specify how rule-decided transfers are counted so #181 sees that population.
+Also (impl): keep exit 2 on invalid settings when stderr is closed (use the guarded error writer); update the threat model's rolling-origin backtest bullet (--coa, creditor IDs from raw_memo, `autobook trial backtest`).

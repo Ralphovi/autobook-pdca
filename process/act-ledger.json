@@ -54,5 +54,53 @@
     "status": "open",
     "applied_date": null,
     "location": ""
+  },
+  {
+    "signal": "c1 spec \u2014 confirm prior art for the",
+    "raw": "C1 Spec \u2014 Confirm prior art for the changed test and architecture paths before sign-off \u2014 the spec is falsifiable and records merged and closed/rejected searches for both profiles, but names neither of these two paths, and the disposable target has one base commit and no remote (`brief.md:34`, `brief.md:180`, `tests/test_normaliser.py:227`, `docs/design/architecture/05-building-block-view.md:585`).",
+    "first_seen": "2026-12-09",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "c1 spec \u2014 confirm prior-art coverage for the",
+    "raw": "C1 Spec \u2014 Confirm prior-art coverage for the changed test and design doc \u2014 the brief makes the fix falsifiable and records merged/closed searches for the profile paths, but does not show searches for those two paths and the target has no PR history (`brief.md:34`, `brief.md:180`, `tests/test_normaliser.py:221`, `docs/design/architecture/05-building-block-view.md:585`).",
+    "first_seen": "2026-12-09",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "plan advisory: 7 finding(s); brief revised: yes (plan-advisory-*.md)",
+    "raw": "Plan advisory: 7 finding(s); brief revised: yes (plan-advisory-*.md)",
+    "first_seen": "2026-12-09",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "plan advisory: 3 finding(s); brief revised: yes (plan-advisory-*.md)",
+    "raw": "Plan advisory: 3 finding(s); brief revised: yes (plan-advisory-*.md)",
+    "first_seen": "2026-12-09",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "t5 judgment \u2014 confirm prior-art coverage by affected",
+    "raw": "T5 Judgment \u2014 Confirm prior-art coverage by affected file path so relevant rejected work informs sign-off. The brief records path history for the CLI and metadata and keyword searches for closed PRs. The supplied Git copy has one synthetic base commit and no remote, so the five affected paths could only be checked against that base (`brief.md:37`, `patch.diff:1`).",
+    "first_seen": "2026-12-09",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "external dependency: gate tree tracks files added by",
+    "raw": "external dependency: gate tree tracks files added by patch.diff \u2014 `rebuild_for_gate` (`autobook-pdca/src/pdca_harness/worktree.py:280`) applies `patch.diff` without `--index`, so the renamed `docs/design/proposals/accepted/0004-rules-first-mined-from-history.md` is untracked and the target's `docs_links.py` (which resolves links only against `git ls-files`) reports 11 false broken links. The driver's C4-ci cannot go green for this patch, and three iterations have now produced the same red. The full `nox -s gate` is green on base + `git apply --index patch.diff` (`gate-evidence-indexed.log`). A human should clear C4-ci on that evidence, or fix `rebuild_for_gate`/`stage` to run `git apply --index` (or `git add -N` the added paths) and re-gate, and should stop auto-iterate for this bundle.",
+    "first_seen": "2026-12-09",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
   }
 ]
