@@ -116,7 +116,12 @@ path = "../autobook/docs/design/proposals/draft/0002-*.md"
 
 [[plan.source]]
 type = "file"
-path = "../autobook/docs/design/proposals/draft/0004-*.md"
+path = "../autobook/docs/design/proposals/*/0004-*.md"   # accepted since autobook#189; any folder
+# Review-file and rule-language specs (docs/design/specs/, from #126 / #186 onward); the
+# glob skips quietly until the folder exists.
+[[plan.source]]
+type = "file"
+path = "../autobook/docs/design/specs/*.md"
 
 [[plan.source]]
 type = "file"

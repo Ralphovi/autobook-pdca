@@ -1,0 +1,16 @@
+docs: record the bill-linking results; keep D3, defer D4
+
+The paperless checks on bills (D0) and the linkage report on real data (D2)
+have been run and the decision taken, but the design documents still called it
+open.
+
+Record both in a new "D2 result" section of proposal 0002, as counts only. Of
+the 13,438 rows the kNN abstains on, 163 (1.2 %) gain a linked bill. The share
+is small, so the proposal is revised: keep D3, linking a booking to its bill,
+and defer D4, document-keyed rules, until there is meaningful demand for them.
+
+Update the proposal's D4 status and open questions, and the build order in
+architecture chapter 9, to match. Proposal 0002 stays a draft; accepting it is
+a separate step.
+
+Fixes #182
