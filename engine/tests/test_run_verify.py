@@ -1,7 +1,8 @@
 """Engine tests: run-verify.sh (C4) honours its contract.
 
 Each case builds a throwaway pytest project shaped like Autobook (src/ layout, NO pytest
-`pythonpath`, strict markers with `applier` declared), commits a base, applies a bundle patch to the working tree — the
+`pythonpath`, strict markers with only `live_paperless` declared, as Autobook has since it
+dropped `applier`), commits a base, applies a bundle patch to the working tree — the
 state the driver hands a gate — and runs the script as the driver would: cwd = the
 instance root, $PDCA_BUNDLE and $PDCA_WORKTREE exported. One case per row of the C4 truth
 table in run-verify.sh. Skips when no interpreter the scripts would use has pytest.
@@ -41,8 +42,14 @@ version = "0"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers --strict-config"
-markers = ["applier: requires the system python3-gnucash"]
+markers = ["live_paperless: needs a running paperless-ngx"]
 """
+# A target that still registers both off-host markers (Autobook before 2d0c81d).
+PYPROJECT_BOTH = PYPROJECT.replace(
+    'markers = ["live_paperless: needs a running paperless-ngx"]',
+    'markers = ["applier: requires the system python3-gnucash",\n'
+    '           "live_paperless: needs a running paperless-ngx"]',
+)
 
 BUGGY = "def add(a, b):\n    return a - b\n"
 FIXED = "def add(a, b):\n    return a + b\n"
@@ -146,15 +153,45 @@ class Gates(unittest.TestCase):
 
     # -- Autobook additions ---------------------------------------------------------
     def test_book_test_without_a_test_environment_is_unverifiable(self) -> None:
-        # The throwaway project has no testenv/, so the applier-marked test runs nowhere.
+        # The throwaway project has no testenv/, so the paperless-marked test runs nowhere.
         self._patch({"src/demo/calc.py": FIXED,
-                     "tests/test_add.py": "import pytest\n\n\n@pytest.mark.applier\n"
+                     "tests/test_add.py": "import pytest\n\n\n@pytest.mark.live_paperless\n"
                                           + ADD_TEST.split("\n\n\n", 1)[1]})
         result = self._run(VERIFY)
         self.assertVerdict(result, 77, "0 tests ran with the fix applied")
         self.assertIn("they are not run", result.stdout)
 
-    def test_applier_only_test_is_deselected_and_unverifiable(self) -> None:
+    def test_offhost_only_test_is_deselected_and_unverifiable(self) -> None:
+        self._patch({"src/demo/calc.py": FIXED,
+                     "tests/test_add.py": "import pytest\n\n\n@pytest.mark.live_paperless\n"
+                                          + ADD_TEST.split("\n\n\n", 1)[1]})
+        self.assertVerdict(self._run(VERIFY), 77, "0 tests ran with the fix applied")
+
+    def test_a_marker_the_target_does_not_register_is_never_selected(self) -> None:
+        # Autobook dropped `applier`; under --strict-markers an `-m` naming it makes pytest
+        # exit 4 before collecting, and every bundle came out unverifiable.
+        self._patch({"src/demo/calc.py": FIXED, "tests/test_add.py": ADD_TEST})
+        result = self._run(VERIFY)
+        self.assertVerdict(result, 0, "C4 PASS")
+        self.assertNotIn("Unknown marker", result.stdout)
+
+    def test_applier_is_still_deselected_where_the_target_registers_it(self) -> None:
+        self._write({"pyproject.toml": PYPROJECT_BOTH})
+        self._git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "register applier")
+        self._patch({"src/demo/calc.py": FIXED,
+                     "tests/test_add.py": "import pytest\n\n\n@pytest.mark.applier\n"
+                                          + ADD_TEST.split("\n\n\n", 1)[1]})
+        self.assertVerdict(self._run(VERIFY), 77, "0 tests ran with the fix applied")
+
+    def test_a_marker_a_nested_conftest_registers_with_arguments_is_deselected(self) -> None:
+        # However the target registers the marker (here a nested conftest.py, with an
+        # argument signature), the host leg deselects it: an applier test must never run
+        # (and pass) on the host.
+        self._write({"tests/conftest.py":
+                     "def pytest_configure(config):\n"
+                     "    config.addinivalue_line('markers', 'applier(kind): needs gnucash')\n"})
+        self._git("add", "-A")
+        self._git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "conftest marker")
         self._patch({"src/demo/calc.py": FIXED,
                      "tests/test_add.py": "import pytest\n\n\n@pytest.mark.applier\n"
                                           + ADD_TEST.split("\n\n\n", 1)[1]})

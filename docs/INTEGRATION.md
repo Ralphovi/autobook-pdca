@@ -110,7 +110,9 @@
   Autobook's `AGENTS.md`, not a preference.
 - **Reproduction runner(s) + commands:** `./engine/scripts/run-verify.sh` — `pytest`
   on the bundle's named test files with the worktree's `src/` on `PYTHONPATH` and
-  `-m "not applier"`. Wired as `C4-verify`, below.
+  `-m "not applier and not live_paperless"`. The engine's `pdca_offhost_markers` pytest
+  plugin registers both markers, so the expression stays valid under the target's
+  `--strict-markers` after Autobook dropped `applier`. Wired as `C4-verify`, below.
 - **Verification runner (test suite):** `./engine/nox.sh gate` (delegates to
   `nox -s gate` in the target tree). Wired as `C4-ci`, below.
 - **Platform variants:** none. Linux-first: the writer replaces the owned file with

@@ -33,7 +33,8 @@
 # agent files) to that set: reverting it can't change what a test sees.
 #
 # Applier (GnuCash-era conversion) tests and tests that need a live paperless-ngx never
-# run on the host (`-m "not applier and not live_paperless"`), mirroring Autobook's own
+# run on the host (`-m "not applier and not live_paperless"`, valid even where the
+# target no longer registers one of them — see HOST_SEL below), mirroring Autobook's own
 # gate; they run in the test environment below, or not at all. Ledger (Beancount) tests
 # need neither and run on the host like any other test.
 # ---------------------------------------------------------------------------------
@@ -170,6 +171,13 @@ REPORT="$(mktemp)" REPORT2="$(mktemp)"
 trap 'rm -f "$REPORT" "$REPORT2"' EXIT
 RAN=0 FAILED=0 ERRORS=0 COLLECT=0
 
+# The host leg's fixed selector stays valid under the target's --strict-markers even when
+# the target no longer registers one of the markers (Autobook dropped `applier`, 2d0c81d;
+# autobook-pdca#40): the pdca_offhost_markers plugin registers both. The test-environment
+# leg drops --strict-markers instead, so a marker the target lacks selects nothing there.
+HOST_SEL=(-p pdca_offhost_markers -m "not applier and not live_paperless")
+PLUGIN_PATH="$ENGINE/lib"
+
 # GnuCash-era (`applier`) and paperless tests (autobook-pdca#7). They run in Autobook's throwaway
 # test environment (the worktree's testenv/: GnuCash bindings, PostgreSQL, paperless-ngx;
 # synthetic data only, no outbound network) — and only when the bundle's tests use those
@@ -205,14 +213,14 @@ run_tests() {
   # without this the red leg can silently run the green leg's compiled code (found by
   # engine/tests: test_genuine_red_then_green_passes_and_restores_the_tree).
   pycache="$(mktemp -d)"
-  PYTHONPATH="$WT/src${PYTHONPATH:+:$PYTHONPATH}" PYTHONPYCACHEPREFIX="$pycache" \
-    "$PY" -m pytest -p no:cacheprovider -q -m "not applier and not live_paperless" --junitxml="$REPORT" "${TESTS[@]}" 2>&1 || rc=$?
+  PYTHONPATH="$WT/src:$PLUGIN_PATH${PYTHONPATH:+:$PYTHONPATH}" PYTHONPYCACHEPREFIX="$pycache" \
+    "$PY" -m pytest -p no:cacheprovider -q "${HOST_SEL[@]}" --junitxml="$REPORT" "${TESTS[@]}" 2>&1 || rc=$?
   rm -rf "$pycache"
   read -r RAN FAILED ERRORS COLLECT < <("$PY" "$ENGINE/lib/junit_count.py" "$REPORT")
   echo "   (host: pytest exit $rc; ran $RAN, failed $FAILED, setup errors $ERRORS, import/collection errors $COLLECT)"
   if [ "$TESTENV" -eq 1 ]; then
     AUTOBOOK_SRC="$WT" "${TESTENV_COMPOSE[@]}" exec -T book python3 -m pytest -p no:cacheprovider -q \
-      -o addopts="-ra --strict-markers" -m "applier or live_paperless" \
+      -o addopts="-ra" -m "applier or live_paperless" \
       --junitxml=/tmp/pdca-c4.xml "${TESTS[@]}" 2>&1 || crc=$?
     AUTOBOOK_SRC="$WT" "${TESTENV_COMPOSE[@]}" exec -T book cat /tmp/pdca-c4.xml >"$REPORT2" 2>/dev/null || true
     read -r r2 f2 e2 c2 < <("$PY" "$ENGINE/lib/junit_count.py" "$REPORT2")
@@ -234,7 +242,7 @@ GREEN_RC=0
 run_tests || GREEN_RC=$?
 
 if [ "$RAN" -eq 0 ] && [ "$COLLECT" -eq 0 ] && [ "$ERRORS" -eq 0 ]; then
-  echo "PDCA-UNVERIFIABLE: 0 tests ran with the fix applied (pytest exit $GREEN_RC), so the green leg asserted nothing — the test is skipped, deselected (applier tests always are), or the file has no test"
+  echo "PDCA-UNVERIFIABLE: 0 tests ran with the fix applied (pytest exit $GREEN_RC), so the green leg asserted nothing — the test is skipped, deselected (off-host tests always are), or the file has no test"
   exit 77
 fi
 if [ "$GREEN_RC" -ne 0 ]; then
