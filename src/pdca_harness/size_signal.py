@@ -56,7 +56,9 @@ authored in Plan, and late discovery routes there through sign-off answering
 
 from __future__ import annotations
 
+import fnmatch
 import json
+import re
 from pathlib import Path
 
 from . import state, waves
@@ -72,7 +74,19 @@ DEFAULT_THRESHOLDS = {
     "patch_kb": 100,     # 62% recall / 71% precision
     "patch_files": 20,   # 38% recall / 86% precision
     "rounds": 2,         # 76% precision that a third round follows
+    # Production ("logic") code only — the patch's added lines in files `logic_globs`
+    # names (local to autobook-pdca, Ralphovi/autobook-pdca#43; upstream
+    # eduralph/pdca-harness#719 proposes the same split). Off by default, so an instance
+    # that sets neither key measures exactly as before.
+    "logic_kb": 0,
 }
+
+#: ``[driver.size_signal] logic_globs``: the repo-relative paths that are production code,
+#: as ``fnmatch`` patterns (``*`` also crosses ``/``, so ``src/*`` is everything under
+#: ``src/``). Empty or absent ⇒ ``logic_bytes`` is 0 and the ``logic_kb`` rule cannot fire —
+#: it has nothing defined to measure, and guessing would be the silent mismeasurement the
+#: rest of this module refuses.
+LOGIC_GLOBS_KEY = "logic_globs"
 
 #: A threshold of 0 (or less) switches its rule OFF. Needed because the rounds rule ships
 #: disabled, and "0" is the natural way to say that in a TOML table an instance edits.
@@ -384,7 +398,109 @@ def _has_fail_verdict_cell(text: str) -> bool:
     return False
 
 
-def measure(d: Path) -> dict:
+def _logic_globs(cfg) -> tuple[str, ...]:
+    """``[driver.size_signal] logic_globs`` as a tuple of strings; anything malformed (not a
+    list, a non-string entry) is dropped rather than raised — the same tolerance
+    :func:`_thresholds` gives the numeric keys, since this runs inside the Check beat."""
+    raw = (getattr(cfg, "size_signal", None) or {}).get(LOGIC_GLOBS_KEY)
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    return tuple(g for g in raw if isinstance(g, str) and g.strip())
+
+
+#: A unified-diff hunk header: ``@@ -a[,b] +c[,d] @@``. An omitted count is 1.
+_HUNK = re.compile(rb"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
+
+
+#: The destination prefixes Git writes under ``diff.mnemonicPrefix`` (worktree, index,
+#: commit, object, and the two sides of ``--no-index``), next to the default ``b/``.
+_GIT_DEST_PREFIXES = ("b/", "w/", "i/", "c/", "o/", "1/", "2/")
+
+
+def _plus_path(raw: bytes, *, git: bool) -> str | None:
+    """The destination path of a ``+++ <path>`` header outside any hunk, a trailing
+    tab-separated timestamp cut; ``None`` for ``/dev/null`` (a deletion adds nothing). The
+    conventional ``b/`` prefix is dropped; under a ``diff --git`` header the shared parser
+    could not read (``git``), so are Git's mnemonic prefixes — only there, so a plain
+    diff's real ``c/…`` path is never altered."""
+    path = raw[4:].decode("utf-8", errors="replace").rstrip("\r").split("\t", 1)[0]
+    if path == "/dev/null":
+        return None
+    for prefix in (_GIT_DEST_PREFIXES if git else ("b/",)):
+        if path.startswith(prefix):
+            return path[len(prefix):]
+    return path
+
+
+def logic_bytes(patch: Path, globs: tuple[str, ...]) -> int:
+    """Bytes of the lines the patch ADDS to production files — those whose destination path
+    a ``globs`` pattern matches. Deleted and context lines are not production code the slice
+    wrote, and headers are not lines at all.
+
+    Hunks are read by their line counts (``@@ -a,b +c,d @@``), so a line inside a hunk is
+    never taken for a header, whatever it starts with. Between hunks, a ``diff --git``
+    header names the file (read by ``waves._header_paths``, the parser :func:`measure`'s
+    file count and the wave scheduler use) and a ``+++`` header names it for a plain
+    unified diff, which the builder may also write. The DESTINATION path counts, so a file
+    renamed out of the production tree does not count its additions, and one renamed into
+    it does. Counted on the raw bytes (a CRLF line keeps its CR, an invalid UTF-8 byte stays
+    one byte); a line Git marks ``\\ No newline at end of file`` loses the newline it was
+    counted with. 0 with no globs, no patch, or an unreadable one."""
+    if not globs or not patch.is_file():
+        return 0
+
+    def production(path: str | None) -> bool:
+        return path is not None and any(fnmatch.fnmatchcase(path, g) for g in globs)
+
+    total, counting, last_added = 0, False, False
+    old_left = new_left = 0          # lines still owed to the current hunk
+    git_section = False              # the section's path came from `diff --git`
+    git_unread = False               # a `diff --git` header the shared parser could not read
+    for raw in patch.read_bytes().split(b"\n"):
+        if old_left > 0 or new_left > 0:          # inside a hunk
+            tag = raw[:1]
+            if tag == b"+":
+                new_left -= 1
+                last_added = counting
+                if counting:
+                    total += len(raw)              # the line without its "+", plus "\n"
+                continue
+            last_added = False
+            if tag == b"-":
+                old_left -= 1
+            elif tag == b"\\":
+                pass
+            else:                                  # context (" ", or an empty line)
+                old_left -= 1
+                new_left -= 1
+            continue
+        if raw.startswith(b"\\"):                 # "\ No newline at end of file"
+            if last_added:
+                total -= 1
+            last_added = False
+            continue
+        last_added = False
+        m = _HUNK.match(raw)
+        if m:
+            old_left = int(m.group(1)) if m.group(1) is not None else 1
+            new_left = int(m.group(2)) if m.group(2) is not None else 1
+        elif raw.startswith(waves._DIFF_GIT.encode()):
+            line = raw.decode("utf-8", errors="replace").rstrip("\r")
+            paths = [p for p in waves._header_paths(line) if p and p != "/dev/null"]
+            counting, git_section, git_unread = (
+                bool(paths) and production(paths[-1]), bool(paths), not paths)
+        elif raw.startswith(b"+++ ") and not git_section:
+            counting = production(_plus_path(raw, git=git_unread))
+        elif raw.startswith(b"--- ") and not git_section:
+            counting = False                       # a new plain section starts
+        if raw.startswith(b"+++ "):
+            git_section = git_unread = False       # the next section may be plain
+    return max(total, 0)
+
+
+def measure(d: Path, cfg=None) -> dict:
     """What the bundle has actually produced so far. Never raises.
 
     ``patch_files`` is counted through ``waves.diff_files`` rather than by splitting the
@@ -409,9 +525,15 @@ def measure(d: Path) -> dict:
         # is a missing signal, not a reason to abort Check.
         patch_files = 0
     rounds, replans = iteration_rounds(d)
+    try:
+        logic = logic_bytes(patch, _logic_globs(cfg))
+    except (OSError, ValueError):
+        logic = 0   # unmeasurable is a missing signal, not a reason to abort Check
     return {
         "patch_bytes": patch_bytes,
         "patch_files": patch_files,
+        # Added production-code bytes (`logic_globs`); 0 when the instance defines none.
+        "logic_bytes": logic,
         # Rounds spent ON THE BRIEF THAT IS THERE NOW, and attributable to the SLICE
         # rather than to a recorded environment fault — see `iteration_rounds`.
         "rounds": rounds,
@@ -428,7 +550,7 @@ def record(d: Path, cfg) -> dict:
     The file is the artifact #324 asks for, but the caller gets the value back regardless
     so a read-only bundle directory degrades to "no record" rather than "no backstop".
     """
-    signal = measure(d)
+    signal = measure(d, cfg)
     try:
         (d / SIGNAL_FILE).write_text(json.dumps(signal, indent=2) + "\n", encoding="utf-8")
     except OSError:
@@ -450,7 +572,12 @@ def current(d: Path, cfg=None) -> dict:
 
     Measuring is a stat and a diff parse, so the fallback is cheap and deterministic.
     """
-    return read(d) or measure(d)
+    recorded = read(d)
+    if recorded is not None and "logic_bytes" not in recorded and _logic_globs(cfg):
+        # Recorded before the production-code rule existed: re-measure, or the missing
+        # field reads as 0 and the rule silently cannot fire for this bundle.
+        return measure(d, cfg)
+    return recorded or measure(d, cfg)
 
 
 def read(d: Path) -> dict | None:
@@ -490,6 +617,9 @@ def oversize_reasons(signal: dict | None, cfg) -> list[str]:
     kb = _int(signal, "patch_bytes") / 1024
     if t["patch_kb"] > _DISABLED and kb >= t["patch_kb"]:
         reasons.append(f"patch is {kb:.0f} KB (threshold {t['patch_kb']} KB)")
+    logic = _int(signal, "logic_bytes")   # compared in whole bytes: no float to overflow
+    if t["logic_kb"] > _DISABLED and logic >= t["logic_kb"] * 1024:
+        reasons.append(f"production code is {logic // 1024} KB (threshold {t['logic_kb']} KB)")
     files = _int(signal, "patch_files")
     if t["patch_files"] > _DISABLED and files >= t["patch_files"]:
         reasons.append(f"patch touches {files} files (threshold {t['patch_files']})")

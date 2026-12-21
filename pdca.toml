@@ -74,10 +74,24 @@ leaf_memory_max = "16G"
 # watch = 4
 # oversized = 7
 # model_weight = 0
-# [driver.size_signal]     # raises a §6 item recommending iterate-plan; 0 disables a row
+
+# Check-time size backstop: raises a §6 item recommending iterate-plan; 0 disables a rule.
+# Autobook judges size on PRODUCTION code only (Ralphovi/autobook-pdca#43): the bytes a patch
+# adds under src/, at 150 KB. Whole-patch bytes, file count and rounds are off: tests, docs
+# and rounds spent on test/verification design said nothing about whether a slice should be
+# split (issue_195), and logic-only bytes predict churn far better than the total does
+# (eduralph/pdca-harness#719; logic_kb and logic_globs are a local patch until it lands).
+[driver.size_signal]
+# Harness defaults, for reference:
 # patch_kb = 100
 # patch_files = 20
 # rounds = 2
+# logic_kb = 0
+patch_kb = 0
+patch_files = 0
+rounds = 0
+logic_kb = 150
+logic_globs = ["src/*"]       # fnmatch: `*` also crosses `/`
 
 [install]
 # Installs nox, pytest and Autobook's dependencies into .venv (never Autobook itself: an
