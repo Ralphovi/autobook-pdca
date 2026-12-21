@@ -165,6 +165,14 @@ agent = "builder"
 model = "sonnet"
 effort = "high"
 argv = ["claude", "-p", "--agent", "builder", "--permission-mode", "acceptEdits", "--allowedTools", "Read,Edit,Write,Bash,Grep,Glob"]
+# Since v0.60 a claude builder is run from the Do output directory, never this instance root,
+# under Claude Code's sandbox and a seed the driver hands it (`--setting-sources ""`,
+# `--strict-mcp-config`, `--settings`, `--agents`): no personal hooks, skills or MCP servers.
+# Its argv must keep `-p` and must not be `interactive`; Do refuses flags that could undo the
+# seed (`--add-dir`, `--settings`, an `mcp__…` tool in `--allowedTools`, …). `autobook-pdca
+# doctor` checks the host can start the sandbox. Opt out only on a host that cannot: every Do
+# then says it ran unconfined, and it must run serially (`[driver].lanes = 1`).
+# sandbox = false
 
 # Escalation keys on the attempt number (Check failures + 1), independent of auto_iterate.
 # The highest min_iteration <= attempt wins.
@@ -284,11 +292,17 @@ mode = "command"
 family = "claude"
 argv = ["claude", "-p", "--agent", "plan-reviewer", "--permission-mode", "acceptEdits", "--allowedTools", "Read,Bash,Grep,Glob"]
 
-# Optional sandbox grants for Check leaves (off). ONE table for both keys — a second
-# [leaves.sandbox] header is a TOML error. network_access must be an unquoted boolean.
-# [leaves.sandbox]
+# Sandbox grants for Check leaves (both off) and the accepted reviewer posture. ONE table for
+# every key — a second [leaves.sandbox] header is a TOML error. network_access must be an
+# unquoted boolean.
+# posture_reason (v0.60, `autobook-pdca doctor`): the codex reviewer is outside the harness's
+# confined claude sandbox, so its own sandbox does not deny credential reads. Accepted on
+# purpose: it is the only cross-vendor read of the builder's evidence (see [leaves.reviewer]).
+# doctor reports it as a WARN quoting this reason; `doctor --strict` still fails on it.
+[leaves.sandbox]
 # unsandboxed_commands = ["<exact gate command>"]   # claude: named commands leave the sandbox
 # network_access = true                             # codex: opens network for the whole leaf
+posture_reason = "codex Check reviewer kept on purpose: the only cross-vendor read of the builder's evidence; it runs in codex's workspace-write sandbox, not the harness's claude leaf sandbox"
 
 # ---------------------------------------------------------------------------
 # Doctor. Every `id` must stay a bare token: a brief's `External dependencies` names a

@@ -10,6 +10,7 @@ __pycache__/
 # Claude — machine-local permissions/paths, never publish (any depth, incl. bundles)
 settings.local.json
 **/.claude/settings.local.json*
+CLAUDE.local.md
 
 # Runtime / generated artifacts (regenerable)
 .rehearse/
@@ -61,6 +62,3 @@ results/issue_selftest/
 *.mt940
 *.sta
 *.camt*.xml
-
-# Claude Code machine-local files: may hold recorded commands with secrets; never commit
-CLAUDE.local.md
