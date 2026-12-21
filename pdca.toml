@@ -436,6 +436,16 @@ cmd = "command -v mmdc"
 hint = "npm install -g @mermaid-js/mermaid-cli — it drives a headless Chrome/Chromium; with a system browser set PUPPETEER_SKIP_DOWNLOAD=1 at install and pass `-p` a puppeteer config naming its executablePath"
 level = "WARN"
 
+# C4-verify runs on .venv's interpreter (3.14). A defect that only shows on Python <= 3.13
+# (3.14 caches tuple hashes) can go red only in a test that runs an older interpreter in a
+# subprocess (Ralphovi/autobook#171). Only bundles that name it need it.
+[[doctor.checks]]
+group = "autobook pdca"
+id = "python3.13"
+cmd = "command -v python3.13 >/dev/null 2>&1"
+hint = "uv python install 3.13 (puts python3.13 in ~/.local/bin), or a distro python3.13 — a test of a <=3.13-only defect skips without it and its red leg is never measured"
+level = "WARN"
+
 # ---------------------------------------------------------------------------
 # Check gates. A row passes iff its command exits 0. scope "repo" also runs in CI;
 # scope "bundle" gets $PDCA_BUNDLE / $PDCA_WORKTREE. Only the per-fix verifier
