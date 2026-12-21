@@ -1,0 +1,11 @@
+Human rulings (binding for this rebuild; they supersede the brief where they conflict):
+- (C) exceptions ratified: G2's re-assertion check accepting `approved` or `unverified`, and the widened *Edited* definition, are allowed.
+- K4: `m` on an `unverified` create stays exit 5; the "record and wait" reading is rejected.
+- G1 cascade without a visible group note on unmarked rows: accepted as is; group visibility is out of scope.
+- Precondition: BASE = stack-base-tip 956a92c is accepted; the 112 `unverified x Match=repaired` cells that #204 made `unreachable` are not a stop condition.
+Fix exactly these, change nothing else in v1.md:
+1. Abort `u` on the line `held_match` names for a `chosen`/`rebound` `unverified` row (mirror R1's rule for `search`); add a case.
+2. E4/U1: show the row's own created entries as settlement evidence where 0005 §18.1 (`0005:3215-3222`) requires it; fix C187 and narrow the new Open question to non-settlement screens.
+3. C194: give it a reachable setup (the units booking needs its identified cash side validated first, `0005:3424`).
+4. C191: make the duplicate-match case keep Q33's coverage until `resolve` (or state the exception explicitly).
+5. Conformance index: list C192-C194.

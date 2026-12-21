@@ -1,0 +1,8 @@
+Rewrite the brief; the code (escaping, privacy, mutation coverage) is broadly sound, but the brief demands what an append-only writer cannot deliver before #38, and that is what the rounds keep tripping on. Size is not the reason: production code is ~49 KB of the 139 KB patch (tests ~60 KB, docs ~32 KB), well under the 150 KB production-code limit — no split required.
+- A6/A7: replace the absolute "byte-for-byte" / "never loses a user edit" wording with an honest contract: a save landing just before the write may leave the rule appended, but the file must still load and a replay of the same candidate file must repair it (A8); state the pre-#38 residual window in A7 as A6 does.
+- Add explicit criteria for the iteration-2 FAIL: a same-length in-place save just before the append must never leave invalid TOML and replay must succeed; a save between the final content read and the inode check must never commit an acceptance whose rule is absent.
+- Require ch.5 (05-building-block-view.md ~:1694) to match ch.14's residual, and an exit-2 reason that says the rule may have been left at the end of the file (not "nothing was recorded").
+- Specify first-use behaviour (missing/empty/v1 staging store; missing --rules file) and replay-after-successful-accept behaviour (skip already-recorded lines vs. refuse whole file).
+- Specify A5's exit code and fixed-reason text for a malformed/unreadable rules file.
+- A9: refusal and --check cases must be green on both legs (not counted red when the command is absent — argparse also exits 2); name the open_current version test and the in-transaction upgrade path in Scope.
+- Drop stale items: #245 is complete (signed off 2026-12-14); confirm B1a standalone scoring is on the folded base.

@@ -1,0 +1,18 @@
+feat(trial): add `trial mine` to write rule candidates to a file
+
+Until now there was no way to see which rules Autobook would propose from
+past bookings, or how far to trust each one. `autobook trial mine` writes
+them to a private candidate file, one line per rule, each scored on a later
+period it was not mined from and followed by the rows it gets wrong.
+
+Every rule is scored on its own, because that is how it would behave once
+accepted by itself. The precision and row-count bars are recorded in the
+file and never filter it. Rules already in the rules file, by ID, are not
+offered again.
+
+The command writes only its `--out` file, with mode 0600, and refuses an
+`--out` that is an existing rules file or staging store. Each line carries a
+check value that catches accidental edits to the measured fields. Nothing
+accepts a candidate yet.
+
+Fixes #245

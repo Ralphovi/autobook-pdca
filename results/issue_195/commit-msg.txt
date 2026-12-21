@@ -1,0 +1,16 @@
+feat(review): make `decide` refuse a review file that is not private
+
+Saving the review file is the approval, so a file that another user could
+write is an approval someone else could forge. `autobook decide --from FILE`
+read any file it could open. It now checks the file first and, if the check
+fails, exits 5 with the reason and records nothing.
+
+The file must be a regular file, not a symbolic link, owned by the user
+running Autobook, with no group, other or ACL access, on a tmpfs, ext2, ext3,
+ext4, xfs or btrfs file system. A file that changes or is replaced while
+`decide` runs is refused, and so is one that cannot be checked.
+
+A review file saved with mode 0644 or 0664 is therefore refused: save it with
+mode 0600. No writer lock is held between the check and the read yet (#38).
+
+Fixes #195

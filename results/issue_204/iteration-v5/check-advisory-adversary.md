@@ -1,0 +1,24 @@
+# Adversarial review — issue #204 v5 (docs only: `docs/design/specs/review-file/v1.md`)
+
+Scope: the patch to `v1.md` only. The C4 gate is green (`gate-logs/C4-ci.log`: `nox -s gate`, docs included). C4-verify is UNVERIFIABLE because the patch is docs only, as the brief expects. The harness checkers for (T), (R), (K) and (8) do not appear in `check-gates.json`, so I approximated (T)'s coverage and (K)'s pins with my own scratch parser over the patched table (`v1.md:802-864`). The `applied`/`repaired` cells have **no gaps and no overlaps**, and **every brief pin holds**. `grep -c "#199\|i199\|#204\|i204"` prints `0` (P). Both carry-forward findings from round 3 are addressed: G2's "still holds" condition (`v1.md:908-914`, C205 at `v1.md:1707`), and C204's comment, which no longer names `x` under `no_create` (`v1.md:968-971`, `v1.md:1706`).
+
+## Findings
+
+- NEEDS-HUMAN [impl] — **The held `count` counts the wrong thing, so G2 accepts an identical copy the review never showed.** `v1.md:603-604` defines `count` as "the number of entries the line R2 shows it on stands for". G2 (`v1.md:915-919`) then lets the held identity "resolve to at most as many entries as the record's `count`". R2 groups entries by **fingerprint**, not identity. Entries with equal fingerprints and *different* identities share a line (`v1.md:411-415`; C18 at `v1.md:1555`: one line, number 2, two identities with `count` 1 each).
+  - **Concrete failing case:** an `approved` row has a `chosen` match on a hand-written entry H. An Autobook-created entry A then appears with H's fingerprint but its own `autobook-id`. The next review shows H and A on one line, so the match is held with `count` 2, although H's identity resolves to one entry. The user then adds an exact copy of H. H's identity now resolves to 2, which is ≤ `count` 2, so the unchanged save is accepted at `decide`. This contradicts the brief's A9/G2 ("the identical copies the review showed … and no more. A further copy … refuses") and `v1.md:917-919` itself.
+  - **Related gap:** the held form has no fingerprint, yet G2 "checks the fingerprint" (`v1.md:917`) and stage 1 takes everything "from the record alone, never from a line" (`v1.md:607-608`). The spec never says where G2 gets the shown fingerprint.
+  - **Fix:** define `count` as the `count` of the held identity's element in that line's `entries` (R3 already records that per identity/fingerprint pair, `v1.md:580-581`). State that G2 takes the fingerprint from that same element. Add a C200 variant with A and H.
+- NEEDS-HUMAN [human] — **Decision 2's no-op also accepts a review that showed an *earlier* orphan.** The brief says "under a review that showed **the current** orphan (Offer `orphan`) → `no-op`". The cell at `v1.md:855` keys only on Offer `orphan`, and L3 deliberately skips non-recording cells (`v1.md:893-895`). So C159 (`v1.md:1691`) accepts F8, which recorded `orphaned_claim` Q, against the current orphan on Q′. Its stated reason, "F8 shows the row orphaned", is not true of *this* orphan.
+  - C156's later review also predates the current orphan, but under Offer `other` it gets exit 5 (`v1.md:856`). Two stale reviews therefore get opposite outcomes.
+  - The no-op records nothing and drops no claim, so nothing unsafe is accepted. The human should still decide one of two things: confirm this reading of "showed the current orphan", or extend L3's `orphaned_claim` comparison to this cell. In either case the C159 wording should match the decision.
+- **(No tag, considered and not refuted.)** The old held review that silently reversed a newer choice (the round-3 C5 finding) is closed. I tried these paths:
+  - `x` then a re-chosen Q: G2 accepts, which is correct because it is the same choice.
+  - A `chosen`→`search` flip, as in C168: G2 refuses on `match_source`.
+  - `pending`/`rejected` after withdrawal: the table records, and G2 refuses (C205).
+  - The held row applied in the meantime: the `applied`/`Same = yes` no-op at `v1.md:804` records nothing.
+  
+  None of them reverses a later decision.
+- **(No tag, considered and not refuted.)** L3 (`v1.md:883-895`, C202/C203) compares identity only. In an ABA sequence (Q edited to Q′, reverted, then edited to Q*), F8 still passes L3, because the claim orphaned now is again the one on Q. The `x` releases the same claim, and an `m` is still held to the predicate and fingerprint by G2. This matches the brief's A10 as written, so I am not raising it.
+- **(Not a refutation.)** The red→green for (R) and (K) is asserted in the brief and in `build-notes.md`, which I was not given. Neither appears as a row in `check-gates.json`. My own approximate parse agrees that the patched table is complete and satisfies the pins. Treat the binding (T)/(R)/(K)/(8) outputs as something the reviewer must confirm in `build-notes.md`, not as gate evidence.
+
+<!-- pdca:leaf-complete -->

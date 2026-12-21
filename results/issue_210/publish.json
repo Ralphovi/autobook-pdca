@@ -1,0 +1,11 @@
+{
+  "mode": "stacked-pr",
+  "branch": "enhancement/210-review-file-unverified-decide-and-g1",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/212",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-13",
+  "id_pending": false,
+  "stacks_on": []
+}

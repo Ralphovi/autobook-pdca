@@ -1,0 +1,33 @@
+Bash was unavailable in this run (apply-seccomp error). This review used Read, Grep and Glob only, so nothing was executed and the base commit `769566e` was not checked with git.
+
+# Plan review: issue 246 / rules-accept-writer
+
+The problem statement matches the issue body, and `notes.json` has no comments. Both `Depends on` ids are COMPLETE in `dependency-state.json`, and `handback.py` and `trial mine` are present in the target. The faults are in the criterion and the contract.
+
+- NEEDS-HUMAN — **No criterion covers more than one `a` line, although that is normal use.** A1 says "Mark one line `a`", and A4 has one `a` and one `x`. An implementation that appends only the first accepted line, or mishandles the rest, passes every row. A8 is also undefined for a mixed state, where F already holds some of the accepted `mined-*` rules but not others (partial write, or the user deleted one). "Appends nothing" is wrong there, and so is refusing. Add a test with two or more `a` lines: one block B, one commit, all records or none. State the replay rule per rule and test the partial-presence case.
+
+- NEEDS-HUMAN — **`--check` may write the rules file and still pass.** The only assertions are "exits 0 and leaves the store byte-identical and at v2" (A9) and "`--check` create[s] nothing" on a missing store. No row asserts that the rules file is byte-identical under `--check`. The brief also never says which refusals `--check` performs: A3, A5, "would not load with B added", or an already-accepted line. Require that `--check` returns the same exit code and reason as the real run and leaves both files byte-identical, and test that.
+
+- NEEDS-HUMAN — **A kill during a partial write is neither covered nor named, and it can leave a rule with `auto = true`.** The Defect says "No ... Ctrl-C or kill" leaves an unrepairable state, and invariant 3 says an unloadable file is never one. A7 covers only "short write followed by an interrupt", and A8 kills after the append. After a short write (for example on a full disk), a kill leaves a prefix of B that no handler can remove. That prefix may not load. If it is cut before the `auto = false` line it may load, and `rules.py:385` defaults `auto` to `True`, so A4's guarantee is lost. Name this as an open window in A7, ch.5 and ch.14, or require an ordering of keys in B such that no loadable prefix raises `auto`, and test every truncation point of B.
+
+- NEEDS-HUMAN — **A6(d) can be vacuous or unsatisfiable, depending on how Do reads the file.**
+  - Vacuous: the injector wraps `os.*` calls. A final check done through builtin `open()`/`io` reads never calls `os.read`, so the dry run counts no content read and injects nothing there. `rules.load` itself reads through `os.fdopen(...).read()` (`rules.py:294-295`). Require the final content read to be an `os.pread`/`os.read` call, and have the test assert N ≥ 1 with a content read among the counted calls.
+  - Unsatisfiable: with an ordinary read-until-EOF loop, a same-length save injected before the final empty `os.read` comes after the data was obtained. The commit then lacks the rule, although A6(d) says "In no case". Define "last content read" as the last call that returns content bytes, and say whether calls after it are exempt. The paragraph below A6(d) exempts them; A6(d) says to inject before "**every** call ... that reads or checks".
+
+- NEEDS-HUMAN — **A staging failure at COMMIT has no correct message.** `Store.transaction` runs `COMMIT` outside its `try` (`staging.py:500`), so a busy or full store raises `sqlite3.Error` after the append, with no rollback in that method. A concurrent reader such as `trial mine`, which this brief makes read staging, can cause a busy COMMIT. A7 says that "whenever F holds B at exit" stderr is exactly "the rules file changed while the rule was being added; ...", which is false here because nothing changed the file. As written it also covers a successful exit 0, where F holds B too. No row tests a COMMIT failure, and no reason string or exit code is given for one. Add the case with its own fixed reason, and limit the "What the user is told" sentence to failure exits.
+
+- NEEDS-HUMAN — **A6's reasons contradict each other.** The A6 lead says each case exits 2 "with a fixed reason from A7 (asserted verbatim)". A6(a) says its reason is `StoreError`'s text, which is "the staging store is in use by another run" (`staging.py:494`) and is not in A7. Fix the lead sentence, and quote (a)'s string in the brief.
+
+- NEEDS-HUMAN — **A symlinked rules file is not specified.** This is a common dotfiles setup. `rules.load` and `trial mine` follow a symlink (`rules.py:282`, no `O_NOFOLLOW`). A5 refuses what is "not a private regular file of the user", and A6 speaks of what "the file the rules path names holds". Do could refuse the link (an `lstat` check) or follow it (`stat`), and both would fit the text. Decide which, and add a row. If links are followed, A6(c) also needs a case where the link is retargeted.
+
+- NEEDS-HUMAN — **`trial mine`'s new staging read has no failure behaviour.** `open_current` raises `StoreError` for a store that is not private or has an unknown version (`staging.py:399-400`, `:428-430`). `trial.py` has no `StoreError` or `sqlite3` handler anywhere (grep: no match; its handlers start at `:1303`). Say whether `trial mine` refuses with a fixed reason or carries on without suppression, and add a row. Otherwise a traceback passes A2 and A9.
+
+- NEEDS-HUMAN — **A3's "an id that no check value vouches for" cannot be told apart from "an edited ... id".** `_check` already covers the ID (`rule_candidates.py:258-262`, `:377-383`). A line with a hand-recomputed check and an arbitrary ID parses, and `parse` never compares the ID with `candidate_id(...)`. Either drop the bullet as a duplicate of the parser refusal, or state that `rules accept` recomputes the ID from tier, source, sign, match and mined target, and give the fixture and reason string.
+
+- NEEDS-HUMAN — **The documentation scope misses places that will be stale after this change.**
+  - `05-building-block-view.md:2079` is a second copy of the `rules cluster · test · accept RULE` row, marked "read". The Scope splits only the 0005 copy (`:257`) and names only `:30` and `:1550-1551` in ch.5.
+  - `.oss-scanner/threat_model.md:365` says "`rules accept` is designed only".
+
+> **pdca:** Bash was unavailable to this reviewer. The vendor sandbox could not start on this host, so every Bash call it made failed before running (`apply-seccomp: write /proc/self/setgroups (nested userns is capability-restricted; caller must provide CAP_SYS_ADMIN): Permission denied`) and it ran no commands; this review was delivered without Bash.
+
+<!-- pdca:leaf-complete -->

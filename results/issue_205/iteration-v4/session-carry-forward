@@ -1,0 +1,9 @@
+Slice too big: 3 rounds spent (size backstop tripped), and each round fixes its list but turns up new contradictions, all where pre-marking/fresh reapproval of `unverified` rows meets R5's judgement lines. Split it in Plan (`autobook-pdca split 205`, --force at depth 2):
+- Child A: decide the `unverified` cells, G1 group rejection, and E4. Mechanically green as of v4: (T) 0, (R) 0 problems, (K) 9/9, (8) 0 unresolved, (P) 0 (see checker-outputs.txt). Keep the v3 rulings: K4 create+`m` stays exit 5; BASE = stack-base-tip 956a92c (112 repaired cells are not a stop); G2/(C) exceptions ratified; G1 cascade accepted.
+- Child B: pre-marking `unverified` rows + C145 fresh reapproval + the R4/R5 rendering prose. Its brief must resolve the v4 findings up front:
+  1. 0005 §18.1 :3229 says a row with settlement evidence "is never pre-marked", but C193/C195 pre-mark such rows, and a saved default `m` can swap in new evidence without fresh consent.
+  2. C191/C192: an unchanged save still triggers R5's mandatory judgement move, but both cases expect nothing recorded.
+  3. The R2-shared-line paragraph covers any `unverified` row but contradicts R5/R1 for `search` rows. Scope it to chosen/rebound or widen R5/R1, and add a `search` case.
+  4. `u` on the line of an `unverified` create's own entry is legal and records the row's own booking as unrelated. Mirror the held-match abort and add a case.
+  5. C195's outcome covers an `x`-alone input its setup never lists.
+  6. C194's S2 group membership runs transitively through an `applied` row while 0005 :3492 defers S2 group rules. Decide whether to assert it or leave it open.

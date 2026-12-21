@@ -1,0 +1,4 @@
+Rejected for two gaps the brief left open. (a) Re-approval lifts a suspension against the re-mine's header bars, which the user can lower after seeing the miss (`rule_accept.py`, `suspended = not _meets(line, saved.bars)`). Require bars at least as strict as those in the rule's latest approval record (`rule_acceptances.min_precision/min_held_out`). Test: re-mine at 0/1 after a correction does not lift.
+(b) Rejecting (`x`) a stale offer hides the rule from later `trial mine` runs with no message (`trial.py` rejection filter; the note covers only `stale - found`). Keep hiding it, but print a stderr note naming the rule ID only.
+(c) Add a hostile staging-memo test for the stale line's `# disagrees` comments, and say in `.oss-scanner/threat_model.md` item 1 that staging memos now reach the candidate file.
+Size is fine (53 KB production code); do not split. Fix the Check reviewer's codex approval setting before the next run.

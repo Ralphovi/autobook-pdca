@@ -1,0 +1,25 @@
+Review of #179 to mine private rule candidates, accept or reject them through a saved file, and suspend pre-marking when review corrections make a mined rule stale.
+
+| Item | Verdict | Basis |
+|------|---------|-------|
+| C1 Spec | NEEDS-HUMAN | Confirm the merged and closed or rejected work by affected path before carrying #179 forward. The brief records that search, including merged PR #187, while the supplied target has one folded commit and no remote history to corroborate it (`brief.md:52`). |
+| C2 Reproduction (red pre-fix) | PASS | With the production changes stashed, the saved tests ran and 93 of 470 failed, including the assertion that `trial mine` succeeds. The frozen run also recorded zero setup or collection errors (`tests/test_rule_candidates.py:180`, `gate-logs/C4-verify.log:2979`). |
+| C3 Change | NEEDS-HUMAN | Decide whether the library handoff satisfies this slice of R2 or the production caller belongs in this bundle. The only caller passing the stale IDs to the cascade is a test, so no command exercises that part of the promised behavior (`src/autobook/pipeline/rule_candidates.py:258`, `tests/test_rule_candidates.py:279`, `.oss-scanner/threat_model.md:387`). |
+| C4 Verification (red→green) | PASS | Restoring the production changes made all 470 bundle tests pass independently. The frozen nox gate passed all eight sessions and the test-environment gate collected 2,493 tests, which also matches local collection (`gate-logs/C4-verify.log:18`, `gate-logs/C4-ci.log:133`, `gate-logs/C4-testenv-collect.log:41`). |
+| C5 Causal adequacy | NEEDS-HUMAN [impl] | Protect ledger includes that resolve through a symlink after a wildcard component. Both commands returned 0 and created files at destinations the configured ledger would then include (`src/autobook/book/reader.py:528`, `src/autobook/book/reader.py:542`, `src/autobook/pipeline/trial.py:1230`, `src/autobook/cli.py:652`). |
+| T1 Structure | PASS | The staging changes preserve upgrade compatibility and serialize acceptance. The v2 migration and the held-transaction refusal passed independently (`src/autobook/staging.py:211`, `tests/test_rule_candidates.py:998`, `tests/test_rule_candidates.py:1228`). |
+| T2 Shape | PASS | The changed staging, ledger-reader and writer-policy paths are covered by the threat-model update, which documents the hand-back and rules-file write boundaries (`gate-logs/T2-threat-model.log:10`, `.oss-scanner/threat_model.md:393`, `.oss-scanner/threat_model.md:573`). |
+| T3 Runtime | FAIL | Keep ledger account names off candidate-command stderr. A synthetic ledger plugin printed an account during a successful `rules accept --check`, and the CLI forwarded it to stderr (`src/autobook/cli.py:281`, `src/autobook/cli.py:600`, `src/autobook/cli.py:750`). |
+| T4 Contribution | N/A | The contribution artifacts are drafted after Check. The gate deferred the audit and records that it runs at publish (`gate-logs/T4-contribution.log:10`). |
+| T5 Judgment | NEEDS-HUMAN [impl] | Preserve rule deletion and later corrections when replaying a saved offer. After the user removed a rule and a second correction landed, a `stale:1` offer recreated it with `auto = true`, recorded both corrections as already seen, and made it pre-markable (`src/autobook/pipeline/rule_candidates.py:850`, `src/autobook/pipeline/rule_candidates.py:872`, `src/autobook/pipeline/rule_candidates.py:983`). |
+| Validation — fitness-to-purpose | NEEDS-HUMAN | Approve the evidence standard for pre-marking, including use of both caller-supplied minimums, and decide whether one additional correction should suspend it. These choices determine which future proposals arrive pre-marked for approval (`brief.md:75`, `brief.md:79`, `src/autobook/pipeline/rule_candidates.py:170`, `src/autobook/pipeline/rule_candidates.py:253`). |
+
+**Additional behavior checked**
+
+- Editing the target on a stale offer to a different open account returned exit 5 and told the user to edit the rules file. The candidate instructions allow target edits, and the same edit on a new offer is supported. Clarify that workflow or honor the saved edit with `auto = false` (`src/autobook/pipeline/rule_candidates.py:623`, `src/autobook/pipeline/rule_candidates.py:853`, `src/autobook/pipeline/rule_candidates.py:975`, `tests/test_rule_candidates.py:478`).
+
+**Verification context**
+
+- Spelling and docs sessions passed locally, the patch scan found no secrets, and the disposable target matched the supplied patch after restoration. The exact nox dependency installs and Docker collection could only be checked from the frozen logs because the pinned packages were unavailable offline and the sandbox denied Docker access. The broader local Python 3.13 run passed 2,378 tests and hit socket permission errors in Paperless tests. The frozen Python 3.14 run passed 2,481 tests, including the host-side Paperless suite (`gate-logs/C4-ci.log:82`, `gate-logs/C4-ci.log:103`, `gate-logs/C4-testenv-collect.log:10`).
+
+<!-- pdca:leaf-complete -->

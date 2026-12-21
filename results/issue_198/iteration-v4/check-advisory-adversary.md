@@ -1,0 +1,30 @@
+# Adversarial review: issue 198, review-file spec v1 (iteration 4)
+
+Scope: `patch.diff` against the target at `$PDCA_TARGET`. This is a docs-only patch, so there is no red→green to re-run (`gate-logs/C4-verify.log:10`, UNVERIFIABLE 77). I attacked the spec text, its examples and the gate evidence.
+
+## Refutation attempts that landed
+
+- NEEDS-HUMAN [impl] — **The new `no_chosen_match` boundary rests on "a §7 FX confirmation", which the spec never defines, and no case covers its `full` branch.** `docs/design/specs/review-file/v1.md:108-113` and `:146` give `full` ("else `full`") to a §7 FX confirmation the gate does not hold back. Every other row gets `no_chosen_match`, which aborts `m` (`:295-298`, C88). 0005 §7 makes a row an FX confirmation when **any candidate moves more than one currency**, even if the gate passes the row (`0005-beancount-ledger.md#7-correlation`, "so is any candidate with movements in more than one currency … never matched automatically … the user confirms it with `m`"; §8.2 lists it among the chosen-match classes). v1 never says that this is what makes a row an FX confirmation. All of its FX-confirmation examples sit on a multi-currency source (E1 `8c01d2`/`e93f05`) or are gate-held (E5 `2c3d4e`), and those rows qualify for their offer through a different class. **Concrete failing case:** a row on `Aktiva:Bank:Girokonto` (single-currency, not a settlement account, not held by the gate), −80,00 EUR. Its sole exact candidate is a hand-booked entry: −80,00 EUR on Girokonto and +68,40 GBP on `Aktiva:Bank:Pfundkonto`. 0005 requires offer `full` and `m` → chosen match. A #32 renderer that reads v1 as written can record `no_chosen_match`, and every case still passes. The user's `m` then exits 5 and only `a` remains, which creates a second copy of the conversion the user already booked. **Fix:** in *Conventions* item 4, say what makes a row a §7 FX confirmation (any candidate with movements in more than one currency, or a gate-held row that resolves against an existing entry). Add a case with the row above: offer `full`, and `m` is recorded with `match_source` `chosen`.
+- NEEDS-HUMAN [impl] — **E3's `3e4f5a` backstory now names an offer the new taxonomy rarely gives.** `v1.md:829-831` says the row was rejected "while it was shown with the offer `full`, before the FX-leg gate held it back". This round added `no_chosen_match` (`:112-113`), so `full` is now limited to trade-screen, FX-confirmation and multi-currency-source rows. E3 never names `3e4f5a`'s source account (only `77b3c5`'s, `:826-828`). On a single-currency, non-settlement source like E3's other rows, the earlier offer would have been `no_chosen_match` (which also allows `x`), not `full`. So the history the human is asked to confirm at sign-off (brief, point 1) can't be checked as written. **Fix:** name `3e4f5a`'s source account so that `full` holds, for example a settlement account. The file lines and C40–C43 stay unchanged. The other option is "with an offer that allowed `x`", but that departs from the brief's wording and needs the human's assent.
+- NEEDS-HUMAN [impl] — **R3's typed-over rule says "the file is not refused", with no scope. R6 aborts the same input.** `v1.md:547-556` says that for `a` with a typed-over destination that changes candidates, `decide` leaves `approved` `null` and "The file is not refused". `v1.md:658-660` says to abort on `a` under a no-create offer "whatever the account column says, typed over or not". C51 (`:920`, `2c3d4e`: Pfundkonto → `Ausgaben:Freizeit`, a destination whose search the review ran) and C52 (`:921`) fall under both rules. The cases pin exit 5, so the table resolves the conflict, but the prose reads both ways. **Fix:** scope R3's paragraph to rows whose offer allows `a` (`full`, `no_chosen_match`).
+- NEEDS-HUMAN [human] — **Criterion (6) for `v1.md` is still the accepted harness gap.** C4-ci is red only on `docs/design/README.md:23-24` → `specs/README.md` and `specs/review-file/v1.md` (`gate-logs/C4-ci.log:125-127`, `:254-256`). All other sessions pass (`:130-137`). In a scratch copy with the patch staged (`git add -N docs/design/specs`), `docs_links.py` reports "176 relative links in 44 Markdown files, 0 broken" (that is 42 + 2, so `v1.md` and the index are scanned), and `lint_docs.py` is OK. The gate's green is therefore environmental, not a defect. The anchor check also needs a human: I recomputed GitHub slugs for v1's 11 fragments (`v1.md:1085-1095`) and all resolve on this tree. Criterion (8) still requires a re-run on the tree folded with #186, which I could not do.
+
+## Attempted and could not refute
+
+- **Example consistency (iteration-2/3 findings).** I recomputed every ±5-day window in E2 (`v1.md:794-820`): `6f2e88` (07-30), `b1c2d3` (08-12), `c5d6e7` (08-20) and `e7f8a9` (09-10). No row's exact, destination or settlement screen reaches another row's entry, including the settlement one-hop rule. E5 (`:867-880`) and E1's third file (`:752-757`) are consistent too.
+- **The five iteration-3 sign-off items:**
+  - C88 (`:957`) gives the negative case;
+  - C89/C90 (`:958-959`) cover two destination legs;
+  - C91 (`:960`) cites §18.1 *One decision per row*, and that text matches `0005-beancount-ledger.md` (*One decision per row*);
+  - C92/C93 (`:961-962`) cover the hidden occurrence with its positive control;
+  - C94/C95 (`:963-964`) cover duplicate IDs;
+  - the Open-questions entry for the proposed automatic trade match (`:1072-1083`) and its R1 pointer (`:323-327`) are present and cite anchors only.
+- **Brief criteria (1), (2), (5), (7) and (8)-grep:**
+  - front matter and banner: `:1-16`;
+  - `docs/design/README.md:23-31` no longer says "no specification yet", links the index, keeps "specified when the ledger writer is built" and drops both ordinals;
+  - the Scope owner row names #32/#194/#196 with no chapter-5 link (`:61`);
+  - no `0005…:NNN` citation;
+  - no real IBAN or bank name.
+- Every settled point (1–4) and every *Kept from v3* item has at least one case in the table.
+
+<!-- pdca:leaf-complete -->

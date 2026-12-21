@@ -1,0 +1,23 @@
+feat(review): add `autobook decide` to record a saved review file
+
+`autobook review-file` writes the proposals out for review, but there was no
+way to hand the edited file back. `autobook decide --from FILE` now reads the
+saved file and records the decisions to staging: `a` approves, `s` skips and
+`x` rejects. A row that was approved and is now deleted or unmarked returns to
+pending. `--check` validates the file and records nothing.
+
+A file is recorded whole or not at all. It is refused with exit 5 and a line
+number when it does not parse, for example on a mistyped account or a changed
+amount, and with exit 3 when it does not belong to a current review. Neither
+message quotes the file. A refused or checked file leaves the staging store
+byte-identical, and `decide` creates or upgrades no store.
+
+`review-file` now cuts very long descriptions short, and refuses to write a
+file that would be too large for `decide` to read back.
+
+`decide` writes staging only, never the ledger. Like `review-file`, it is a
+scoped exception to the rule that no command writes before the ledger writer
+exists. Lines offering an existing entry to match are parsed but not yet
+accepted by the command, since no review can show one today.
+
+Fixes #194

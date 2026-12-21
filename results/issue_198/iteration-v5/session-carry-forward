@@ -1,0 +1,8 @@
+NO SPLIT. The human rules that a slice is split only at 150K or more of production code. This patch is ~87 KB of docs only, so keep #198 as one slice and revise the brief in place. Ignore the size-backstop recommendation to split.
+Re-plan to settle in the brief, so Do is not left guessing:
+- R5 contradicts itself (v1.md:663-665 vs :673-683): "replace judgement with u marks" wipes a judgement on a line where u is not offered, contradicting "a change of offer never ends a judgement" and C101. Decide the rule (scope the replacement to lines that show u, or state the drop explicitly) and require a case for it.
+- Human decision needed at Plan: on a row made `full` by one FX candidate, is `m` limited to the multi-currency candidate? Pin it in the brief and require a case plus Open question 23 coverage.
+- E2 row c5d6e7 cannot be reached as written: it touches multi-currency source Waehrungskonto, so it needs no_create_multi plus the no-create comment, and the first-side autobook-id entry needs a reachable history.
+- Address or explicitly defer the two carried deferred findings: "trade booked twice" (v1.md:258-283 / :394-398) and "a file review-file wrote aborts after the most natural edit".
+- Drop the stale plan-advisory items the revised brief already handles (notes.json, criteria 6/8 falsifiability, E3 history, identity.py link, criterion 2 wording).
+- C4 docs-gate red is only the untracked-file harness gap. The anchor check passed on the #186 fold (eb0a431).

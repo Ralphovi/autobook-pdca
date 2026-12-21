@@ -1,0 +1,10 @@
+Split this slice in the re-plan (`autobook-pdca split 242`). Size is borderline (patch ~135 KB, but production code is only ~62 KB / ~1,000 added lines). The real reason is that every serious Check finding sits in the writer half, and the brief never specified its atomicity/recovery rules.
+Child 1 — `trial mine` (read-only): candidate file, stable candidate id (hash of tier/source/sign/key/mined destination), held-out evidence lines. Add an `--out` guard that refuses the rules file and the staging store (compare st_dev/st_ino), because C3 FAILED: `--out` could overwrite either one.
+Child 2 — `rules accept --from FILE` (writer) + staging v3 migration. The brief must state explicit criteria for:
+- a concurrent editor save after the hash check must be refused, not recorded (T3 FAILED);
+- rollback must never discard a later user edit (C5);
+- Ctrl-C and crash/kill between append and COMMIT must have a defined recovery, and a retry must not be refused as a duplicate (A7);
+- how v2 stores behave in decide/review-file;
+- error messages that name the line and reason but never the account or memo (A5 vs A3);
+- whether `auto` may be set from held-out numbers scored on the whole candidate set, given that accept/reject breaks that set up.
+Keep the regression suite covering the editor-save interleavings (T5).

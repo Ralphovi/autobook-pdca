@@ -1,0 +1,5 @@
+Slice is oversized (194 KB / 17 files, 2 Do rounds spent) and the brief itself admits two logical changes. Re-plan and split (`autobook-pdca split 179`):
+- Split mine / candidate file / accept (criteria 1-4, 6) from staleness (criterion 5: cascade effective-`auto`, v3 staging migration, threshold decision).
+- Resolve scope/design blockers before Do: prerequisites #42/#194/#195 are PLANNED not built; declare #32 (renderer) as a dependency; the accept command writes before the #38 writer lock (AGENTS.md rule); `trial mine` stdout breaks the documented `trial` contract; how `trial mine` finds staging (no --config); the staleness date has no source column; reconcile the accept shape with 0005 §4.2 and the undocumented `accepted` field.
+- Human decision needed in Plan: pre-marking evidence floor (caller-supplied minimums allow --min-precision 0 --min-held-out 1) and whether one correction suspends.
+- Carry the implementation findings into the child briefs: stale-offer replay resurrecting a deleted rule with auto=true (T5); wildcard-symlink include escape (C5); swap-back OSError message hiding the user's file; plugin output leaking account names to stderr (T3 FAIL).

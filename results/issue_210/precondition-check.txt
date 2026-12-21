@@ -1,0 +1,27 @@
+interim: 3360 cells, 560 deferred to later children, 112 problems
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=keep, Same=yes, Edited=yes
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=keep, Same=yes, Edited=no
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=keep, Same=no, Edited=yes
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=keep, Same=no, Edited=no
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=omitted, Same=yes, Edited=yes
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=omitted, Same=yes, Edited=no
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=omitted, Same=no, Edited=yes
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=omitted, Same=no, Edited=no
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=create, Same=yes, Edited=yes
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=create, Same=yes, Edited=no
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=create, Same=no, Edited=yes
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=create, Same=no, Edited=no
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=confirm, Same=yes, Edited=yes
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=confirm, Same=yes, Edited=no
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=confirm, Same=no, Edited=yes
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=confirm, Same=no, Edited=no
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=match, Same=yes, Edited=yes
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=match, Same=yes, Edited=no
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=match, Same=no, Edited=yes
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=match, Same=no, Edited=no
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=skip, Same=yes, Edited=yes
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=skip, Same=yes, Edited=no
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=skip, Same=no, Edited=yes
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=skip, Same=no, Edited=no
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=reject, Same=yes, Edited=yes
+  … and 87 more

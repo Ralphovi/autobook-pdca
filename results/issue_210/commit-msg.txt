@@ -1,0 +1,15 @@
+docs(review-file): decide unverified rows and group rejection
+
+A row is left unverified when Autobook cannot confirm that a booking run
+finished correctly. The draft spec let such a row only be left as it was:
+every other mark, including confirming or rejecting it, refused the file.
+
+An unverified row can now be approved again as it stands, re-matched if its
+matched entry was edited, or rejected. Rejecting one also rejects the rows
+that must be resolved with it, and the file is refused where that set cannot
+be told. None of these decisions writes to the ledger.
+
+This completes rows left open in
+f6ea027652f89df525580e589accf7f10a91ee6c. It is documentation only.
+
+Fixes #210

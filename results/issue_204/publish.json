@@ -1,0 +1,11 @@
+{
+  "mode": "stacked-pr",
+  "branch": "enhancement/204-review-file-applied-rows-repair-and-premark",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/209",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-13",
+  "id_pending": false,
+  "stacks_on": []
+}

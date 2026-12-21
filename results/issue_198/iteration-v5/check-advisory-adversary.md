@@ -1,0 +1,28 @@
+# Adversarial review: issue #198, review-file spec v1 (round 5)
+
+This is a docs-only patch, so there is no red→green test to re-run. What I re-ran is listed here. I copied `$PDCA_TARGET` to `./scratch`, staged the new files there (`git add -N docs/design/specs`), and ran:
+
+- `docs_links.py`: `176 relative links in 44 Markdown files, 0 broken`. The frozen gate reports 159 links in 42 files with 2 broken (`gate-logs/C4-ci.log:127-129`). The difference is exactly the two new files plus the two links into them.
+- `lint_docs.py`: OK. `adr_index.py`: 0 problems. `typos` on the new files and `docs/design/README.md`: clean.
+- An anchor check of my own (GitHub slugs computed over 0005's headings). It found all 11 `0005-beancount-ledger.md#…` fragments in `docs/design/specs/review-file/v1.md:1207-1217`. No `0005…:NNN` line citation appears.
+- The criterion (2) greps. `docs/design/README.md:23-31` drops "no specification yet" and the ordinals "first specification" / "second candidate". It links `specs/README.md` and names the review-file spec, and it still says the ledger format is specified when the writer is built.
+- The criterion (7) grep for bank names, IBAN-like strings and retailer names: no hits.
+
+I checked the settled-point and "kept from v3" cases against the table and found all of them: C56/C57/C58, C67, C69, C70-C72, C4, C10, C16-C19, C40, C49/C51, C63-C65 and C74. I also tried to break the round-4 fixes. C96 holds: swapping +60/+40 between Tagesgeld and Bausparkonto turns the searches into +40 in Tagesgeld and +60 in Bausparkonto, and neither finds the entry. C97 holds: 3a4b5c has no proposed postings, so it is not FX-held, and 0005 §7 lets the user decline the FX confirmation with `a`, so `full` is right. The scoping of R3's typed-over rule (`v1.md:557-560`) holds. I could not refute any of these.
+
+Findings:
+
+- NEEDS-HUMAN [impl] — **R5 contradicts itself when the new offer allows `u` on some lines but not on the line the judgement covers.** `docs/design/specs/review-file/v1.md:663-665` says that for a row whose offer allows `u` on *at least one* line, `decide` replaces the judgement with the `u` marks in the file. `v1.md:673-683` says a change of offer "never ends a judgement", but it only protects a row whose offer allows `u` on *none* of its lines (`:681-682`). `v1.md:351-352` makes `review-file` write `-` on an automatic trade match's proposed-match line "whatever judgement (R5) is in force", and C9 (`:995`) admits that state.
+  **Failing case:** a C9 row (offer `full`, proposed match P already covered by a judgement in force) that also has a second settlement-evidence line F. `review-file` writes `-` on P (as R1 requires) and `-` on F. The user saves the file unedited with `?`. Because `u` is allowed on F, `:663-665` replaces the judgement with "none marked", so P's coverage is gone without the user ever having seen it. That is the opposite of `:676-677`, of C101's "saved unedited keeps it", and of the reasoning in Open question 22 (`:1161-1167`). The outcome is the safe one (the closing balance defers again), but #32 and #194 would implement two different rules.
+  **Fix:** say that replacement covers only the entries on lines where the offer shows `u`, and that coverage of entries on other lines is kept. Or state the drop explicitly. Either way, add a case for it.
+- NEEDS-HUMAN [human] — **One FX candidate turns an ordinary ambiguous row into a `full` row, so `m` becomes legal on its other candidates too.** *Conventions* item 4 (`v1.md:112-120`) makes the whole row a §7 FX confirmation, and so `full`, if *any* kind-`m` candidate moves more than one currency. R1 (`:291-299`) then allows `m` on *any* kind-`m` line under `full`.
+  **Failing case:** E1's third file (`:798-802`) plus a third entry in the window: −12,00 EUR from Haushaltskonto and +10,20 GBP to Pfundkonto. `m` on the plain single-currency line `6a7b8c.m2d4f6a8c0e13` is then accepted as a chosen match, although C88 (`:1056`) aborts that same mark without the FX entry. 0005 §8.2 ("a row §7 offers a candidate as its match … the user's choice of a candidate is that row's match decision; other candidates may remain") can be read either way, and Open question 23 (`:1168-1173`) does not mention this consequence. A human should decide whether `m` on such a row is limited to the multi-currency candidate. No case pins either answer.
+- NEEDS-HUMAN [human] — **The C4-ci gate is still red, and the brief says this is a §6 item.** The frozen gate fails only on `docs/design/README.md:23-24` linking to the untracked new files (`gate-logs/C4-ci.log:127-131`). That is the accepted harness gap, and the gate never scanned `v1.md`'s own links. My staged run above is green, but it is a local reproduction, not the gate. The brief also requires the shipped `check-0005-anchors.py` to be re-run on the tree with #186 folded in (`brief.md:36-38`). I could only run my own slug check, and only against this pre-#186 base. Treat both as provisional until the harness runs with the files tracked and the anchor script runs on the folded tree.
+
+Things I tried to refute and could not:
+
+- Template sections and front matter: criterion (1) holds.
+- The specs index: criterion (2) holds.
+- Scope's owner row names #32, #194 and #196 and links no architecture chapter (`v1.md:61`).
+- E3 `3e4f5a`'s new backstory on `Aktiva:Zweitbroker:Verrechnung` (`v1.md:874-882`) is consistent with offer `full` at the earlier review and leaves C40-C43 unchanged. Whether that history is possible is the sign-off confirmation the brief already reserves for the human, so I raise nothing new on it.
+<!-- pdca:leaf-complete -->

@@ -1,0 +1,910 @@
+diff --git a/docs/design/architecture/05-building-block-view.md b/docs/design/architecture/05-building-block-view.md
+index 52da137..31d695b 100644
+--- a/docs/design/architecture/05-building-block-view.md
++++ b/docs/design/architecture/05-building-block-view.md
+@@ -19,8 +19,8 @@ tags:
+ All under `src/autobook/`, one module per building block. Each stub module sets
+ `__all__` to the one name of its entry point; a block that has been built
+ (`normaliser`, `classifier`, `trial`, `contracts`, `paperless`, `bill_matcher`,
+-`statement_source`, `admission`, `review_file`, `review_parser`, `decide`, `staging`,
+-`config`) exports its real API instead.
++`statement_source`, `admission`, `review_file`, `review_parser`, `decide`, `handback`,
++`staging`, `config`) exports its real API instead.
+ 
+ | Path | Block |
+ |------|-------|
+@@ -28,7 +28,7 @@ All under `src/autobook/`, one module per building block. Each stub module sets
+ | `staging.py` | The staging store (section 5.1). Its own top-level block, because both the pipeline and the ledger package use it. Standard library only. Built as far as `propose`, `review-file` and `decide` need it (*Staging store*, below). |
+ | `config.py` | The configuration file (proposal 0005 §4.5): `[ledger]` and `[[sources]]`, read with `tomllib`. Standard library only. |
+ | `cli.py` | The `autobook` command (section 5.5), one for the whole program, declared as a console script in `pyproject.toml`. Of its commands `export`, `propose`, `review-file`, `decide` and `trial backtest` are built. It reaches the ledger only through `book.reader` and the contracts; never imports `beancount`. |
+-| `pipeline/` | `statement_source`, `admission`, `normaliser`, `correlator`, `bill_matcher`, `paperless`, `classifier`, `model_adapter`, `disposition`, `batch_gate`, `review_file` with its parser `review_parser` and `decide`, `trial` (section 5.2). Never imports `beancount`. `pipeline/profiles/` is package data, not a block: the normaliser's shipped profiles. |
++| `pipeline/` | `statement_source`, `admission`, `normaliser`, `correlator`, `bill_matcher`, `paperless`, `classifier`, `model_adapter`, `disposition`, `batch_gate`, `review_file` with its parser `review_parser`, `handback` and `decide`, `trial` (section 5.2). Never imports `beancount`. `pipeline/profiles/` is package data, not a block: the normaliser's shipped profiles. |
+ | `book/` | The **ledger package** (section 5.3): reader, writer, read-back, assertions, undo. The only package that may import `beancount`. |
+ 
+ Of the modules under `book/`, `reader` and `identity` are built; `applier`,
+@@ -1234,8 +1234,10 @@ Generates a `git rebase -i`-style text file listing the batch's in-scope rows.
+ `autobook review-file` writes it to standard output; the driver decides where
+ it lives and opens the editor. The file holds counterparty names, so it should
+ be private to the user and short-lived; `decide` and `apply` refuse (exit 5)
+-a review file that is not a regular file owned by the user with no group or
+-other permission (proposal 0005 §12). Each row has a status: `a` accept, `?`
++a review file that is not a regular file owned by the user with no group, other
++or ACL access, on a tmpfs, ext2/3/4, xfs or btrfs file system, that is a symbolic
++link, that changes or is replaced between the check and the read, or whose check
++cannot be made (proposal 0005 §12). Each row has a status: `a` accept, `?`
+ needs a decision, `s` skip, `x` reject (recorded as a negative example), and
+ `m` on a listed candidate line for a chosen match: a row the
+ trade screens queued, a §7 FX confirmation, or any line of a multi-currency
+@@ -1336,19 +1338,35 @@ fixes is fixed here:
+   object per FX leg the file shows: `{"account": […], "currency": "…", "result": "…"}`;
+   `[]` where none is shown. `reviews.baselines` is the specification's (R3).
+ 
+-**As built (#194).** `autobook decide --from FILE [--check] [--config PATH]` loads the main
++**As built (#194, #195).** `autobook decide --from FILE [--check] [--config PATH]` first
++checks the file handed back (`pipeline/handback.py`, below), then loads the main
+ ledger as `propose` does, for its chart of accounts, reads the file, and records its
+ decisions to staging in one `BEGIN IMMEDIATE` transaction begun before the first staging
+ read. It writes no ledger. `--check` does everything but the write. It exits 0 when the
+ decisions are recorded; 3 for a file with no header, with a header that names no recorded
+ review, or with a row that is not in that review or was proposed again since; 5 for a file
+ that does not parse or a decision R4 refuses, with the line number (the row ID where the
+-refusal is of a row the file does not list); 2 for a configuration, ledger, store or
+-read error. Every refusal records nothing, and no message quotes the file. The framing and
++refusal is of a row the file does not list) or that the hand-back check refuses, with the
++reason; 2 for a configuration, ledger or store error, or a `FILE` that `lstat` does not
++find. Every refusal records nothing, and no message quotes the file. The framing and
+ the header are checked before staging is opened, and `decide` opens the store as it is:
+ it creates none and upgrades no version 1 store, which holds no review (exit 3). So a
+ refusal and `--check` leave the store byte-identical.
+ 
++- `pipeline/handback.py` is the hand-back check of proposal 0005 section 12, in two
++  steps. The first is the command's first step, before the configuration, the ledger and
++  staging: `lstat` refuses anything but a regular file without opening it; the file is
++  opened once (`O_NOFOLLOW | O_NONBLOCK`), and the open descriptor must be a regular
++  file of the user's, with mode `& 0o077` zero, no POSIX ACL entry beyond the three base
++  ones (one the mask disables included) and no NFSv4 ACL, on tmpfs, ext2/3/4, xfs or
++  btrfs. The type is that of the descriptor's mount, by name (its `mnt_id` in
++  `/proc/self/fdinfo`, looked up in `/proc/self/mountinfo`), not the `fstatfs` value that
++  section 12 names: Python has no `os.fstatfs`, and `ctypes` would leave a library open at
++  a closed standard descriptor. The second reads the file through that
++  descriptor and refuses it if its owner, mode, size, modification or change time differ,
++  or the path no longer names the same device and inode. A check that cannot be made
++  refuses. The writer lock that section 12 puts between the two steps is not built (#38):
++  a `decide` running at the same time is not waited for before the file is read.
+ - `pipeline/review_parser.py` is the parser: a pure function from the file's bytes and the
+   typed facts of staging, the review record and the chart of accounts to one decision for
+   each listed row, or the first error. It reads every row kind of proposal 0005 section 12
+@@ -1424,9 +1442,7 @@ without a leading zero. Accounts, IDs, dates and amounts are compared byte for b
+ - A split the user writes leaves `disposition` and `method` as `propose` wrote them;
+   `create_split` and `user_split` (proposal 0005 section 12) need a staging migration,
+   since `method` allows neither.
+-- The refusal while a batch journal exists (exit 4) comes with the journal (#38), and the
+-  privacy check of the file handed back (proposal 0005 section 12) is not built: the file
+-  is read plainly.
++- The refusal while a batch journal exists (exit 4) comes with the journal (#38).
+ 
+ ### Trial tooling (scenario 1)
+ 
+diff --git a/docs/design/architecture/14-threat-model.md b/docs/design/architecture/14-threat-model.md
+index 787a5ab..021a386 100644
+--- a/docs/design/architecture/14-threat-model.md
++++ b/docs/design/architecture/14-threat-model.md
+@@ -176,3 +176,9 @@ driver hands over.
+   local file system type; proposal 0005 §12)
+   but cannot see where it was kept or whether it is removed: a driver that
+   keeps it in a synced folder leaks it. Residual, the driver's duty.
++  The hand-back check is built for `decide`: the refusals of access by mode or
++  ACL, of another owner, of a symbolic link, a FIFO or another non-regular file,
++  of an unlisted file-system type, of a file changed or replaced between the
++  check and the read, and of a file the check cannot be made of, are tested in
++  `tests/test_review_file_privacy.py`. No writer lock is taken between the check
++  and the read until #38.
+diff --git a/src/autobook/cli.py b/src/autobook/cli.py
+index afd72e2..2963ea8 100644
+--- a/src/autobook/cli.py
++++ b/src/autobook/cli.py
+@@ -4,8 +4,9 @@ Built so far: ``autobook export``, which prints the reader's ``coa`` and
+ ``corpus`` contracts and is read-only, ``autobook propose``, which admits OFX
+ statements into the staging store (:mod:`autobook.pipeline.admission`), ``autobook
+ review-file``, which writes the review file of the pending queue and records the review
+-in staging (:mod:`autobook.pipeline.review_file`), ``autobook decide``, which parses a
+-saved review file and records its decisions to staging (:mod:`autobook.pipeline.decide`),
++in staging (:mod:`autobook.pipeline.review_file`), ``autobook decide``, which checks that
++a saved review file is private (:mod:`autobook.pipeline.handback`), parses it and records
++its decisions to staging (:mod:`autobook.pipeline.decide`),
+ and ``autobook trial backtest``, the rolling-origin backtest of an exported corpus
+ (:mod:`autobook.pipeline.trial`), which reads two contract files and writes one report
+ file. ``export``, ``propose`` and ``decide`` reach the ledger only through
+@@ -47,7 +48,7 @@ from autobook.contracts import (
+     coa_to_json,
+     corpus_to_json,
+ )
+-from autobook.pipeline import admission, decide, review_file, review_parser
++from autobook.pipeline import admission, decide, handback, review_file, review_parser
+ 
+ __all__ = ["main"]
+ 
+@@ -65,8 +66,8 @@ _EXIT_USAGE: Final = 2
+ # not of a current review (section 10.3). Both record nothing.
+ _EXIT_GATE: Final = 3
+ 
+-# "The review file did not parse" (section 4.3): the line number and the reason are on
+-# standard error, and nothing of the file is recorded.
++# "The review file did not parse" (section 4.3), or is not private (section 12): the line
++# number or the reason is on standard error, and nothing of the file is recorded.
+ _EXIT_REVIEW_FILE: Final = 5
+ 
+ # "A statement was rejected at admission" (section 4.3): the reason is reported per
+@@ -444,7 +445,22 @@ def _review_file() -> int:
+ # --- decide ---------------------------------------------------------------------------
+ 
+ 
+-def _decide(args: argparse.Namespace) -> int:  # noqa: PLR0911 - one per refusal
++def _decide(args: argparse.Namespace) -> int:
++    # The first step, before the configuration, the ledger and staging (proposal 0005
++    # section 12): for a file that is refused, none of them is opened.
++    try:
++        handed = handback.check(args.review_file)
++    except handback.RefusedError as exc:
++        return _fail(str(exc), _EXIT_REVIEW_FILE)
++    except OSError as exc:
++        return _fail(f"cannot read the review file: {exc.strerror or 'an I/O error'}")
++    with handed:
++        return _decide_handed(args, handed)
++
++
++def _decide_handed(  # noqa: PLR0911 - one per refusal
++    args: argparse.Namespace, handed: handback.HandedBack
++) -> int:
+     try:
+         config = configuration.load(args.config)
+     except configuration.ConfigError as exc:
+@@ -456,11 +472,10 @@ def _decide(args: argparse.Namespace) -> int:  # noqa: PLR0911 - one per refusal
+         except _Refused as exc:
+             return _fail(str(exc))
+         try:
+-            # A plain read, no longer than the parser needs to refuse the file.
+-            with open(args.review_file, "rb") as handed_back:
+-                data = handed_back.read(review_parser.MAX_FILE_BYTES + 1)
+-        except OSError as exc:
+-            return _fail(f"cannot read the review file: {exc.strerror or 'an I/O error'}")
++            # The second step, no longer than the parser needs to refuse the file.
++            data = handback.read(handed, review_parser.MAX_FILE_BYTES + 1)
++        except handback.RefusedError as exc:
++            return _fail(str(exc), _EXIT_REVIEW_FILE)
+         try:
+             notices = _decided(data, coa, check=args.check)
+         except review_parser.StaleReviewError as exc:
+@@ -740,8 +755,9 @@ def main(argv: Sequence[str] | None = None) -> int:
+     configuration, staging or ledger-load failure (for ``trial backtest``, a refusal,
+     with no report written), 3 when ``propose`` is refused for a
+     changed periodless setting or ``decide`` for a review file that is not of a current
+-    review, 5 when ``decide`` cannot parse the review file, 7 when ``propose`` rejected a
+-    statement, 130 when interrupted (Ctrl-C, :func:`_interrupted`).
++    review, 5 when ``decide`` cannot parse the review file or refuses it as not private,
++    7 when ``propose`` rejected a statement, 130 when interrupted (Ctrl-C,
++    :func:`_interrupted`).
+     Arguments argparse refuses raise ``SystemExit(2)``. For ``export``, ``propose``,
+     ``review-file`` and ``decide``, descriptor 1 is left pointing at standard error, or at
+     os.devnull if that is closed (:func:`_stdout_kept`); ``trial`` writes no standard
+diff --git a/src/autobook/pipeline/handback.py b/src/autobook/pipeline/handback.py
+new file mode 100644
+index 0000000..7486f59
+--- /dev/null
++++ b/src/autobook/pipeline/handback.py
+@@ -0,0 +1,211 @@
++"""The check of the review file handed back (proposal 0005 section 12).
++
++Saving the review file is the approval, so ``decide`` believes only bytes that were, from
++the first check to the end of the read, in a regular file owned by the user running
++Autobook, with no group, other or ACL access, on a local file system whose permissions the
++mode and the ACL describe. Two steps:
++
++- :func:`check`, the command's first step: ``lstat`` the path, open it once and check
++  the open descriptor;
++- :func:`read`, where the file is parsed: read it through that same descriptor, then
++  confirm that it is still the file that was checked.
++
++A file whose check cannot be made is refused, never parsed unchecked. Linux only, and the
++standard library only.
++"""
++
++from __future__ import annotations
++
++import errno
++import fcntl
++import os
++import stat
++import struct
++from dataclasses import dataclass
++from pathlib import Path
++from types import TracebackType
++from typing import Final
++
++__all__ = ["HandedBack", "RefusedError", "check", "read"]
++
++# The accepted file systems, as the kernel names them; tmpfs is what $XDG_RUNTIME_DIR is.
++# Any other, a network, FUSE or overlay mount included, is refused.
++_ACCEPTED_TYPES: Final = frozenset({"tmpfs", "ext2", "ext3", "ext4", "xfs", "btrfs"})
++
++_STDERR: Final = 2  # the highest standard descriptor
++
++_ACCESS_ACL: Final = "system.posix_acl_access"
++_NFS4_ACL: Final = "system.nfs4_acl"
++
++# The access ACL as the extended attribute holds it (linux/posix_acl_xattr.h): a version,
++# then entries of tag, permissions and ID. The owner's, the group's and others' entries
++# say what the mode says; every other one grants, or could grant, access beyond it.
++_ACL_HEADER: Final = struct.pack("<I", 2)
++_ACL_ENTRY: Final = struct.Struct("<HHI")
++_BASE_TAGS: Final = frozenset({0x01, 0x04, 0x20})  # ACL_USER_OBJ, _GROUP_OBJ, _OTHER
++
++
++class RefusedError(Exception):
++    """The file is not one Autobook believes; the text names why, never its content."""
++
++    def __init__(self, reason: str) -> None:
++        super().__init__(f"the review file is refused: {reason}; nothing was recorded")
++
++
++@dataclass(frozen=True)
++class HandedBack:
++    """A review file that passed :func:`check`: open until the ``with`` block ends."""
++
++    path: Path
++    descriptor: int
++    checked: os.stat_result  # of the descriptor, at the first check
++
++    def __enter__(self) -> HandedBack:
++        return self
++
++    def __exit__(
++        self,
++        kind: type[BaseException] | None,
++        value: BaseException | None,
++        traceback: TracebackType | None,
++    ) -> None:
++        os.close(self.descriptor)
++
++
++def owner_of(info: os.stat_result) -> int:
++    """The user who owns the file; a function so that a test can name another one."""
++    return info.st_uid
++
++
++def filesystem_type(descriptor: int) -> str:
++    """The type of the file system the open file is on, found through the descriptor: the
++    ID of its mount (``/proc/self/fdinfo``), then that mount's line in
++    ``/proc/self/mountinfo``.
++
++    Python has no ``os.fstatfs``, and calling the C library's means importing
++    ``ctypes``, which leaves a library open at a standard descriptor that is closed. The
++    device number would not do instead: btrfs gives a file another than its mount's.
++    """
++    info = Path(f"/proc/self/fdinfo/{descriptor}").read_bytes()
++    mounts = [line.split()[1] for line in info.splitlines() if line.startswith(b"mnt_id:")]
++    for line in Path("/proc/self/mountinfo").read_bytes().splitlines():
++        # `ID parent major:minor root point options [tags] - type source options`, with
++        # the spaces inside a field escaped.
++        if line.split(b" ", 1)[0] in mounts:
++            return os.fsdecode(line.partition(b" - ")[2].split(b" ", 1)[0])
++    raise OSError(errno.ENOENT, "its mount is not listed")
++
++
++def check(path: Path) -> HandedBack:
++    """Open ``path`` if it is a private regular file of the user's; the first step.
++
++    Raises :class:`RefusedError` for any other file and for one that cannot be checked,
++    and :class:`OSError` where ``lstat`` finds no file to check, a missing one above all.
++    """
++    # Before the open, so that a device is never opened.
++    _require_regular(os.lstat(path))
++    try:
++        descriptor = _open(path)
++    except OSError as exc:
++        if exc.errno == errno.ELOOP:  # a link put there since the `lstat`
++            raise RefusedError("it is a symbolic link") from None
++        raise RefusedError(f"it cannot be opened: {_why(exc)}") from None
++    try:
++        return HandedBack(path, descriptor, _checked(descriptor))
++    except BaseException as exc:
++        os.close(descriptor)
++        if isinstance(exc, OSError):
++            raise RefusedError(f"it cannot be checked: {_why(exc)}") from None
++        raise
++
++
++def read(handed: HandedBack, limit: int) -> bytes:
++    """The content of the checked file, at most ``limit`` bytes of it; the second step.
++
++    It is read through the descriptor :func:`check` opened, never by the path again.
++    Raises :class:`RefusedError` if the file changed since that check, if the path no
++    longer names it, or if that cannot be told.
++    """
++    try:
++        data = _read_up_to(handed.descriptor, limit)
++        now = os.fstat(handed.descriptor)
++        named = os.lstat(handed.path)
++    except OSError as exc:
++        raise RefusedError(f"it cannot be checked again: {_why(exc)}") from None
++    # The owner was the user at the first check, or there would be no `handed`.
++    if owner_of(now) != os.getuid() or _state(now) != _state(handed.checked):
++        raise RefusedError("it changed after it was checked")
++    if (named.st_dev, named.st_ino) != (now.st_dev, now.st_ino):
++        raise RefusedError("it was replaced after it was checked")
++    return data
++
++
++def _require_regular(info: os.stat_result) -> None:
++    if stat.S_ISLNK(info.st_mode):
++        raise RefusedError("it is a symbolic link")
++    if not stat.S_ISREG(info.st_mode):
++        raise RefusedError("it is not a regular file")
++
++
++def _open(path: Path) -> int:
++    # O_NONBLOCK: a FIFO put there since the `lstat` cannot block.
++    lowest = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
++    if lowest > _STDERR:
++        return lowest
++    # A command started with a standard descriptor closed gets that number here, and
++    # `decide` points descriptor 1 elsewhere afterwards: keep the file above them.
++    try:
++        return fcntl.fcntl(lowest, fcntl.F_DUPFD_CLOEXEC, 3)
++    finally:
++        os.close(lowest)
++
++
++def _checked(descriptor: int) -> os.stat_result:
++    info = os.fstat(descriptor)
++    _require_regular(info)
++    if owner_of(info) != os.getuid():
++        raise RefusedError("it is owned by another user")
++    mode = stat.S_IMODE(info.st_mode)
++    if mode & 0o077:
++        raise RefusedError(f"group or others have access to it (mode {mode:04o}, not 0600)")
++    if _has_acl(descriptor):
++        raise RefusedError("it has an access control list (ACL)")
++    if filesystem_type(descriptor) not in _ACCEPTED_TYPES:
++        raise RefusedError("its file system is not tmpfs, ext2, ext3, ext4, xfs or btrfs")
++    return info
++
++
++def _has_acl(descriptor: int) -> bool:
++    """Whether the file has an ACL entry beyond the mode bits, one the mask disables
++    included. Other extended attributes, such as a security label, do not count."""
++    if _NFS4_ACL in os.listxattr(descriptor):
++        return True
++    try:
++        value = os.getxattr(descriptor, _ACCESS_ACL)
++    except OSError as exc:
++        if exc.errno == errno.ENODATA:  # no such attribute
++            return False
++        raise
++    header, entries = value[: len(_ACL_HEADER)], value[len(_ACL_HEADER) :]
++    if header != _ACL_HEADER or len(entries) % _ACL_ENTRY.size:
++        return True  # not the form known here, so not shown to grant nothing
++    return any(tag not in _BASE_TAGS for tag, _, _ in _ACL_ENTRY.iter_unpack(entries))
++
++
++def _read_up_to(descriptor: int, limit: int) -> bytes:
++    data = bytearray()
++    while len(data) < limit:
++        chunk = os.read(descriptor, min(limit - len(data), 1 << 16))
++        if not chunk:
++            break
++        data += chunk
++    return bytes(data)
++
++
++def _state(info: os.stat_result) -> tuple[int, int, int, int]:
++    """What, with the owner, must be the same before and after the read."""
++    return (info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
++
++
++def _why(exc: OSError) -> str:
++    return exc.strerror or "an I/O error"
+diff --git a/tests/test_decide.py b/tests/test_decide.py
+index 5cba0c8..c053812 100644
+--- a/tests/test_decide.py
++++ b/tests/test_decide.py
+@@ -160,6 +160,7 @@ class World:
+         """``autobook decide`` on ``saved``: its exit code and standard error."""
+         path = self.root / "saved.review"
+         path.write_bytes(saved.encode() if isinstance(saved, str) else saved)
++        path.chmod(0o600)  # as a driver hands it back; the umask would not
+         cli = importlib.import_module("autobook.cli")
+         try:
+             code = cli.main(
+diff --git a/tests/test_review_file_privacy.py b/tests/test_review_file_privacy.py
+new file mode 100644
+index 0000000..867161c
+--- /dev/null
++++ b/tests/test_review_file_privacy.py
+@@ -0,0 +1,474 @@
++"""``decide`` believes a review file only if it is private to the user.
++
++Proposal 0005 section 12, the two checks of the file handed back, and the threat model's
++hand-back paragraph (chapter 14). Each refused file is one that would otherwise be
++accepted: an approving review over a staged row, in the world of ``tests/test_decide.py``.
++A refusal is exit 5, records nothing, never parses the file and quotes nothing of it.
++Everything is invented.
++
++The owner and the file-system type are injected, since a test can neither give a file
++away nor mount. The names this adds are imported inside test bodies, never at module
++level, so that a missing one fails a test and not the collection.
++"""
++
++from __future__ import annotations
++
++import contextlib
++import errno
++import importlib
++import os
++import signal
++import stat
++import struct
++import time
++from collections.abc import Callable, Iterator
++from pathlib import Path
++from typing import Any
++
++import pytest
++
++from tests import test_decide as base
++
++ACCESS_ACL = "system.posix_acl_access"
++USER_OBJ, USER, GROUP_OBJ, GROUP, MASK, OTHER = 0x01, 0x02, 0x04, 0x08, 0x10, 0x20
++NO_ID = 0xFFFFFFFF
++
++# File-system types, as /proc/self/mountinfo names them.
++ACCEPTED_TYPES = ["tmpfs", "ext2", "ext3", "ext4", "xfs", "btrfs"]
++REFUSED_TYPES = ["nfs4", "cifs", "overlay", "fuse.sshfs", "fuseblk", "zfs", "ramfs"]
++
++
++descriptor_1_restored = base.descriptor_1_restored
++
++
++@pytest.fixture
++def world(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
++) -> base.World:
++    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
++    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
++    return base.World(tmp_path, capsys)
++
++
++class Handed:
++    """A review file that approves one staged row, saved as a driver hands it back."""
++
++    def __init__(self, world: base.World) -> None:
++        self.world = world
++        self.proposal = world.stage(proposed_account=base.FOOD, name=base.NAME)
++        text = world.review()
++        self.text = base._edit(text, base._id(text, self.proposal), status="a")
++        self.path = self.write(world.root / "inbox" / "saved.review")
++
++    def write(self, path: Path, text: str | None = None) -> Path:
++        path.parent.mkdir(exist_ok=True)
++        path.write_text(self.text if text is None else text, encoding="utf-8")
++        path.chmod(0o600)
++        return path
++
++    def decide(self, *options: str, config: Path | None = None) -> tuple[int, str]:
++        cli = importlib.import_module("autobook.cli")
++        config = self.world.config if config is None else config
++        code = cli.main(["decide", "--from", str(self.path), "--config", str(config), *options])
++        out, err = self.world.capsys.readouterr()
++        assert out == ""
++        return code, err
++
++    def accepted(self) -> None:
++        assert self.decide() == (0, "")
++        assert self.world.row(self.proposal)["status"] == "approved"
++
++    def refused(self, reason: str, *options: str) -> None:
++        before = self.world.digest()
++
++        def parsed(*_: object) -> str:
++            pytest.fail("the refused file was parsed")
++
++        with pytest.MonkeyPatch.context() as patch:
++            parser = importlib.import_module("autobook.pipeline.review_parser")
++            patch.setattr(parser, "read_review_id", parsed)
++            code, err = self.decide(*options)
++        assert (code, self.world.digest()) == (5, before), err
++        assert "the review file is refused: " in err
++        assert reason in err
++        assert "nothing was recorded" in err
++        assert not [secret for secret in (base.MEMO, base.NAME) if secret in err], err
++
++
++@pytest.fixture
++def handed(world: base.World) -> Handed:
++    return Handed(world)
++
++
++def _handback() -> Any:
++    return importlib.import_module("autobook.pipeline.handback")
++
++
++def _acl(*entries: tuple[int, int, int]) -> bytes:
++    """``system.posix_acl_access`` as the kernel takes it: ``(tag, permissions, ID)``."""
++    return struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *entry) for entry in entries)
++
++
++def _named_acl(tag: int, permissions: int) -> bytes:
++    """An ACL with one named user or group, disabled by a mask of 0, so the mode of the
++    file stays 0600."""
++    named = (tag, permissions, (os.getuid() if tag == USER else os.getgid()) + 1)
++    return _acl(
++        *sorted(
++            [
++                (USER_OBJ, 6, NO_ID),
++                named,
++                (GROUP_OBJ, 0, NO_ID),
++                (MASK, 0, NO_ID),
++                (OTHER, 0, NO_ID),
++            ]
++        )
++    )
++
++
++@contextlib.contextmanager
++def _returns_in_time() -> Iterator[None]:
++    """Fail, rather than hang, if what runs inside blocks on a FIFO."""
++
++    def late(*_: object) -> None:
++        pytest.fail("blocked on a FIFO")
++
++    previous = signal.signal(signal.SIGALRM, late)
++    signal.setitimer(signal.ITIMER_REAL, 20)
++    try:
++        yield
++    finally:
++        signal.setitimer(signal.ITIMER_REAL, 0)
++        signal.signal(signal.SIGALRM, previous)
++
++
++# --- accepted -----------------------------------------------------------------------------
++
++
++def test_a_private_file_is_accepted_and_recorded(handed: Handed) -> None:
++    assert stat.S_IMODE(handed.path.stat().st_mode) == 0o600
++    handed.accepted()
++
++
++def test_another_extended_attribute_is_allowed(handed: Handed) -> None:
++    os.setxattr(handed.path, "user.autobook_test", b"label")
++    handed.accepted()
++
++
++def test_an_acl_of_the_three_base_entries_says_only_what_the_mode_says(
++    handed: Handed, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    # The kernel keeps such an ACL as mode bits alone, so it is injected.
++    real = os.getxattr
++    base_only = _acl((USER_OBJ, 6, NO_ID), (GROUP_OBJ, 0, NO_ID), (OTHER, 0, NO_ID))
++
++    def getxattr(target: Any, attribute: str) -> bytes:
++        return base_only if attribute == ACCESS_ACL else real(target, attribute)
++
++    monkeypatch.setattr(os, "getxattr", getxattr)
++    handed.accepted()
++
++
++@pytest.mark.parametrize("found", ACCEPTED_TYPES)
++def test_the_listed_file_system_types_are_accepted(
++    handed: Handed, monkeypatch: pytest.MonkeyPatch, found: str
++) -> None:
++    monkeypatch.setattr(_handback(), "filesystem_type", lambda descriptor: found)
++    handed.accepted()
++
++
++def test_the_type_looked_up_is_that_of_the_open_files_file_system() -> None:
++    descriptor = os.open("/proc/self/status", os.O_RDONLY)
++    try:
++        assert _handback().filesystem_type(descriptor) == "proc"
++    finally:
++        os.close(descriptor)
++
++
++@pytest.mark.parametrize("closed", [1, 2], ids=["standard output", "standard error"])
++def test_a_command_started_with_a_standard_descriptor_closed_reads_the_file(
++    handed: Handed, closed: int
++) -> None:
++    saved = os.dup(closed)
++    try:
++        os.close(closed)  # `>&-` or `2>&-`
++        handed.accepted()
++    finally:
++        os.dup2(saved, closed)
++        os.close(saved)
++
++
++# --- refused by the first check -----------------------------------------------------------
++
++
++@pytest.mark.parametrize("options", [(), ("--check",)], ids=["decide", "decide --check"])
++@pytest.mark.parametrize("mode", [0o640, 0o620, 0o604, 0o601], ids=oct)
++def test_a_file_group_or_others_can_reach_is_refused(
++    handed: Handed, mode: int, options: tuple[str, ...]
++) -> None:
++    handed.path.chmod(mode)
++    handed.refused(f"mode {mode:04o}", *options)
++
++
++def test_a_file_of_another_user_is_refused(
++    handed: Handed, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    monkeypatch.setattr(_handback(), "owner_of", lambda info: os.getuid() + 1)
++    handed.refused("owned by another user")
++
++
++@pytest.mark.parametrize(
++    ("tag", "permissions"),
++    [(USER, 6), (USER, 0), (GROUP, 6)],
++    ids=["named user, masked", "named user, no permission", "named group, masked"],
++)
++def test_a_file_with_an_acl_entry_is_refused_though_its_mode_is_0600(
++    handed: Handed, tag: int, permissions: int
++) -> None:
++    os.setxattr(handed.path, ACCESS_ACL, _named_acl(tag, permissions))
++    assert stat.S_IMODE(handed.path.stat().st_mode) == 0o600
++    handed.refused("access control list")
++
++
++def test_a_file_with_an_nfs4_acl_is_refused(
++    handed: Handed, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    monkeypatch.setattr(os, "listxattr", lambda target: ["system.nfs4_acl"])
++    handed.refused("access control list")
++
++
++def test_an_acl_in_an_unknown_form_is_refused(
++    handed: Handed, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    monkeypatch.setattr(os, "getxattr", lambda target, attribute: b"\x03\0\0\0")
++    handed.refused("access control list")
++
++
++def test_a_symbolic_link_to_a_private_file_is_refused(handed: Handed) -> None:
++    target = handed.path.rename(handed.path.with_name("target"))
++    handed.path.symlink_to(target)
++    handed.refused("symbolic link")
++
++
++def test_a_fifo_is_refused_without_blocking(handed: Handed) -> None:
++    handed.path.unlink()
++    os.mkfifo(handed.path, 0o600)
++    with _returns_in_time():
++        handed.refused("not a regular file")
++
++
++@pytest.mark.parametrize("path", ["inbox", "/dev/null"], ids=["directory", "device"])
++def test_anything_but_a_regular_file_is_refused_unopened(
++    handed: Handed, monkeypatch: pytest.MonkeyPatch, path: str
++) -> None:
++    handed.path = handed.world.root / path  # an absolute path stands as it is
++    real = os.open
++
++    def opened(target: Any, flags: int, *rest: Any, **more: Any) -> int:
++        assert Path(os.fsdecode(target)) != handed.path, "it was opened"
++        return real(target, flags, *rest, **more)
++
++    monkeypatch.setattr(os, "open", opened)
++    handed.refused("not a regular file")
++
++
++@pytest.mark.parametrize("found", REFUSED_TYPES)
++def test_a_file_on_another_file_system_type_is_refused(
++    handed: Handed, monkeypatch: pytest.MonkeyPatch, found: str
++) -> None:
++    monkeypatch.setattr(_handback(), "filesystem_type", lambda descriptor: found)
++    handed.refused("its file system is not")
++
++
++def test_a_file_whose_file_system_type_cannot_be_looked_up_is_refused(
++    handed: Handed, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    def failing(descriptor: int) -> str:
++        raise OSError(errno.ENOSYS, os.strerror(errno.ENOSYS))
++
++    monkeypatch.setattr(_handback(), "filesystem_type", failing)
++    handed.refused("cannot be checked")
++
++
++# ENOTSUP is EOPNOTSUPP on Linux.
++@pytest.mark.parametrize("number", [errno.EOPNOTSUPP, errno.EIO], ids=errno.errorcode.get)
++def test_a_file_whose_acl_cannot_be_read_is_refused(
++    handed: Handed, monkeypatch: pytest.MonkeyPatch, number: int
++) -> None:
++    real = os.getxattr
++
++    def failing(target: Any, attribute: str) -> bytes:
++        if attribute == ACCESS_ACL:
++            raise OSError(number, os.strerror(number))
++        return real(target, attribute)
++
++    monkeypatch.setattr(os, "getxattr", failing)
++    handed.refused("cannot be checked")
++
++
++def test_a_file_that_cannot_be_opened_is_refused(
++    handed: Handed, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    real = os.open
++
++    def denied(target: Any, flags: int, *rest: Any, **more: Any) -> int:
++        if Path(os.fsdecode(target)) == handed.path:
++            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
++        return real(target, flags, *rest, **more)
++
++    monkeypatch.setattr(os, "open", denied)
++    handed.refused("cannot be opened")
++
++
++@pytest.mark.parametrize("put", ["symbolic link", "not a regular file"])
++def test_what_replaces_the_file_between_the_lstat_and_the_open_is_refused(
++    handed: Handed, put: str
++) -> None:
++    handback = _handback()
++    regular = handed.path.lstat()
++    if put == "symbolic link":
++        target = handed.path.rename(handed.path.with_name("target"))
++        handed.path.symlink_to(target)
++    else:
++        handed.path.unlink()
++        os.mkfifo(handed.path, 0o600)
++    with _returns_in_time(), pytest.MonkeyPatch.context() as patch:
++        patch.setattr(os, "lstat", lambda path: regular)  # what was there before
++        with pytest.raises(handback.RefusedError, match=put):
++            handback.check(handed.path)
++
++
++@pytest.mark.parametrize("config", ["ledger and store absent", "no configuration"])
++def test_a_refused_file_opens_no_store_and_reads_no_ledger(
++    handed: Handed, monkeypatch: pytest.MonkeyPatch, config: str
++) -> None:
++    root = handed.world.root
++    absent = root / "absent.toml"
++    if config == "ledger and store absent":
++        text = handed.world.config.read_text(encoding="utf-8")
++        absent.write_text(text.replace("ledger.beancount", "no-ledger.beancount"), "utf-8")
++    monkeypatch.setenv("XDG_DATA_HOME", str(root / "no-store"))
++    handed.path.chmod(0o640)
++
++    code, err = handed.decide(config=absent)
++
++    assert code == 5, err
++    assert "the review file is refused: " in err
++    assert "mode 0640" in err
++    assert not (root / "no-store").exists()
++
++
++# --- refused by the second check ----------------------------------------------------------
++
++
++def _rewritten(handed: Handed) -> None:
++    with handed.path.open("a", encoding="utf-8") as file:
++        file.write("# one more line\n")
++
++
++def _moved_in_time(handed: Handed) -> None:
++    info = handed.path.stat()
++    os.utime(handed.path, ns=(info.st_atime_ns, info.st_mtime_ns - 1_000_000_000))
++
++
++def _rewritten_in_place(handed: Handed) -> None:
++    """The same length, and the modification time put back: the change time tells."""
++    info = handed.path.stat()
++    time.sleep(0.05)  # past the file system's timestamp granularity
++    handed.path.write_text(handed.text.swapcase(), encoding="utf-8")
++    os.utime(handed.path, ns=(info.st_atime_ns, info.st_mtime_ns))
++
++
++def _opened_up(handed: Handed) -> None:
++    handed.path.chmod(0o640)
++
++
++def _given_an_acl(handed: Handed) -> None:
++    time.sleep(0.05)
++    os.setxattr(handed.path, ACCESS_ACL, _named_acl(USER, 6))
++
++
++def _renamed_over(handed: Handed) -> None:
++    handed.write(handed.path.with_name("other")).rename(handed.path)
++
++
++def _directory_swapped(handed: Handed) -> None:
++    """Another file at the path, and the one opened not touched at all."""
++    handed.path.parent.rename(handed.world.root / "old")
++    handed.write(handed.path)
++
++
++def _linked_to_itself(handed: Handed) -> None:
++    """The path now a link to the very file opened: the lookup follows no link."""
++    handed.path.parent.rename(handed.world.root / "old")
++    handed.path.parent.mkdir()
++    handed.path.symlink_to(handed.world.root / "old" / handed.path.name)
++
++
++def _removed(handed: Handed) -> None:
++    handed.path.unlink()
++
++
++CHANGES: dict[Callable[[Handed], None], str] = {
++    _rewritten: "changed after",
++    _moved_in_time: "changed after",
++    _rewritten_in_place: "changed after",
++    _opened_up: "changed after",
++    _given_an_acl: "changed after",
++    _renamed_over: "after it was checked",  # its change time and its inode both tell
++    _directory_swapped: "replaced after",
++    _linked_to_itself: "replaced after",
++    _removed: "cannot be checked again",
++}
++
++
++def test_the_two_steps_read_an_unchanged_file(handed: Handed) -> None:
++    handback = _handback()
++    content = handed.path.read_bytes()
++    with handback.check(handed.path) as checked:
++        assert handback.read(checked, len(content) + 1) == content
++    with handback.check(handed.path) as checked:
++        assert handback.read(checked, 7) == content[:7]
++    with pytest.raises(OSError, match="Bad file descriptor"):
++        os.fstat(checked.descriptor)  # closed with the block
++
++
++@pytest.mark.parametrize("change", CHANGES, ids=lambda change: change.__name__[1:])
++def test_a_file_changed_or_replaced_between_the_steps_is_refused(
++    handed: Handed, change: Callable[[Handed], None]
++) -> None:
++    handback = _handback()
++    with handback.check(handed.path) as checked:
++        change(handed)
++        with pytest.raises(handback.RefusedError, match=CHANGES[change]):
++            handback.read(checked, 1 << 20)
++
++
++def test_a_file_whose_owner_changed_between_the_steps_is_refused(
++    handed: Handed, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    handback = _handback()
++    with handback.check(handed.path) as checked:
++        monkeypatch.setattr(handback, "owner_of", lambda info: os.getuid() + 1)
++        with pytest.raises(handback.RefusedError, match="changed after"):
++            handback.read(checked, 1 << 20)
++
++
++def test_decide_refuses_a_file_replaced_while_it_loads_the_ledger(
++    handed: Handed, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    reader = importlib.import_module("autobook.book.reader")
++    real = reader.read
++
++    def load(*args: Any, **kwargs: Any) -> Any:
++        _renamed_over(handed)  # between the check and the read
++        return real(*args, **kwargs)
++
++    monkeypatch.setattr(reader, "read", load)
++    before = handed.world.digest()
++
++    code, err = handed.decide()
++
++    assert (code, handed.world.digest()) == (5, before), err
++    assert "the review file is refused: " in err
++    assert "nothing was recorded" in err
+diff --git a/tests/test_skeleton.py b/tests/test_skeleton.py
+index 4ecb940..058152e 100644
+--- a/tests/test_skeleton.py
++++ b/tests/test_skeleton.py
+@@ -25,6 +25,7 @@ IMPLEMENTED = {
+     "autobook.pipeline.bill_matcher",
+     "autobook.pipeline.classifier",
+     "autobook.pipeline.decide",
++    "autobook.pipeline.handback",
+     "autobook.pipeline.mining",
+     "autobook.pipeline.normaliser",
+     "autobook.pipeline.paperless",

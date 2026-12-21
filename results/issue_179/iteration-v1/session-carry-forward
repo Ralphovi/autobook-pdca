@@ -1,0 +1,7 @@
+Not split: production code is ~72 KB (src/ only), under the 150 KB production-code split threshold; the 100 KB size backstop is waived by the human. Rebuild the same slice and fix:
+1. Bind held-out score columns, header bars (min-precision/min-held-out) and cutoff to what `trial mine` measured (e.g. a check column) so an edit exits 5 — or take the bars on the accept command line per criterion (4). Add edited-score and edited-header refusal tests.
+2. Re-acceptance of a stale rule must restore `auto` from the new numbers, including a rule first accepted below the bar; add a test that starts from `auto = false`.
+3. Staleness count must never go down: withdrawing a correction (decide.py clears human_correction) must not mask a later one. Record the corrected-row set at acceptance or keep a monotonic counter; add a red→green withdraw case.
+4. Refuse ledger paths: `rules accept` rules path and `trial mine --out` must refuse the owned ledger and any file included by the main ledger.
+5. Close the rules-file append race: re-verify content and privacy mode on the write descriptor itself; an intervening save must refuse (exit 4, nothing recorded); a 0644 replacement must never receive the rule.
+6. After a full write, an fsync/_names failure must not report "nothing was recorded" — mark the plan appended once the write returns, or say "may have been appended".

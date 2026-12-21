@@ -1,0 +1,19 @@
+# Advisory security review: review-file-unverified-decide-and-g1 (issue_210)
+
+**Attacker-reachable inputs this diff touches:** none in code. The patch changes only `docs/design/specs/review-file/v1.md`, a design spec. It specifies how `decide` will treat input #5 of the threat model (*the review file as handed back*, `.oss-scanner/threat_model.md:503`) on `unverified` rows. No parser, writer or staging code changes, and the T2 gate log confirms "no security-relevant path touched". So I reviewed the spec's rules against the threat model's *What must hold* list and its severity scale. If they were built as written, could they cause a rated harm?
+
+## Findings
+
+No rated finding.
+
+## What I checked
+
+- **Ledger writes / Critical "entry written the user did not approve".** Every new `unverified` cell in the decide table (diff lines 62–78) ends in one of three ways: `no-op`, `exit 5`, or a record that is staging-only and says "nothing written to the ledger". The R6 paragraph (spec, R6 `unverified` rows) says outright that every decision on such a row is never part of the write batch, which follows 0005 §10.3. Cases C44–C48 and C170–C186 each require the ledger to stay byte-identical. No cell lets an `unverified` row reach the write batch. No finding.
+- **Review-file edits that change what is applied.** On an `unverified` row, any typed-over account now counts as an edit (`Edited` = `yes`), even where no search changes. Every decision except `x` is then refused (exit 5), and with `x` the edit is discarded (C174–C176). That is stricter than the rule for other rows, so a typed-over destination cannot slip in as a reapproval. No finding.
+- **Double-booking / claims.** `reject` releases the row's claims but leaves the entry as the user's. A later line's screen therefore still finds that entry as a candidate, so no create is enabled twice. The rebind cell (diff line 76) keeps the old claim as a hard hold, which preserves the per-source-account pause. `m` on an `unverified` create is refused, so a row is never both matched and created (C13, question 34). A different candidate under a held match exits 5 (C177, C184, C185), which matches the threat model's rule of exactly one recorded entry. No finding.
+- **G1 group rejection (diff lines 86–153).** G1 rejects rows the file did not mark `x`, including rows the review does not list (C47, W). It only ever turns a `no-op` into `rejected`, a staging-only change with no ledger effect, and `decide` reports every row it adds. Where 0005 is unclear (a hold in one direction only, an edited entry, an entry that can no longer be located, a link across batches), G1 refuses the file instead of guessing. That fails safe. One side effect worth knowing about: a row G1 rejects becomes relinquished, so later undo and recovery will never remove its entry (`threat_model.md:439-440`). That keeps the ledger unchanged, which is not a harm on the threat model's scale, and it is what 0005 §10.3 asks for. No finding.
+- **Memo text shaping rows.** E4's row and candidate lines use fixed-column IDs from the parser. Nothing in the new rules depends on payee or narration text, so memo text cannot forge or shift a row. No finding.
+- **Synthetic data / privacy.** E4 and the new cases use made-up names ("MUSTERMARKT", "Zeta Markt", "Muster ETF"), made-up account names and made-up IDs. There are no IBANs, real memos, documents or credentials. Nothing touches the model adapter or the paperless surface. No finding.
+- **Test coverage of the attacker-reachable case.** There is no code, so there is no test to judge (C4-verify is `unverifiable` because the patch is documentation only). The spec's own conformance cases cover the hostile edits as well as the friendly path: typed-over accounts (C171, C174–C176), contradictory `x` plus `a` (C170), stale reviews (C48, C179), and edited or duplicated entries (C172, C180–C183). No finding.
+
+<!-- pdca:leaf-complete -->

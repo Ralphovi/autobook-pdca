@@ -1,0 +1,19 @@
+feat(book): add the `existing` contract for matching ledger entries
+
+The pipeline may not import beancount, so it could not see what the ledger
+already holds, and had no way to match a statement line to an existing
+entry instead of creating a second one.
+
+The ledger reader now answers a typed request with version 1 of `existing`:
+the Autobook IDs in the ledger, the entries that match each searched
+account, currency, amount and date window, and Autobook's own movements in
+each screen window. It is built from the one clean load, reads no file
+again and writes nothing. Nothing in the pipeline uses it yet.
+
+The content hash now also covers a transaction a plugin adds with no flag
+or narration. Hashes of entries that have both are unchanged.
+
+A request that would carry a posting with an unbooked cost is refused, as
+is one that needs a sum the reader cannot compute exactly in 100 digits.
+
+Fixes #239

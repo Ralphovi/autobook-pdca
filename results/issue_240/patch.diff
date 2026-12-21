@@ -1,0 +1,1118 @@
+diff --git a/.oss-scanner/threat_model.md b/.oss-scanner/threat_model.md
+index cfd6108..35171d3 100644
+--- a/.oss-scanner/threat_model.md
++++ b/.oss-scanner/threat_model.md
+@@ -461,12 +461,12 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+ - **Ledger package** (`book/`; the only code that imports `beancount`): two parts.
+   - The **reader** (`book/reader`, built; `autobook export` in `cli.py`, built) loads
+     the ledger and never writes: it emits the chart of accounts, the corpus and
+-    `existing`, which carries ledger payee and narration to the pipeline, in process,
+-    and hashes every file it loaded. It calls Beancount's uncached loader, so no pickle
+-    cache is read, written or removed. Before the load it reads every file the load will
+-    parse, once, and refuses an encrypted file, anything but a regular file, and
+-    `insert_pythonpath` outside the main file; Beancount parses the bytes it read.
+-    Loads run one at a time.
++    `existing`, whose IDs, candidates and `settlement` section carry ledger payee and
++    narration to the pipeline, in process, and hashes every file it loaded. It calls
++    Beancount's uncached loader, so no pickle cache is read, written or removed. Before
++    the load it reads every file the load will parse, once, and refuses an encrypted
++    file, anything but a regular file, and `insert_pythonpath` outside the main file;
++    Beancount parses the bytes it read. Loads run one at a time.
+   - The **entry identity** (`book/identity`, built) is a loaded transaction's content
+     hash, over its date, flag, payee, narration, tags, links and postings, never its
+     metadata or position. It is the value the design identifies a hand-written matched
+diff --git a/docs/design/architecture/05-building-block-view.md b/docs/design/architecture/05-building-block-view.md
+index d3f91e1..f5519dc 100644
+--- a/docs/design/architecture/05-building-block-view.md
++++ b/docs/design/architecture/05-building-block-view.md
+@@ -118,14 +118,19 @@ Wire shape, implemented in `autobook.contracts` for `corpus`, `coa` and
+   earlier GnuCash design (`type`, `placeholder`, `commodity`, `fraction`) and is
+   refused.
+ - `existing` is `{"contract", "version", "root_names", "files", "errors", "ids",
+-  "candidates", "screen"}`, version 1. It answers a typed request the pipeline
+-  builds: **searches** `(account, currency, amount_cents, date_from, date_to)`,
+-  one per searched leg, and **screen windows** `(account, currency, sign,
+-  date_from, date_to)`, with inclusive dates. An `amount_cents` is not zero and
+-  lies within ±2^63. `sign` is the direction of the searched account's own
+-  movement, `"debit"` out of it (negative) or `"credit"` into it (positive). A
+-  request's currency is a currency name as a ledger file spells it, and its
+-  account components contain no `:`, since the reader joins them with one.
++  "candidates", "screen", "settlement"}`, version 2. It answers a typed request
++  the pipeline builds: **searches** `(account, currency, amount_cents, date_from,
++  date_to)`, one per searched leg, **screen windows** `(account, currency, sign,
++  date_from, date_to)`, the **clearing accounts** (active and retired), the
++  **settlement accounts**, the **known currencies** and **settlement windows**
++  `(account, date_from, date_to)`, with inclusive dates. None of these has a
++  default, since a list left out would flag fewer trades. An `amount_cents` is
++  not zero and lies within ±2^63. `sign` is the direction of the searched
++  account's own movement, `"debit"` out of it (negative) or `"credit"` into it
++  (positive). A request's currency is a currency name as a ledger file spells it,
++  and its account components contain no `:`, since the reader joins them with
++  one. Version 1 had no `settlement` section and no trade-evidence flag, and is
++  refused.
+   - Every section lists transactions only, whatever their flag, including those
+     a user's plugin adds. The loader's padding transactions are in none: each
+     has the file and line of a `pad` directive.
+@@ -138,10 +143,25 @@ Wire shape, implemented in `autobook.contracts` for `corpus`, `coa` and
+     any transaction whose net movement in that account and currency equals the
+     amount and that is dated in the window, claims not considered. It has
+     `claim_key` (the `autobook-id`, else the content hash), `content_hash`,
+-    `review_fingerprint` (the same value), `entry` and `net_movements` (account,
+-    currency and amount for every account the entry has a posting in). Parsing
+-    refuses a claim key that is an ID unless `ids` lists the candidate's entry
+-    under it.
++    `review_fingerprint` (the same value), `entry`, `net_movements` (account,
++    currency and amount for every account the entry has a posting in) and
++    `trade_evidence`. Parsing refuses a claim key that is an ID unless `ids`
++    lists the candidate's entry under it.
++  - `trade_evidence` is a boolean: a cash line may not take the entry (proposal
++    0005 §18.1). It is true if any of these holds: the entry moves a clearing
++    account; it has three or more postings that move something, and one of them
++    moves a settlement account; a posting is held at cost; a posting is in a
++    commodity the ledger declares as a security (`isin:`, `ofx-secid:` or
++    `security: TRUE`, read from the same load); or a posting has a price, and its
++    units' and price's currencies are not both known currencies. A declared
++    security is no known currency, even if the request lists it as one. In every
++    case only a posting whose units are not zero counts, and `open` directives
++    are not consulted.
++  - `settlement` has one `{"window", "entries"}` per settlement window: every
++    transaction dated in the window that moves the account, at any amount, trade
++    evidence or not, claims not considered. An entry has the fields of a
++    candidate. Parsing refuses one that is dated outside the window or does not
++    move the account.
+   - `screen` has one `{"window", "occurrences"}` per screen window: each
+     transaction with a valid `autobook-id` and a non-zero net movement of that
+     sign in the window, at any amount, as `autobook_id`, `review_fingerprint`
+@@ -160,8 +180,9 @@ Wire shape, implemented in `autobook.contracts` for `corpus`, `coa` and
+   - A posting a plugin adds with an unbooked cost (a `CostSpec`; Beancount books
+     every cost a ledger file writes before any plugin runs) has no form in the
+     contract or in the content hash. The reader refuses a request that would
+-    carry such an entry, in `ids` or as a candidate, with a `TypeError`, rather
+-    than leave the entry out or guess its lot. Any other request is answered.
++    carry such an entry, in `ids`, as a candidate or in `settlement`, with a
++    `TypeError`, rather than leave the entry out or guess its lot. Any other
++    request is answered.
+   - `root_names` are the five root-name options, `files` each loaded file's
+     `path` and `sha256`, and `errors` the load's errors. The reader builds the
+     contract only from a load without errors, and from that one load: it reads no
+@@ -184,7 +205,7 @@ Wire shape, implemented in `autobook.contracts` for `corpus`, `coa` and
+ |----------|-----------|---------|-------|
+ | `corpus` | ledger package → pipeline | One row per historical transaction with exactly two postings, one of them in a configured source account, both in the same currency, neither with a cost or a price, and none in a commodity the ledger declares as a security (proposal 0005 §4.4; the wire format is unchanged, only eligibility): `(raw memo, amount_cents, sign, source_account, destination_account, post_date)`, every one with provenance `observed`. `corrected` rows never come from the ledger; the pipeline adds them from staging. | Implemented, version 1, unchanged; read from the ledger since B0 |
+ | `coa` | ledger package → pipeline | The live account list. Per account: the path (a component list); the root category (`assets`, `liabilities`, `equity`, `income`, `expenses`, whatever the ledger's root names are); the date of its `open` directive; the date of its `close` directive, or null; the currencies its `open` directive allows (empty means any). | Implemented, version 2 (B0) |
+-| `existing` | ledger package → pipeline | Autobook IDs found in the ledger, each with its file and line and the entry as loaded (idempotency). For every searched account (a source account and each transfer destination leg), the match candidates in a date window, each with its claim key (the `autobook-id` if it has one, else the content hash), its **content hash** and its review fingerprint (what approvals bind to, proposal 0005 §18.1), claim-blind (the pipeline applies claims; proposal 0005 §4.4), for the `match_existing` search; for every settlement account also its settlement-window evidence: every entry in the window moving that account, trade evidence or ordinary, at any amount, claim-blind, independent of the exact-match filter (proposal 0005 §18.1). The ledger's root-name options. Every loaded file with its SHA-256. The errors the load reported. Per candidate, its date, payee, narration and postings, its net movement per account and currency, and a **trade-evidence** flag computed by the reader (proposal 0005 §18.1).  Also, per source account and per searched destination leg into one of the user's accounts (unimported ones included), the raw, claim-blind movements for §7's amount-independent transfer screen in each line's window, in that account's own sign and currency, as a list of occurrences (each with its `autobook-id`, fingerprint and the ID's ledger-wide count; proposal 0005 §4.4).| Version 1 implemented: IDs, candidates, screen, root names, files and errors. The settlement-window evidence and the trade-evidence flag are not built yet (#240) |
++| `existing` | ledger package → pipeline | Autobook IDs found in the ledger, each with its file and line and the entry as loaded (idempotency). For every searched account (a source account and each transfer destination leg), the match candidates in a date window, each with its claim key (the `autobook-id` if it has one, else the content hash), its **content hash** and its review fingerprint (what approvals bind to, proposal 0005 §18.1), claim-blind (the pipeline applies claims; proposal 0005 §4.4), for the `match_existing` search; for every settlement account also its settlement-window evidence: every entry in the window moving that account, trade evidence or ordinary, at any amount, claim-blind, independent of the exact-match filter (proposal 0005 §18.1). The ledger's root-name options. Every loaded file with its SHA-256. The errors the load reported. Per candidate, its date, payee, narration and postings, its net movement per account and currency, and a **trade-evidence** flag computed by the reader (proposal 0005 §18.1).  Also, per source account and per searched destination leg into one of the user's accounts (unimported ones included), the raw, claim-blind movements for §7's amount-independent transfer screen in each line's window, in that account's own sign and currency, as a list of occurrences (each with its `autobook-id`, fingerprint and the ID's ledger-wide count; proposal 0005 §4.4).| Version 2 implemented: IDs, candidates with their trade-evidence flag, screen, settlement-window evidence, root names, files and errors |
+ | `apply-in` | pipeline → ledger package | Approved rows: `proposal_id`, disposition, source and destination accounts (or split specification), `amount_cents`, currency, date, narration, optional document URL, optional match hash; for a trade create its expected clearing account; for a match how it was decided and its canonical identity; and every check input apply, read-back and recovery need, all journaled: approval baselines, FX gate inputs and results, the clearing-account registry, the claims and claim fingerprints the screens rely on, the holds in force and the closing-balance inputs (proposal 0005 §4.4, which points to the `apply-in` specification for the field-by-field list). | Designed, not implemented |
+ | `positions` (S2) | ledger package → pipeline | Per investment account and commodity: units on a date, lots with cost and date, the booking method, each commodity's ISIN and any declared `ofx-secid:`. With S2, `apply-in` also carries units, commodity, cost or price and the lots reduced (proposal 0005 §4.4, §18). | Planned with S2 |
+ | `apply-out` | ledger package → pipeline | Per row `{proposal_id, entry, status}`, where `applied` is reported only after the read-back and every assertion have passed; per batch the assertion results. | Designed, not implemented |
+diff --git a/src/autobook/book/reader.py b/src/autobook/book/reader.py
+index 906eb12..8100955 100644
+--- a/src/autobook/book/reader.py
++++ b/src/autobook/book/reader.py
+@@ -92,6 +92,8 @@ from autobook.contracts import (
+     ScreenResult,
+     ScreenWindow,
+     SearchResult,
++    SettlementResult,
++    SettlementWindow,
+     decimal_cents,
+ )
+ 
+@@ -221,7 +223,9 @@ class Reading:
+         """What this load already holds that ``request`` asks about.
+ 
+         Built from the loaded entries, never by reading a file again. A net
+-        movement is summed exactly, whatever the caller's decimal context.
++        movement is summed exactly, whatever the caller's decimal context. Which
++        commodities are securities, for the trade-evidence flag, is what this load
++        declares (:func:`_securities`).
+ 
+         The request fails rather than be answered without an entry it must hold
+         (ch.5 section 5.1): a net movement it sums that needs more than 100 digits
+@@ -233,6 +237,7 @@ class Reading:
+         rows = _existing_rows(self._entries)
+         counts = Counter(row.autobook_id for row in rows if row.autobook_id is not None)
+         roots = self.root_names
++        rules = _TradeRules.of(request, _securities(self._entries))
+         return ExistingContract(
+             root_names=ExistingRootNames(
+                 assets=roots.assets,
+@@ -255,13 +260,17 @@ class Reading:
+                 if row.autobook_id is not None
+             ),
+             candidates=tuple(
+-                SearchResult(search=search, candidates=tuple(_candidates(rows, search)))
++                SearchResult(search=search, candidates=tuple(_candidates(rows, search, rules)))
+                 for search in request.searches
+             ),
+             screen=tuple(
+                 ScreenResult(window=window, occurrences=tuple(_screen(rows, window, counts)))
+                 for window in request.screen_windows
+             ),
++            settlement=tuple(
++                SettlementResult(window=window, entries=tuple(_settlement(rows, window, rules)))
++                for window in request.settlement_windows
++            ),
+         )
+ 
+     def _load_error(self) -> LedgerLoadError:
+@@ -861,7 +870,52 @@ def _exact_sum(numbers: Iterable[Decimal]) -> Decimal:
+     return total if total else Decimal(0)
+ 
+ 
+-def _candidates(rows: list[_ExistingRow], search: ExistingSearch) -> Iterator[Candidate]:
++@dataclass(frozen=True)
++class _TradeRules:
++    """What makes an entry trade evidence (proposal 0005 section 18.1)."""
++
++    clearing: frozenset[tuple[str, ...]]
++    settlement: frozenset[tuple[str, ...]]
++    securities: frozenset[str]
++    # The known currencies less the securities: a declaration always wins.
++    currencies: frozenset[str]
++
++    @classmethod
++    def of(cls, request: ExistingRequest, securities: frozenset[str]) -> _TradeRules:
++        return cls(
++            clearing=frozenset(request.clearing_accounts),
++            settlement=frozenset(request.settlement_accounts),
++            securities=securities,
++            currencies=frozenset(request.known_currencies) - securities,
++        )
++
++    def flags(self, entry: ExistingEntry) -> bool:
++        """Whether a cash line may not take ``entry``.
++
++        Only a posting that moves something counts, in every branch: a zero one
++        records no movement. ``open`` directives are never consulted.
++        """
++        moving = [posting for posting in entry.postings if posting.moves]
++        # A combined trade-and-fee entry, whatever its other accounts.
++        if len(moving) >= 3 and any(  # noqa: PLR2004 - the rule is "three or more"
++            posting.account in self.settlement for posting in moving
++        ):
++            return True
++        return any(
++            posting.account in self.clearing
++            or posting.cost is not None
++            or posting.units.currency in self.securities
++            or (
++                posting.price is not None
++                and not {posting.units.currency, posting.price.currency} <= self.currencies
++            )
++            for posting in moving
++        )
++
++
++def _candidates(
++    rows: list[_ExistingRow], search: ExistingSearch, rules: _TradeRules
++) -> Iterator[Candidate]:
+     searched = (SEPARATOR.join(search.account), search.currency)
+     # Comparing Decimals is exact, so a sum of any exponent is compared as it is.
+     wanted = decimal_cents(search.amount_cents)
+@@ -872,24 +926,46 @@ def _candidates(rows: list[_ExistingRow], search: ExistingSearch) -> Iterator[Ca
+         # The other accounts are summed only for a candidate, which carries them.
+         if searched not in units or _exact_sum(units[searched]) != wanted:
+             continue
+-        # Carried before it is hashed, so an unbooked cost is refused with the
+-        # reader's reason (_existing_posting), not the hash's.
+-        entry = _existing_entry(row.entry)
+-        digest = identity.content_hash(row.entry)
+-        yield Candidate(
+-            claim_key=row.autobook_id or digest,
+-            content_hash=digest,
+-            review_fingerprint=digest,
+-            entry=entry,
+-            net_movements=tuple(
+-                NetMovement(
+-                    account=tuple(account.split(SEPARATOR)),
+-                    currency=currency,
+-                    amount=identity.number_text(_exact_sum(numbers), "net movement"),
+-                )
+-                for (account, currency), numbers in units.items()
+-            ),
+-        )
++        yield _candidate(row, units, rules)
++
++
++def _settlement(
++    rows: list[_ExistingRow], window: SettlementWindow, rules: _TradeRules
++) -> Iterator[Candidate]:
++    """Every entry that moves the account in the window, at any amount."""
++    searched = SEPARATOR.join(window.account)
++    for row in rows:
++        if not window.date_from <= row.entry.date <= window.date_to:
++            continue
++        units = _units(row.entry)
++        # One non-zero posting moves the account, even if its postings net to zero.
++        if any(any(numbers) for (account, _), numbers in units.items() if account == searched):
++            yield _candidate(row, units, rules)
++
++
++def _candidate(
++    row: _ExistingRow, units: dict[tuple[str, str], list[Decimal]], rules: _TradeRules
++) -> Candidate:
++    """The row as ``candidates`` and ``settlement`` carry it; ``units`` are its own."""
++    # Carried before it is hashed, so an unbooked cost is refused with the
++    # reader's reason (_existing_posting), not the hash's.
++    entry = _existing_entry(row.entry)
++    digest = identity.content_hash(row.entry)
++    return Candidate(
++        claim_key=row.autobook_id or digest,
++        content_hash=digest,
++        review_fingerprint=digest,
++        entry=entry,
++        net_movements=tuple(
++            NetMovement(
++                account=tuple(account.split(SEPARATOR)),
++                currency=currency,
++                amount=identity.number_text(_exact_sum(numbers), "net movement"),
++            )
++            for (account, currency), numbers in units.items()
++        ),
++        trade_evidence=rules.flags(entry),
++    )
+ 
+ 
+ def _screen(
+diff --git a/src/autobook/contracts.py b/src/autobook/contracts.py
+index d9a2fdf..af3d4a2 100644
+--- a/src/autobook/contracts.py
++++ b/src/autobook/contracts.py
+@@ -14,7 +14,7 @@ integer ``version``; a reader accepts only a name and version it knows::
+ 
+     {"contract": "corpus", "version": 1, "rows": [...]}
+     {"contract": "coa", "version": 2, "accounts": [...]}
+-    {"contract": "existing", "version": 1, "root_names": {...}, "files": [...], ...}
++    {"contract": "existing", "version": 2, "root_names": {...}, "files": [...], ...}
+ 
+ Three rules hold for every contract. ``parse_*`` rejects a document that breaks
+ one with :class:`ContractError`, and so does building a contract object directly,
+@@ -81,6 +81,8 @@ __all__ = [
+     "ScreenSign",
+     "ScreenWindow",
+     "SearchResult",
++    "SettlementResult",
++    "SettlementWindow",
+     "Sign",
+     "coa_from_json",
+     "coa_to_json",
+@@ -104,7 +106,8 @@ COA_NAME: Final = "coa"
+ # with what a Beancount ledger declares (proposal 0005 section 4.4).
+ COA_VERSION: Final = 2
+ EXISTING_NAME: Final = "existing"
+-EXISTING_VERSION: Final = 1
++# Version 2 added each candidate's trade_evidence flag and the settlement section.
++EXISTING_VERSION: Final = 2
+ 
+ # An ``autobook-id`` of this form is Autobook's; any other value belongs to the
+ # user. Match it with ``fullmatch``.
+@@ -282,14 +285,45 @@ class ScreenWindow:
+         _window(self.date_from, self.date_to)
+ 
+ 
++@dataclass(frozen=True)
++class SettlementWindow:
++    """Which entries move the settlement ``account`` between these dates?
++
++    Both dates are inclusive; any amount, currency and sign.
++    """
++
++    account: tuple[str, ...]
++    date_from: datetime.date
++    date_to: datetime.date
++
++    def __post_init__(self) -> None:
++        _account(self.account, "account")
++        _window(self.date_from, self.date_to)
++
++
+ @dataclass(frozen=True)
+ class ExistingRequest:
++    """What the pipeline asks, and what the reader needs to flag trade evidence.
++
++    No field has a default: an account left out by accident would flag fewer
++    trades, so less would be checked.
++    """
++
+     searches: tuple[ExistingSearch, ...]
+     screen_windows: tuple[ScreenWindow, ...]
++    # Every configured clearing account, active and retired.
++    clearing_accounts: tuple[tuple[str, ...], ...]
++    settlement_accounts: tuple[tuple[str, ...], ...]
++    known_currencies: tuple[str, ...]
++    settlement_windows: tuple[SettlementWindow, ...]
+ 
+     def __post_init__(self) -> None:
+         _items(self.searches, "searches", ExistingSearch)
+         _items(self.screen_windows, "screen_windows", ScreenWindow)
++        _accounts(self.clearing_accounts, "clearing_accounts")
++        _accounts(self.settlement_accounts, "settlement_accounts")
++        _currencies(self.known_currencies, "known_currencies")
++        _items(self.settlement_windows, "settlement_windows", SettlementWindow)
+ 
+ 
+ # --- existing: the answer (reader -> pipeline) -------------------------------------
+@@ -432,7 +466,10 @@ class ExistingId:
+ 
+ @dataclass(frozen=True)
+ class Candidate:
+-    """An entry that matches a search. Claim-blind: the pipeline applies claims."""
++    """An entry that matches a search, or that moves a settlement account in a window.
++
++    Claim-blind: the pipeline applies claims.
++    """
+ 
+     # The entry's ``autobook-id`` if it has one, otherwise its content hash.
+     claim_key: str
+@@ -442,6 +479,9 @@ class Candidate:
+     entry: ExistingEntry
+     # Every account and currency the entry has a posting in.
+     net_movements: tuple[NetMovement, ...]
++    # Whether a cash line may not take the entry (proposal 0005 section 18.1). The
++    # reader decides it from the request's inputs, which the entry does not carry.
++    trade_evidence: bool
+ 
+     def __post_init__(self) -> None:
+         _digest(self.content_hash, "content_hash")
+@@ -455,6 +495,7 @@ class Candidate:
+         keys = [(movement.account, movement.currency) for movement in self.net_movements]
+         if len(set(keys)) != len(keys):
+             _fail("net_movements", "an account and currency is listed twice")
++        _flag(self.trade_evidence, "trade_evidence")
+ 
+ 
+ @dataclass(frozen=True)
+@@ -502,6 +543,23 @@ class ScreenResult:
+         _items(self.occurrences, "occurrences", Occurrence)
+ 
+ 
++@dataclass(frozen=True)
++class SettlementResult:
++    """Every entry that moves the window's account in it, trade evidence or not."""
++
++    window: SettlementWindow
++    entries: tuple[Candidate, ...]
++
++    def __post_init__(self) -> None:
++        _instance(self.window, "window", SettlementWindow)
++        _items(self.entries, "entries", Candidate)
++        for i, found in enumerate(self.entries):
++            if not self.window.date_from <= found.entry.date <= self.window.date_to:
++                _fail(f"entries[{i}]", "is dated outside the window")
++            if not found.entry.moves(self.window.account):
++                _fail(f"entries[{i}]", "does not move the window's account")
++
++
+ @dataclass(frozen=True)
+ class ExistingRootNames:
+     """What the main file names the five root categories."""
+@@ -535,9 +593,10 @@ class ExistingContract:
+     files: tuple[ExistingFile, ...]
+     errors: tuple[str, ...]
+     ids: tuple[ExistingId, ...]
+-    # One per search and one per screen window, in the request's order.
++    # One per search, screen window and settlement window, in the request's order.
+     candidates: tuple[SearchResult, ...]
+     screen: tuple[ScreenResult, ...]
++    settlement: tuple[SettlementResult, ...]
+ 
+     def __post_init__(self) -> None:
+         _instance(self.root_names, "root_names", ExistingRootNames)
+@@ -550,6 +609,7 @@ class ExistingContract:
+         _items(self.ids, "ids", ExistingId)
+         _items(self.candidates, "candidates", SearchResult)
+         _items(self.screen, "screen", ScreenResult)
++        _items(self.settlement, "settlement", SettlementResult)
+         counts = Counter(found.autobook_id for found in self.ids)
+         for i, found in enumerate(self.ids):
+             if found.count != counts[found.autobook_id]:
+@@ -558,14 +618,19 @@ class ExistingContract:
+         # be an entry ids lists under that ID; otherwise a hand-written entry could
+         # be given an ID it does not carry.
+         listed = {(found.autobook_id, found.entry) for found in self.ids}
+-        for i, searched in enumerate(self.candidates):
+-            for j, candidate in enumerate(searched.candidates):
+-                key = candidate.claim_key
+-                if key != candidate.content_hash and (key, candidate.entry) not in listed:
+-                    _fail(
+-                        f"candidates[{i}].candidates[{j}].claim_key",
+-                        "is not the ID of an entry listed in ids",
+-                    )
++        carried = [
++            (f"candidates[{i}].candidates[{j}]", candidate)
++            for i, searched in enumerate(self.candidates)
++            for j, candidate in enumerate(searched.candidates)
++        ] + [
++            (f"settlement[{i}].entries[{j}]", candidate)
++            for i, moved in enumerate(self.settlement)
++            for j, candidate in enumerate(moved.entries)
++        ]
++        for where, candidate in carried:
++            key = candidate.claim_key
++            if key != candidate.content_hash and (key, candidate.entry) not in listed:
++                _fail(f"{where}.claim_key", "is not the ID of an entry listed in ids")
+         for i, result in enumerate(self.screen):
+             for j, seen in enumerate(result.occurrences):
+                 if seen.count != counts[seen.autobook_id]:
+@@ -656,6 +721,20 @@ def _currency(value: object, where: str) -> None:
+         _fail(where, f"not a currency name: {value!r}")
+ 
+ 
++def _accounts(value: object, where: str) -> None:
++    if not isinstance(value, tuple):
++        _fail(where, f"expected a tuple, got {type(value).__name__}")
++    for i, account in enumerate(value):
++        _account(account, f"{where}[{i}]")
++
++
++def _currencies(value: object, where: str) -> None:
++    if not isinstance(value, tuple):
++        _fail(where, f"expected a tuple, got {type(value).__name__}")
++    for i, currency in enumerate(value):
++        _currency(currency, f"{where}[{i}]")
++
++
+ def _optional_text(value: object, where: str) -> None:
+     if value is not None:
+         _text(value, where)
+@@ -882,7 +961,15 @@ def coa_from_json(text: str) -> CoaContract:
+ 
+ # --- existing ---------------------------------------------------------------------
+ 
+-_EXISTING_KEYS: Final = ("root_names", "files", "errors", "ids", "candidates", "screen")
++_EXISTING_KEYS: Final = (
++    "root_names",
++    "files",
++    "errors",
++    "ids",
++    "candidates",
++    "screen",
++    "settlement",
++)
+ _FILE_KEYS: Final = ("path", "sha256")
+ _ID_KEYS: Final = ("autobook_id", "file", "line", "count", "entry")
+ _ENTRY_KEYS: Final = ("date", "flag", "payee", "narration", "tags", "links", "postings")
+@@ -896,10 +983,12 @@ _CANDIDATE_KEYS: Final = (
+     "review_fingerprint",
+     "entry",
+     "net_movements",
++    "trade_evidence",
+ )
+ _SEARCH_KEYS: Final = ("account", "currency", "amount_cents", "date_from", "date_to")
+ _WINDOW_KEYS: Final = ("account", "currency", "sign", "date_from", "date_to")
+ _OCCURRENCE_KEYS: Final = ("autobook_id", "review_fingerprint", "count")
++_SETTLEMENT_WINDOW_KEYS: Final = ("account", "date_from", "date_to")
+ 
+ 
+ def parse_existing(document: object) -> ExistingContract:
+@@ -916,6 +1005,7 @@ def parse_existing(document: object) -> ExistingContract:
+         ids=_each(body["ids"], f"{where}.ids", _parse_id),
+         candidates=_each(body["candidates"], f"{where}.candidates", _parse_search_result),
+         screen=_each(body["screen"], f"{where}.screen", _parse_screen_result),
++        settlement=_each(body["settlement"], f"{where}.settlement", _parse_settlement_result),
+     )
+ 
+ 
+@@ -990,6 +1080,7 @@ def _parse_candidate(raw: object, where: str) -> Candidate:
+         net_movements=_each(
+             candidate["net_movements"], f"{where}.net_movements", _parse_movement
+         ),
++        trade_evidence=candidate["trade_evidence"],
+     )
+ 
+ 
+@@ -1037,6 +1128,24 @@ def _parse_occurrence(raw: object, where: str) -> Occurrence:
+     return _build(where, Occurrence, **_mapping(raw, where, _OCCURRENCE_KEYS))
+ 
+ 
++def _parse_settlement_result(raw: object, where: str) -> SettlementResult:
++    result = _mapping(raw, where, ("window", "entries"))
++    at = f"{where}.window"
++    window = _mapping(result["window"], at, _SETTLEMENT_WINDOW_KEYS)
++    return _build(
++        where,
++        SettlementResult,
++        window=_build(
++            at,
++            SettlementWindow,
++            account=_components(window["account"], f"{at}.account"),
++            date_from=_date(window["date_from"], f"{at}.date_from"),
++            date_to=_date(window["date_to"], f"{at}.date_to"),
++        ),
++        entries=_each(result["entries"], f"{where}.entries", _parse_candidate),
++    )
++
++
+ def serialise_existing(existing: ExistingContract) -> dict[str, Any]:
+     """The canonical document for ``existing``; ``parse_existing`` reads it back."""
+     roots = existing.root_names
+@@ -1089,6 +1198,17 @@ def serialise_existing(existing: ExistingContract) -> dict[str, Any]:
+             }
+             for result in existing.screen
+         ],
++        "settlement": [
++            {
++                "window": {
++                    "account": list(result.window.account),
++                    "date_from": result.window.date_from.isoformat(),
++                    "date_to": result.window.date_to.isoformat(),
++                },
++                "entries": [_candidate_document(found) for found in result.entries],
++            }
++            for result in existing.settlement
++        ],
+     }
+ 
+ 
+@@ -1106,6 +1226,7 @@ def _candidate_document(candidate: Candidate) -> dict[str, Any]:
+             }
+             for movement in candidate.net_movements
+         ],
++        "trade_evidence": candidate.trade_evidence,
+     }
+ 
+ 
+diff --git a/tests/ledger/test_existing.py b/tests/ledger/test_existing.py
+index 671c8de..2c994f2 100644
+--- a/tests/ledger/test_existing.py
++++ b/tests/ledger/test_existing.py
+@@ -102,7 +102,16 @@ def ask(
+     *searches: contracts.ExistingSearch,
+     windows: tuple[contracts.ScreenWindow, ...] = (),
+ ) -> contracts.ExistingContract:
+-    return reading.existing(contracts.ExistingRequest(searches, windows))
++    return reading.existing(
++        contracts.ExistingRequest(
++            searches=searches,
++            screen_windows=windows,
++            clearing_accounts=(),
++            settlement_accounts=(),
++            known_currencies=(),
++            settlement_windows=(),
++        )
++    )
+ 
+ 
+ def candidates(
+diff --git a/tests/ledger/test_existing_evidence.py b/tests/ledger/test_existing_evidence.py
+new file mode 100644
+index 0000000..57bb221
+--- /dev/null
++++ b/tests/ledger/test_existing_evidence.py
+@@ -0,0 +1,516 @@
++"""The ``existing`` contract's trade evidence and settlement-window evidence.
++
++Design: proposal 0005 sections 18.1 (*What other lines may not take*, the
++settlement screen) and 4.4. Every ledger here is invented and written to a
++temporary directory.
++"""
++
++from __future__ import annotations
++
++import datetime
++from pathlib import Path
++from typing import Any
++
++import pytest
++from beancount.core import data
++
++from autobook import contracts
++from autobook.book import identity, reader
++
++GIRO = ("Aktiva", "Girokonto")
++ZWEIT = ("Aktiva", "Zweitkonto")
++DEPOT = ("Aktiva", "Depot")
++CLEARING = ("Aktiva", "Broker", "Clearing")
++RETIRED = ("Aktiva", "Broker", "Alt")
++FOOD = ("Ausgaben", "Lebensmittel")
++
++ID_A = "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKA"
++
++# The Franken account's ``open`` names CHF: that alone does not make CHF known.
++HEADER = """\
++option "name_assets" "Aktiva"
++option "name_liabilities" "Passiva"
++option "name_equity" "Eigenkapital"
++option "name_income" "Einnahmen"
++option "name_expenses" "Ausgaben"
++2020-01-01 open Aktiva:Girokonto
++2020-01-01 open Aktiva:Zweitkonto
++2020-01-01 open Aktiva:Depot
++2020-01-01 open Aktiva:Franken CHF
++2020-01-01 open Aktiva:Broker:Clearing
++2020-01-01 open Aktiva:Broker:Alt
++2020-01-01 open Ausgaben:Lebensmittel
++2020-01-01 open Ausgaben:Gebuehren
++2020-01-01 open Eigenkapital:Anfang
++"""
++
++MARCH = (datetime.date(2026, 3, 1), datetime.date(2026, 3, 31))
++
++
++def txn(
++    narration: str, *postings: str, date: str = "2026-03-02", autobook_id: str | None = None
++) -> str:
++    meta = "" if autobook_id is None else f'  autobook-id: "{autobook_id}"\n'
++    return f'{date} * "{narration}"\n{meta}' + "".join(f"  {p}\n" for p in postings)
++
++
++def clean(tmp_path: Path, body: str) -> reader.Reading:
++    main = tmp_path / "main.beancount"
++    main.write_text(HEADER + body, encoding="utf-8")
++    reading = reader.read(main, (GIRO, ZWEIT))
++    assert reading.errors == ()
++    return reading
++
++
++def ask(
++    reading: reader.Reading,
++    *searches: contracts.ExistingSearch,
++    clearing: tuple[tuple[str, ...], ...] = (CLEARING, RETIRED),
++    settlement: tuple[tuple[str, ...], ...] = (GIRO,),
++    known: tuple[str, ...] = ("EUR", "USD"),
++    windows: tuple[Any, ...] = (),
++) -> contracts.ExistingContract:
++    return reading.existing(
++        contracts.ExistingRequest(
++            searches=searches,
++            screen_windows=(),
++            clearing_accounts=clearing,
++            settlement_accounts=settlement,
++            known_currencies=known,
++            settlement_windows=windows,
++        )
++    )
++
++
++def search(
++    cents: int, account: tuple[str, ...] = GIRO, currency: str = "EUR"
++) -> contracts.ExistingSearch:
++    return contracts.ExistingSearch(account, currency, cents, *MARCH)
++
++
++def window(account: tuple[str, ...] = GIRO) -> Any:
++    return contracts.SettlementWindow(account, *MARCH)
++
++
++def flag_of(reading: reader.Reading, one: contracts.ExistingSearch, **inputs: Any) -> bool:
++    """The flag of the one candidate ``one`` finds."""
++    ((candidate,),) = [result.candidates for result in ask(reading, one, **inputs).candidates]
++    return candidate.trade_evidence
++
++
++def settled(
++    reading: reader.Reading, account: tuple[str, ...] = GIRO, **inputs: Any
++) -> dict[str, bool]:
++    """The narration and flag of every settlement entry of ``account`` in March."""
++    (result,) = ask(reading, windows=(window(account),), **inputs).settlement
++    assert result.window == window(account)
++    return {str(found.entry.narration): found.trade_evidence for found in result.entries}
++
++
++# --- B1: each branch sets the flag on its own ---------------------------------------
++
++
++@pytest.mark.parametrize("account", ["Aktiva:Broker:Clearing", "Aktiva:Broker:Alt"])
++def test_a_movement_of_an_active_or_retired_clearing_account_is_evidence(
++    tmp_path: Path, account: str
++) -> None:
++    reading = clean(
++        tmp_path, txn("kauf", "Aktiva:Girokonto  -100.00 EUR", f"{account}  100.00 EUR")
++    )
++
++    assert flag_of(reading, search(-10000)) is True
++    assert settled(reading) == {"kauf": True}
++    # It is the passed-in list that makes it one, not the account's name.
++    assert flag_of(reading, search(-10000), clearing=()) is False
++
++
++def test_three_movements_with_a_settlement_account_are_evidence(tmp_path: Path) -> None:
++    reading = clean(
++        tmp_path,
++        txn(
++            "mit Gebuehr",
++            "Aktiva:Girokonto       -105.00 EUR",
++            "Ausgaben:Lebensmittel   100.00 EUR",
++            "Ausgaben:Gebuehren        5.00 EUR",
++        ),
++    )
++
++    assert flag_of(reading, search(-10500)) is True
++    assert settled(reading) == {"mit Gebuehr": True}
++    assert flag_of(reading, search(-10500), settlement=()) is False
++    # Any passed-in settlement account, not only the searched one.
++    assert flag_of(reading, search(-10500), settlement=(FOOD,)) is True
++
++
++def test_a_posting_held_at_cost_is_evidence(tmp_path: Path) -> None:
++    reading = clean(
++        tmp_path,
++        txn("Anteile", "Aktiva:Zweitkonto  -100.00 EUR", "Aktiva:Depot  2 TEIL {50.00 EUR}"),
++    )
++
++    assert flag_of(reading, search(-10000, ZWEIT)) is True
++
++
++# A security's units booked through equity beside the cash: no cost and no price.
++TRADING = txn(
++    "Handelskonten",
++    "Aktiva:Zweitkonto      -10.00 EUR",
++    "Ausgaben:Lebensmittel   10.00 EUR",
++    "Aktiva:Depot                1 ACME",
++    "Eigenkapital:Anfang        -1 ACME",
++)
++
++
++@pytest.mark.parametrize(
++    "price",
++    [
++        pytest.param(("-10.00 EUR @ 1.00 CHF", "10.00 CHF"), id="price-currency-unknown"),
++        pytest.param(("-10.00 CHF @ 1.00 EUR", "10.00 EUR"), id="units-currency-unknown"),
++    ],
++)
++def test_a_price_outside_the_known_currencies_is_evidence(
++    tmp_path: Path, price: tuple[str, str]
++) -> None:
++    mine, other = price
++    reading = clean(
++        tmp_path,
++        txn("Wechsel", f"Aktiva:Girokonto  {mine}", f"Ausgaben:Lebensmittel  {other}"),
++    )
++
++    assert settled(reading) == {"Wechsel": True}
++    # Only the passed-in currencies are known, not one an ``open`` names.
++    assert settled(reading, known=("EUR", "USD", "CHF")) == {"Wechsel": False}
++
++
++def test_a_declared_security_is_no_known_currency(tmp_path: Path) -> None:
++    # Both postings are in EUR, so only the price's currency is a security's. It is
++    # passed in as a known currency too: the declaration wins.
++    reading = clean(
++        tmp_path,
++        '2020-01-01 commodity ACME\n  isin: "XX0000000001"\n'
++        + txn(
++            "bewertet",
++            "Aktiva:Girokonto       -10.00 EUR @ 2.00 ACME",
++            "Ausgaben:Lebensmittel   10.00 EUR @ 2.00 ACME",
++        ),
++    )
++
++    assert flag_of(reading, search(-1000), known=("EUR", "ACME")) is True
++
++
++# --- B2 and B3: what does not set the flag ------------------------------------------
++
++
++def test_plain_cash_entries_are_no_evidence(tmp_path: Path) -> None:
++    reading = clean(
++        tmp_path,
++        txn("zwei", "Aktiva:Girokonto  -10.00 EUR", "Ausgaben:Lebensmittel  10.00 EUR")
++        + txn(
++            "drei ohne Abrechnungskonto",
++            "Aktiva:Zweitkonto      -105.00 EUR",
++            "Ausgaben:Lebensmittel   100.00 EUR",
++            "Ausgaben:Gebuehren        5.00 EUR",
++        )
++        + txn(
++            "bekannte Waehrungen",
++            "Aktiva:Girokonto       -10.00 EUR @ 1.10 USD",
++            "Ausgaben:Lebensmittel   11.00 USD",
++        ),
++    )
++
++    assert settled(reading) == {"zwei": False, "bekannte Waehrungen": False}
++    assert settled(reading, ZWEIT) == {"drei ohne Abrechnungskonto": False}
++
++
++@pytest.mark.parametrize(
++    "zero",
++    [
++        pytest.param("Aktiva:Broker:Clearing  0.00 EUR", id="clearing"),
++        pytest.param("Aktiva:Broker:Alt  0.00 EUR", id="retired-clearing"),
++        # The memo leg is a third posting, but not a third movement.
++        pytest.param("Ausgaben:Gebuehren  0.00 EUR", id="memo"),
++        pytest.param("Aktiva:Girokonto  0.00 EUR", id="memo-on-the-settlement-account"),
++    ],
++)
++def test_a_zero_posting_adds_no_evidence(tmp_path: Path, zero: str) -> None:
++    reading = clean(
++        tmp_path,
++        txn("Markt", "Aktiva:Girokonto  -10.00 EUR", "Ausgaben:Lebensmittel  10.00 EUR", zero),
++    )
++
++    assert flag_of(reading, search(-1000)) is False
++    assert settled(reading) == {"Markt": False}
++
++
++def test_three_movements_need_one_on_the_settlement_account_itself(tmp_path: Path) -> None:
++    reading = clean(
++        tmp_path,
++        txn(
++            "nur Notiz",
++            "Aktiva:Zweitkonto      -105.00 EUR",
++            "Ausgaben:Lebensmittel   100.00 EUR",
++            "Ausgaben:Gebuehren        5.00 EUR",
++            "Aktiva:Girokonto          0.00 EUR",
++        ),
++    )
++
++    assert flag_of(reading, search(-10500, ZWEIT)) is False
++
++
++# --- B4: the settlement section -----------------------------------------------------
++
++
++def test_the_settlement_section_holds_every_movement_of_the_account(tmp_path: Path) -> None:
++    def cash(amount: str, narration: str, **kw: Any) -> str:
++        other = amount[1:] if amount.startswith("-") else f"-{amount}"
++        return txn(
++            narration,
++            f"Aktiva:Girokonto  {amount} EUR",
++            f"Ausgaben:Lebensmittel  {other} EUR",
++            **kw,
++        )
++
++    reading = clean(
++        tmp_path,
++        # Padded before every entry in the window that moves the account.
++        "2026-03-01 pad Aktiva:Girokonto Eigenkapital:Anfang\n"
++        "2026-03-02 balance Aktiva:Girokonto  50.00 EUR\n"
++        + cash("-10.00", "davor", date="2026-02-28")
++        + cash("-10.00", "erster", date="2026-03-01")
++        + cash("-77.77", "anderer Betrag", autobook_id=ID_A)
++        + txn("hin und her", "Aktiva:Girokonto  100.00 EUR", "Aktiva:Girokonto  -100.00 EUR")
++        + txn(
++            "nur Null",
++            "Aktiva:Girokonto          0.00 EUR",
++            "Aktiva:Zweitkonto        -5.00 EUR",
++            "Ausgaben:Lebensmittel     5.00 EUR",
++        )
++        + txn("Verrechnung", "Aktiva:Girokonto  95.00 EUR", "Aktiva:Broker:Alt  -95.00 EUR")
++        + cash("-10.00", "letzter", date="2026-03-31")
++        + cash("-10.00", "danach", date="2026-04-01"),
++    )
++    entries, _, _ = reader.load(tmp_path / "main.beancount")
++    loaded = {
++        str(e.narration): identity.content_hash(e)
++        for e in entries
++        if isinstance(e, data.Transaction)
++    }
++    # The pad did generate an entry in the window that moves the account.
++    (padding,) = [e for e in entries if isinstance(e, data.Transaction) and e.flag == "P"]
++    assert MARCH[0] <= padding.date <= MARCH[1]
++    assert padding.postings[0].account == "Aktiva:Girokonto"
++    assert all(p.units is not None and p.units.number != 0 for p in padding.postings)
++
++    existing = ask(reading, search(-1000), windows=(window(), window(DEPOT), window(ZWEIT)))
++
++    giro, depot, zweit = existing.settlement
++    assert [result.window for result in existing.settlement] == [
++        window(),
++        window(DEPOT),
++        window(ZWEIT),
++    ]
++    assert [(found.entry.narration, found.trade_evidence) for found in giro.entries] == [
++        ("erster", False),
++        ("anderer Betrag", False),
++        ("hin und her", False),
++        ("Verrechnung", True),
++        ("letzter", False),
++    ]
++    assert depot.entries == ()
++    assert [found.entry.narration for found in zweit.entries] == ["nur Null"]
++    for found in giro.entries:
++        assert found.content_hash == loaded[str(found.entry.narration)]
++        assert found.review_fingerprint == found.content_hash
++    by_name = {found.entry.narration: found for found in giro.entries}
++    assert by_name["anderer Betrag"].claim_key == ID_A
++    assert by_name["erster"].claim_key == by_name["erster"].content_hash
++    assert by_name["hin und her"].net_movements == (contracts.NetMovement(GIRO, "EUR", "0"),)
++    # An entry that is also a candidate is the same object in both sections.
++    (result,) = existing.candidates
++    assert result.candidates == (by_name["erster"], by_name["letzter"])
++
++
++# --- B5: the wire shape -------------------------------------------------------------
++
++
++def full_document(tmp_path: Path) -> dict[str, Any]:
++    """A document with a candidate and a settlement entry, both Autobook's."""
++    reading = clean(
++        tmp_path,
++        txn(
++            "kauf",
++            "Aktiva:Girokonto  -100.00 EUR",
++            "Aktiva:Broker:Clearing  100.00 EUR",
++            autobook_id=ID_A,
++        ),
++    )
++    existing = ask(reading, search(-10000), windows=(window(),))
++    assert [len(result.candidates) for result in existing.candidates] == [1]
++    assert [len(result.entries) for result in existing.settlement] == [1]
++    assert contracts.parse_existing(contracts.serialise_existing(existing)) == existing
++    assert contracts.existing_from_json(contracts.existing_to_json(existing)) == existing
++    return contracts.serialise_existing(existing)
++
++
++def test_the_document_carries_the_flag_and_the_settlement_section(tmp_path: Path) -> None:
++    document = full_document(tmp_path)
++
++    assert document["version"] == contracts.EXISTING_VERSION
++    (candidate,) = document["candidates"][0]["candidates"]
++    (result,) = document["settlement"]
++    assert result["window"] == {
++        "account": ["Aktiva", "Girokonto"],
++        "date_from": "2026-03-01",
++        "date_to": "2026-03-31",
++    }
++    assert result["entries"] == [candidate]
++    assert candidate["trade_evidence"] is True
++    assert "file" not in candidate
++    assert "line" not in candidate
++
++
++def test_parse_refuses_the_previous_version(tmp_path: Path) -> None:
++    document = full_document(tmp_path)
++    document["version"] = contracts.EXISTING_VERSION - 1
++
++    with pytest.raises(contracts.ContractError, match="unsupported version"):
++        contracts.parse_existing(document)
++
++
++CANDIDATE = ("candidates", 0, "candidates", 0)
++SETTLED = ("settlement", 0, "entries", 0)
++
++
++def _at(document: dict[str, Any], path: tuple[str | int, ...]) -> Any:
++    target: Any = document
++    for key in path:
++        target = target[key]
++    return target
++
++
++@pytest.mark.parametrize("value", [1.0, 0.0, 1, 0, "true", None])
++@pytest.mark.parametrize("listed", [CANDIDATE, SETTLED], ids=["candidate", "settlement"])
++def test_parse_refuses_a_flag_that_is_no_boolean(
++    tmp_path: Path, listed: tuple[str | int, ...], value: object
++) -> None:
++    document = full_document(tmp_path)
++    _at(document, listed)["trade_evidence"] = value
++
++    with pytest.raises(contracts.ContractError, match="trade_evidence: expected true or false"):
++        contracts.parse_existing(document)
++
++
++@pytest.mark.parametrize("value", [True, -100.0])
++@pytest.mark.parametrize(
++    ("path", "message"),
++    [
++        ((*SETTLED, "net_movements", 0, "amount"), "amount: expected a string"),
++        ((*SETTLED, "entry", "postings", 0, "units", "number"), "number: expected a string"),
++        (("candidates", 0, "search", "amount_cents"), "amount_cents: expected an integer"),
++        ((*SETTLED, "entry", "flag"), "flag: expected a string"),
++    ],
++)
++def test_parse_refuses_a_bool_or_float_amount_or_entry_flag(
++    tmp_path: Path, path: tuple[str | int, ...], message: str, value: object
++) -> None:
++    document = full_document(tmp_path)
++    _at(document, path[:-1])[path[-1]] = value
++
++    with pytest.raises(contracts.ContractError, match=message):
++        contracts.parse_existing(document)
++
++
++@pytest.mark.parametrize(
++    ("path", "value", "message"),
++    [
++        (("settlement", 0, "window", "account"), ["Aktiva", "Depot"], "does not move"),
++        (("settlement", 0, "window", "date_from"), "2026-03-03", "outside the window"),
++        (("settlement", 0, "window", "date_to"), "2026-03-01", "outside the window"),
++        (("settlement", 0, "window", "account"), ["Aktiva:Girokonto"], "may not contain"),
++        ((*SETTLED, "claim_key"), ID_A[:-1] + "B", "not the ID of an entry listed in ids"),
++        ((*SETTLED, "file"), "main.beancount", "unknown field"),
++    ],
++)
++def test_parse_holds_the_settlement_section_to_the_same_rules(
++    tmp_path: Path, path: tuple[str | int, ...], value: object, message: str
++) -> None:
++    document = full_document(tmp_path)
++    _at(document, path[:-1])[path[-1]] = value
++
++    with pytest.raises(contracts.ContractError, match=message):
++        contracts.parse_existing(document)
++
++
++@pytest.mark.parametrize(
++    ("listed", "field"),
++    [((), "settlement"), (CANDIDATE, "trade_evidence"), (SETTLED, "trade_evidence")],
++)
++def test_parse_refuses_a_missing_section_or_flag(
++    tmp_path: Path, listed: tuple[str | int, ...], field: str
++) -> None:
++    document = full_document(tmp_path)
++    del _at(document, listed)[field]
++
++    with pytest.raises(contracts.ContractError, match=f"missing field.*{field}"):
++        contracts.parse_existing(document)
++
++
++INPUTS: dict[str, tuple[Any, ...]] = {
++    "clearing_accounts": (),
++    "settlement_accounts": (),
++    "known_currencies": (),
++    "settlement_windows": (),
++}
++
++
++@pytest.mark.parametrize("omitted", list(INPUTS))
++def test_every_new_request_input_is_required(omitted: str) -> None:
++    given = {name: value for name, value in INPUTS.items() if name != omitted}
++
++    with pytest.raises(TypeError, match=omitted):
++        contracts.ExistingRequest((), (), **given)
++
++
++@pytest.mark.parametrize(
++    ("field", "value", "message"),
++    [
++        ("clearing_accounts", (("Aktiva:Depot",),), "may not contain"),
++        ("clearing_accounts", ("Aktiva",), "non-empty tuple"),
++        ("clearing_accounts", [CLEARING], "expected a tuple"),
++        ("settlement_accounts", (("Aktiva:Girokonto",),), "may not contain"),
++        ("settlement_accounts", [GIRO], "expected a tuple"),
++        ("known_currencies", ("eur",), "not a currency name"),
++        ("known_currencies", "EUR", "expected a tuple"),
++        ("settlement_windows", (GIRO,), "expected a SettlementWindow"),
++    ],
++)
++def test_a_request_input_of_the_wrong_shape_is_refused(
++    field: str, value: object, message: str
++) -> None:
++    given: dict[str, Any] = {**INPUTS, field: value}
++
++    with pytest.raises(contracts.ContractError, match=message):
++        contracts.ExistingRequest((), (), **given)
++
++
++# --- B6: the securities come from the load ------------------------------------------
++
++
++@pytest.mark.parametrize(
++    ("declaration", "evidence"),
++    [
++        pytest.param('\n  isin: "XX0000000001"', True, id="isin"),
++        pytest.param('\n  ofx-secid: "000000000"', True, id="ofx-secid"),
++        pytest.param("\n  security: TRUE", True, id="security-true"),
++        pytest.param('\n  name: "Acme"', False, id="none-of-the-three"),
++        pytest.param("\n  security: FALSE", False, id="security-false"),
++    ],
++)
++def test_a_posting_in_a_declared_security_is_evidence(
++    tmp_path: Path, declaration: str, evidence: bool
++) -> None:
++    reading = clean(tmp_path, f"2020-01-01 commodity ACME{declaration}\n" + TRADING)
++
++    assert flag_of(reading, search(-1000, ZWEIT)) is evidence
++    # Passing it in as a currency does not undo the declaration.
++    assert flag_of(reading, search(-1000, ZWEIT), known=("EUR", "ACME")) is evidence

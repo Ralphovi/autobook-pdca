@@ -1,0 +1,19 @@
+feat(book): flag trade evidence and list settlement entries
+
+Matching a statement line against the ledger could find candidate entries,
+but could not tell that one is a trade leg, which a cash line may not take.
+Nor could it see every movement of a settlement account in a date window.
+
+Each candidate now says whether it is trade evidence, and a new settlement
+section lists every entry that moves a requested account in its window, at
+any amount. A posting of 0.00 counts as no movement.
+
+This is version 2 of the `existing` contract, and version 1 is refused. A
+request must now name the clearing accounts, settlement accounts, known
+currencies and settlement windows. None has a default, so that a list left
+out by accident cannot silently flag fewer trades.
+
+Builds on 4975366c17ff783b1522c11dd0a8fe978ab7e9c4, which added the
+contract.
+
+Fixes #240

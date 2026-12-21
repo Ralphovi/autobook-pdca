@@ -1,0 +1,28 @@
+Add `rules accept` to adopt mined rules from a candidate file
+
+A mined candidate could be seen and measured with `trial mine`, but the only
+way to adopt it was to copy it into the rules file by hand. That left no
+record of the decision, no `created-by = "mined"` provenance, and no memory
+of a rejection, so a rejected candidate came back on every run.
+
+`autobook rules accept --from FILE --coa FILE [--rules FILE] [--check]` now
+takes back a saved candidate file. Each line marked `a` is appended to the
+rules file as one `[[rule]]` with id `mined-<candidate id>`, and each line
+marked `x` is recorded as rejected. The whole file is taken or none of it: a
+bad line refuses it with exit 5 and its line number. The rules file is only
+ever appended to, in one write, inside one staging transaction, and the
+acceptance records are committed with it. `--check` makes every refusal and
+writes nothing.
+
+A save by an editor, a second run, Ctrl-C, SIGTERM and SIGHUP leave the
+rules file and staging in a state that running the same command again
+repairs. A save made after the write is never cut. The few windows that stay
+open, and the repair by hand for a rules file left unloadable, are written
+down in the architecture chapters and the threat model.
+
+`trial mine` now reads staging: it no longer offers a rejected candidate
+while its held-out numbers are unchanged, nor a rule that was accepted. A
+staging store it cannot read refuses the run. Staging moves to schema
+version 3, additively.
+
+Fixes #246

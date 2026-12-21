@@ -1,0 +1,14 @@
+Keep the v4/v5 decide-table shape. The binding check passes and the shape is converging; do NOT rebuild. Make only the targeted fixes and human decisions below.
+
+Fixes (implementation):
+1. R5 pre-mark wording: "writes `-` on every line" under an `m`-pre-marked row must say every OTHER line (the pre-marked line carries `m`). Remove the R4/R5 contradiction (v1.md:844 vs :915).
+2. E4: give it a reachable setup for `unverified` (not attributed to apply read-back as written; model it on the failed checks in `resolve --keep-current`, 0005:2213). C141: start past a successful parse, so it actually reaches stage 3 and exercises group-rejection precedence (one member `reject`, another `keep` with Edited=yes, so exit 5, no staging change).
+3. Row 770: `approved`/`search` + `match` with Same=yes is routed to the `chosen` outcome like rows 767/768, so `match_source` no longer depends on row history. Fix the §8.2 citation and C26 to match.
+4. Precedence: add a step 0 before the listed steps: take the writer lock, refuse on a live batch journal (exit 4), run the version gate (exit 3), as 0005 §10.3 defines them.
+
+Human decisions (settled at sign-off, 2026-12-12; put each in the spec with a case):
+5. A6 scope: ACCEPT the wider exemption (applied rows, plus pending/approved rows with a rebind or orphaned claim). List it as a permitted child-1 R3 amendment in the spec and in build-notes.
+6. `held_match` null on a row with a live `search` match (twin entry with the same fingerprint) + `a`: ABORT with exit 5, never decode it as a create that clears the match. Add a case.
+7. Row 760 (withdrawing a repaired row): restore the pre-repair claim only when the current claim is NOT orphaned. If it is orphaned, exit 5 (no withdrawal drops an orphaned claim, §8.2). Add a case with Orphaned=yes.
+8. Pre-marking an `unverified` row: pre-mark `m` only if the row has not been re-proposed (no memo or revision change) since its last approval. Otherwise leave it unmarked, so the reapproval is fresh (0005 §18.1). Add a C130 variant.
+9. Approve as written: refuse a replay after a claim becomes orphaned; do not pre-mark applied rows (OQ 24); restore `applied` on a withdrawn repair (OQ 25, narrowed by 7); an unverified row keeps its match when its pre-mark is cleared (OQ 26). ADDITION: when the review file is written, give each pre-marked `unverified` row a `#` comment saying that clearing the `m` records nothing (the match stays until `resolve`). Add a case for it.

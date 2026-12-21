@@ -1,0 +1,4 @@
+- Zero remainder: when a split's fixed postings use up the whole line and the remainder would be 0 cents, queue the row as `split-mismatch` instead of booking a 0-cent posting (something may have changed, e.g. the insurer dropped part of a bundle). Same for a remainder-only template on a 0-cent line. Update the "nothing left over" case in tests/test_rules.py to expect the queue.
+- Keep everything else as built. In particular the trade-line priority behaviour is accepted: only the highest-priority matching rules of each tier are checked against the clearing account — that is what priority is for.
+- The forged creditor-ID finding (security, Medium) is accepted as a risk and goes to a follow-up issue; it is not rebuild work. Fitness-to-purpose (library-only milestone) is accepted.
+- Optional: add the two tests the adversary found missing — a fixed split posting of 0 cents is refused at load, and the first trade rule in file order is named when two match.

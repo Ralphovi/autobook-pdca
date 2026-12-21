@@ -1,0 +1,13 @@
+{
+ "items": [
+  "T5 Judgment — Confirm prior art by affected path — the brief records a merged-history and closed-PR search for the renderer and CLI, while the snapshot has one base commit and no remote to establish coverage for the other affected paths (`brief.md:76`).",
+  "external dependency: #205 (review-file spec, R6 on `unverified` rows) — the `m` pre-marked on an `unverified` row's chosen/rebound match follows the brief's text only; it could not be checked against spec text, and the base's interim decide table (`v1.md` R4) would exit 5 on such a saved file.",
+  "**Most of the proposal-0005 line ranges are off by about 119 lines.** They point at other sections, so Do's required reading list is wrong. On the target:",
+  "**The ch.5 citations point at the ledger writer, not the review file.**",
+  "**The threat-model citations that ground criterion (7) do not say what the brief claims.**",
+  "**`reviews.gate_results` is defined more narrowly than its source, and that drops the column's purpose.**",
+  "**The spec makes `review-file` compute a per-row *offer* and record `reviews.baselines`, and the brief mentions neither.**",
+  "**The out_of_scope exclusion in criterion (4) may contradict the spec's no-create rows.**",
+  "**Minor citation drift in `staging.py`.** The brief puts the classification columns at `staging.py:128-133` (brief:44). On the target, `proposed_account`, `confidence`, `method` and `rule_id` are at `:129-135`, with `queue_reason` at `:128`. Every other `staging.py` and `cli.py` citation checks out: `:163-170`, `:252-264`, `:361-375`, `:665-678`, `:706-724`, `cli.py:200`, `:490`, `:558`, `:602`."
+ ]
+}

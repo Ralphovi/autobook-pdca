@@ -1,0 +1,27 @@
+# Adversarial review: issue 179 / rule-candidates-trial-mine (iteration 3)
+
+Scope: the three fixes the iteration-2 sign-off asked for (no account quoted when the ledger refuses to load; no output where an include would read it; older offers and the swap-back), plus the red→green evidence. All lines are cited on `$PDCA_TARGET`.
+
+**Evidence.** I could not re-run pytest because `beancount` is not installed in this sandbox. I adjudicated from `gate-logs/`. C4-verify: 93 of 470 tests red with the production hunks reverted, green with them, and no collection or setup errors. C4-ci: every nox session succeeded and none was skipped. The revert-all gate only proves that the commands are new. It does not show that this round's tests would fail on the iteration-2 code. I checked by reading that each new test does discriminate:
+- `tests/test_rule_candidates.py:1043-1057`: `"Expenses:"` is in `SECRETS` (`:41`), so a loader message quoting the duplicate open or the unknown account fails it.
+- `:1134-1166` and `:1169-1182`: under iteration 2 the file would have been created.
+- `:1361-1401`: an unconditional `unlink` leaves no `.rules-*` file, so `(kept,) = ...` fails.
+
+None of these tests passes for the wrong reason.
+
+## Findings
+
+- NEEDS-HUMAN [impl] — `src/autobook/book/reader.py:546-551` (`_pattern_forms`). Only symlinks in the directories *before* the first wildcard are resolved. A symlink *after* a wildcard escapes the new not-yet-made include check (fix 2). Concrete case: the ledger has `include "data/*/x.beancount"` and `data/y -> /elsewhere`. `trial mine --out /elsewhere/x.beancount` (or a first `rules accept --rules /elsewhere/x.beancount`) is not refused, and the next `glob` lists `data/y/x.beancount`, so the next ledger load parses the candidate file or rules TOML. I reproduced this with a verbatim copy of `_pattern_forms` and `_may_match` (stdlib only; the module itself needs beancount): the `reads()` glob check returns `False`, and after the file is made `glob.glob` returns `['…/L/data/y/x.beancount']`. The result is a loud load failure, not a silent wrong booking, but it is exactly the "a file the ledger would read" class that fix 2 was meant to close. The `"through a link"` test (`tests/test_rule_candidates.py:1140`) only puts the link in a leading directory. Suggested fix: glob the pattern's directory part and compare each match's `realpath` with `realpath(dirname(out))` before matching the file name; or treat a symlinked directory under any wildcard component as "reads".
+
+- NEEDS-HUMAN [impl] — `src/autobook/pipeline/rule_candidates.py:1122`. The comment says "where this fails, `name` keeps the user's file". If the swap-back `_exchange(name, real)` raises, the `OSError` reaches `cli.py` (`_accept_handed`, the `except (OSError, sqlite3.Error)` branch). There `_unrecorded` prints "the rules file may hold the accepted rules … run `trial mine` and accept it again". In that state the rules file holds *our* rewrite, and the user's own save, the one that triggered the swap-back, sits in a hidden `.rules-*.tmp` file that the message never names. Following the advice leaves the user's edit hidden. It is unlikely, because the same `renameat2` pair succeeded a moment earlier, but it can happen (for example EACCES after a permission change on the directory). Fix: catch `OSError` around the swap-back and raise `RulesChangedError(name)`, or another message that names the kept file.
+
+- `src/autobook/pipeline/rule_candidates.py:1118-1131` (informational, not a sign-off item). On the success path the displaced original is checked (`:1119-1121`) and then unlinked at `:1131` without a second check. A write through a descriptor still open on the old inode, in that window or at any time after, goes to an unlinked inode and is lost. AGENTS.md's "Never delete a version Autobook displaced" is a ledger rule and does not bind the rules file, and the sign-off item 3(b) only covered the rollback. I note it for completeness only.
+
+## Attempted, could not refute
+
+- **Fix 1 (privacy):** `cli.py` `_rules_accept` catches every `_Refused`. `_read_ledger_files` (`cli.py:270-299`) turns every non-interrupt exception into `_Refused`, and the message replacing it quotes nothing. `RulesChangedError` (`rule_candidates.py:147-155`) quotes only a temp path. `CandidateFileError` (`:138-140`) quotes only a line number and a fixed reason.
+- **Fix 2 (named but missing):** a literal include goes into `snapshot.globs` with `[]` (`reader.py:363`), and `_may_match` matches it literally. A ledger that refuses is treated as "reads" (`cli.py` `_ledger_reads`), so it fails safe. All refusals happen before `_check_out` or anything is created (`trial.py` `_run_mine`).
+- **Fix 3(a) (older offer):** I traced three cases through `_accepted_again` (`rule_candidates.py:964-999`). The 3/3 offer after a 3/4 acceptance at the same count is refused by the record comparison. An offer with the same numbers but a different cutoff or bars is refused because `_block` differs from the new table. An offer after a newer correction is refused by `seen`. The count cannot go down: the v3 triggers (`staging.py:243-255`) only ever increment it.
+- **Fix 3(b) (second save kept):** `_is_as_made` (`rule_candidates.py:1185-1198`) keeps both an in-place save (same inode, different bytes) and a replacing save (different inode). Only our own unchanged file is unlinked.
+
+<!-- pdca:leaf-complete -->

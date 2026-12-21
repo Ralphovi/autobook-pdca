@@ -1,0 +1,7 @@
+Re-plan WITHOUT a split. The size backstop does not apply: the patch is docs-only (one spec file, ~42 KB, 0 bytes of production code; review_file.py is still an 18-line stub), far under the 150K production-code limit. Keep the slice whole.
+Keep as verified (re-run at sign-off on 956a92c+patch, all green): precondition (112 Match=repaired only), (T) 3360 cells 0 uncovered/0 double, (R) 560 owned/448 changed/0 problems, (K) 9/9 pins (5/9 fail on BASE), 0 forbidden markers, 14/14 0005 anchors, open questions 34/35/36. The K4 create+`m` exit-5 ruling and the base (956a92c, stacked on #207/#209) stay unchanged.
+What the re-plan must settle in the brief, so Do stops rediscovering it every round:
+- D1 / I1: the scope of G1's "can no longer be located" clause (today: holds every `unverified` row across all accounts; 0005 §8.2 pauses per source account), and make C184 consistent with it (or state explicitly that an orphaned matched claim counts as edited, not unlocatable).
+- D3: C172's third variant (edit never releases a hard hold, so G1 refuses after both entries are edited) -- confirm or change, tied to question 36.
+- T5: add the C179 stale-confirm variant and the C172 three-row chain (Sep 1/5/9, `x` on Sep 1 rejects all three in one staging transaction) as named cases.
+- Fix the brief's E4 setup citation to 0005:2226-2229; drop or concretize the conditional README.md scope; make the binding checkers (T/R/K/anchors) part of the recorded evidence.

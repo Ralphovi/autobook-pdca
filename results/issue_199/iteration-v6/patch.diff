@@ -1,0 +1,697 @@
+diff --git a/docs/design/specs/review-file/v1.md b/docs/design/specs/review-file/v1.md
+index ea595ed..16ed835 100644
+--- a/docs/design/specs/review-file/v1.md
++++ b/docs/design/specs/review-file/v1.md
+@@ -38,9 +38,6 @@ topics:
+ - the evidence-only "unrelated" decision (R5);
+ - `m`, `s`, `x` and `a` on `unverified`, FX-held and multi-currency rows (R6).
+ 
+-This revision does not yet specify R4, nor R6's part on `unverified` rows.
+-Both come with the next revision ([#199][i199]).
+-
+ It builds on the following and does **not** define them:
+ 
+ | Not defined here | Defined in |
+@@ -48,7 +45,7 @@ It builds on the following and does **not** define them:
+ | The row format and its columns | [0005 §12][s12] |
+ | Split posting lines | [0005 §12][s12] |
+ | The statuses `a`, `?`, `s`, `x` in general | [0005 §12][s12] |
+-| Pre-marking | [0005 §12][s12] |
++| Pre-marking with `a` | [0005 §12][s12] |
+ | Parse by ID, including unknown and duplicate IDs | [0005 §12][s12], [AGENTS.md, *Review interface rules*][ag-review] |
+ | The strict parser and its exit code 5 | [0005 §12][s12], [0005 §4.3][s43] |
+ | The header line (`# autobook-review <ULID>`) | [0005 §10.3][s103], [AGENTS.md, *Review interface rules*][ag-review] |
+@@ -60,6 +57,9 @@ It builds on the following and does **not** define them:
+ | The hints about a row's proposal: its method, the top kNN candidates and the reserved document-hint line | [#32][i32] |
+ | File framing and encoding limits, the displayed form of a row ID, layout, and the escaping of echoed text | [#32][i32] (renderer: row-ID form, layout, escaping), [#194][i194] (parser: framing, encoding) and [#196][i196] (writes them into this specification) |
+ 
++Pre-marking with `m`, on a re-review of a row whose match an earlier
++`decide` recorded as `chosen` or `rebound`, is R4's.
++
+ Which entries are candidates or evidence for a row, and which disposition a
+ row has (queued, `out_of_scope`, matched), is decided by [0005 §1][s1],
+ [§7][s7], [§8.2][s82], [§10.3][s103] and [§18.1][s181]. This specification
+@@ -131,9 +131,10 @@ says how the result is shown, decided and recorded.
+      `fx_confirmation` offers what `full` offers (`a`, `s`, `x` and `?`;
+      [§7][s7]: "The user may instead decline it"), except that `m` is legal
+      only on the line of a candidate on that ground, the match [§7][s7]
+-     offers; `m` on any other line under the row aborts (R1; C97, C103,
+-     C104). The review record says which lines those are (`fx_offered`, R3);
+-     the parser never takes them from the file. Reading [§7][s7] per
++     offers, and on the line `held_match` names with `chosen` or `rebound`
++     (R4); `m` on any other line under the row aborts (R1; C97, C103, C104). The
++     review record says which lines those are (`fx_offered`, `held_match`,
++     R3); the parser never takes them from the file. Reading [§7][s7] per
+      candidate here is this specification's decision, not something 0005
+      states (*Open questions*, question 23);
+   6. `no_chosen_match`, for every other row. It offers what `full` offers,
+@@ -145,6 +146,9 @@ says how the result is shown, decided and recorded.
+   file: not from a comment, and not from the account column.
+ - **Abort**: the parse fails as any parse error does under [0005 §12][s12]:
+   exit 5, with the line number, and nothing from the file is recorded.
++  The parse judges a mark by the file and its review record only; a rule
++  that needs the row's live state is `decide`'s, under the writer lock
++  (R4), and its refusal is exit 5 as well.
+ - Examples use synthetic names only. The six-character row IDs in them are
+   illustrative (see *Scope*).
+ 
+@@ -234,7 +238,7 @@ ID uses the review fingerprint (see *Open questions*).
+ 
+ | Column | Content |
+ |---|---|
+-| status | `-` as written by `review-file`, or `u` for an entry already judged unrelated (R5) |
++| status | `-` as written by `review-file`, `u` for an entry already judged unrelated (R5), or `m` for a match `review-file` pre-marked (R4) |
+ | date | the entry's date |
+ | amount | the entry's net movement in the **searched account and currency**, with that currency; for settlement evidence with no movement in that currency, as below |
+ | account | the other account of the entry, or `(split)` (below) |
+@@ -317,29 +321,31 @@ offered under `full`, under `orphan` (R4) and under the two no-create offers
+ (R6), and under `fx_confirmation` only on a line whose record holds
+ `fx_offered` `true` (*Conventions*, R3). It is not offered under
+ `evidence_only` (R5), nor under
+-`no_chosen_match`, which *Conventions* gives every other row. The parser MUST
+-abort on:
++`no_chosen_match`, which *Conventions* gives every other row. Under
++`no_chosen_match` and `fx_confirmation` it is legal also on the line that the
++record's `held_match` names with `chosen` or `rebound`: the line of a match
++an earlier `decide` recorded (R4). The parser MUST abort on:
+ 
+ - `m` on a row line;
+ - `m` on a line of kind `e`;
+-- `m` under a row whose review record holds the offer `no_chosen_match`,
+-  whichever line it is on: for example under an ordinary row queued because
++- `m` under a row whose review record holds the offer `no_chosen_match`, on
++  any line but that one: for example under an ordinary row queued because
+   two entries pass its match predicate ([§8.2][s82]: "Ambiguous or absent →
+   queue. Never guess") (C88);
+ - `m` under a row whose review record holds the offer `fx_confirmation`, on
+-  a line whose `fx_offered` is `false` in that record: for example on a
+-  candidate that moves a single currency beside one that moves two (C104);
++  a line whose `fx_offered` is `false` in that record and that is not that
++  line: for example on a candidate that moves a single currency beside one
++  that moves two (C104);
+ - two `m` under one row, or `m` together with `a`, `s`, `x` or `u` on the same
+   row;
+ - two `m`, under different rows of one source account and currency, on entries
+   with the same canonical identity ([#33][i33], "two `m` on one entry in one
+   account and currency abort"; [§18.1][s181], which also takes into account the
+-  releases and replacements the same file makes);
+-- an `m` whose entry fails the chosen-match conditions of [§8.2][s82] and
+-  [§18.1][s181] when `decide` checks them under the writer lock (for example,
+-  the entry was edited since the review);
+-- an `m` that R4 does not allow on the row: another candidate under a rebound
+-  row, or a decision other than the recorded one on an `applied` row.
++  releases and replacements the same file makes).
++
++Whatever needs the row's state at `decide`, the chosen-match conditions of
++[§8.2][s82] and [§18.1][s181] included, is not judged here: R4 decides it
++under the writer lock.
+ 
+ An accepted `m` is recorded on the row as `matched_entry` (the entry's
+ canonical identity), `match_source` (`rebound` for an orphaned row, with the
+@@ -348,16 +354,16 @@ an `unverified` row see R6), with the approval of R3. On a row whose match is
+ already recorded, R4 says what the same `m` seen again does.
+ 
+ **An automatic trade match.** On a row whose proposal is an automatic trade
+-match, `a` on the row line confirms that match ([§18.1][s181]), and
+-`match_source` stays `search`. The **create over the shown candidate** instead
+-is written as `a` on the row line **and** `u` on the proposed match's
+-candidate line. `decide` MUST then record a create, and clear `matched_entry`
+-and release its claim in the same staging transaction ([§18.1][s181]). That
+-`u` is part of the create and records nothing under `unrelated` (R5). Which
+-line was the proposed match is not yet in the review record, and recording
+-the create clears `matched_entry`, so what `a`, with or without that `u`,
+-means when the same saved file is read again (`decide`, then `apply --from`)
+-is R4's ([#199][i199]; *Open questions*).
++match, `a` on the row line is the confirmation of that match
++([§18.1][s181]). The **create over the shown candidate** instead is written
++as `a` on the row line **and** `u` on the proposed match's candidate line.
++That `u` is part of the create and records nothing under `unrelated` (R5).
++The proposed match is the line that the review record's `held_match` names
++with `search` (R3), so `a`, with or without that `u`, means the same each
++time the saved file is read: R4's stage 1 decodes it as a `confirm` or a
++`create`. What `decide` records for either, and on which rows it refuses
++one, an `applied` row among them, is R4's alone: its decide table, and its
++rule G3 for a create on a row whose match is `search` (C6, C7, C129, C143).
+ 
+ The create takes **exactly one** `u`, the one on the proposed match's line.
+ The parser MUST abort on `a` with any other `u` on that row, beside that one
+@@ -523,6 +529,7 @@ ever a float.
+         { "account": ["Aktiva", "Bank", "Girokonto"], "entries": [] }
+       ]
+     },
++    "held_match": null,
+     "approved": null,
+     "unrelated": null
+   }
+@@ -534,6 +541,7 @@ ever a float.
+ | `offer` | `full`, `fx_confirmation`, `no_chosen_match`, `orphan`, `no_create`, `no_create_multi` or `evidence_only` (*Conventions*), as `review-file` showed the row |
+ | `lines` | one object per candidate line: `id` (the part after the row ID and its dot), the read-only fields as shown (`amount_cents` and `currency` are the amount and currency the amount column shows, below), `postings` (for a `(split)` line a list of `account`, `currency` and `amount_cents` or `units`, and `account` on the line itself is `null`; otherwise `null`), `fx_offered` (a boolean, below) and `entries`, the entries the line stands for. An entry is in one line only (R1) |
+ | `shown` | the baselines the review showed, one member per screen that applies to the row: `exact` (exact-match candidates), `settlement` (settlement evidence), `transfer` (the amount-independent transfer screen). Each is a list with one object per searched account, whose `entries` is a multiset. An entry two screens found is in both |
++| `held_match` | `null`, or `{"line": …, "match_source": …}`: the `id` of the line of the row's match, with `search` for the proposed automatic trade match (R1), or with `chosen` or `rebound` for a match an earlier `decide` recorded (R4, *Pre-marking*) |
+ | `approved` | `null`, or the approval `decide` recorded |
+ | `unrelated` | `null`, or the judgement of R5 |
+ 
+@@ -558,8 +566,9 @@ currency, or whose own postings the FX-leg gate would hold back. It is
+ `false` on every other line. `review-file` MUST write it on every line of
+ every row, whatever the offer, so the shape does not vary by offer. Only
+ under the offer `fx_confirmation` does it decide anything: `m` is legal there
+-only on a line where it is `true` (R1). The parser takes it from the review
+-record, never from the file (C103).
++only on a line where it is `true`, or on the line `held_match` names with
++`chosen` or `rebound` (R1, R4). The parser takes it from the review record,
++never from the file (C103).
+ 
+ Each element of an `entries` list is a distinct pair of canonical `identity`
+ and review `fingerprint` with its `count`.
+@@ -576,9 +585,9 @@ this: a pair in `shown` that none of its `lines` holds (C85), or that its line
+ holds with a smaller `count` (C92; with the counts equal, C93 is accepted). An
+ approval binds only to the occurrences the file showed.
+ 
+-`review-file` MUST write `offer`, `lines` and `shown` when it records the
+-review, with `approved` and `unrelated` `null`. None of `offer`, `lines` and
+-`shown` changes afterwards.
++`review-file` MUST write `offer`, `lines`, `shown` and `held_match` when it
++records the review, with `approved` and `unrelated` `null`. None of `offer`,
++`lines`, `shown` and `held_match` changes afterwards.
+ 
+ **What `decide` stores.** When it records `a` or `m` for a row in this object,
+ `decide` MUST set the row's `approved` to
+@@ -595,7 +604,12 @@ when it records a new one, and wherever R4 or R6 ends an approval.
+ holds the offer `full`, `fx_confirmation` or `no_chosen_match`, the offers
+ under which `a`
+ creates. Under every other offer `a` aborts whatever the account column says,
+-typed over or not (R4, R5, R6; C51, C52).
++typed over or not (R4, R5, R6; C51, C52). Of the rows with those three
++offers, the rule applies only to one that is `skipped` or `rejected`, or
++`pending` or `approved` with neither a rebind (`match_source` `rebound`) nor
++an orphaned claim. On any other row, an `unverified` or `applied` one
++included, R4 decides what an account typed over does, also one that changes
++no search (C31, C33, C132, C140, C147).
+ 
+ The approved set is what the review searched and showed. Each search the
+ review ran in a destination account (R2) is fixed by that account, a currency
+@@ -636,7 +650,238 @@ same row saved as `?` leaves `approved` `null`.
+ 
+ ### R4. Replacement and withdrawal
+ 
+-Specified in the next revision (#199).
++A file can decide a row that an earlier `decide` has decided already, from
++the same review or from another current one ([§10.3][s103]). `decide` reads
++a file in two stages: stage 1 decodes the marks of each row into one
++decision, and stage 2 looks that decision up, with the row's state, in the
++decide table below. The table says what a decision does to a row; only the
++file-level rules change that, and only as precedence step 4 allows. The rest
++of this requirement defines what the table uses, gives the file-level rules,
++and says what `review-file` writes for a row decided before.
++
++**Precedence.** `decide` MUST take these steps in this order. An exit at any
++step ends `decide` there: no later step runs, and nothing from the file is
++recorded. No step changes the outcome of an earlier one, except as step 4
++says.
++
++0. The writer lock, then the refusal while a batch journal exists (exit 4)
++   and the version gate (exit 3), as [§10.3][s103] and [§10.4][s104] define
++   them (C148).
++1. The stale-review refusal of [§10.3][s103] (exit 3).
++2. Stage 1: exit 5 on any mark this specification makes illegal, judged by
++   the file and its review record.
++3. Stage 2, for each row of the review: the decide table. Exit 5 for one row
++   is exit 5 for the file.
++4. The file-level rules G1 to G3 (below). They change step 3's outcomes in
++   two ways only: they turn the whole file into exit 5, or G1 puts a group
++   rejection in place of a member's own outcome. A member's own exit 5 is
++   never replaced: it has ended `decide` at step 3 (C141).
++5. Apply-side consequences, such as the rows `apply` queues while matching
++   is paused in an account ([§8.2][s82], [§18.1][s181]). The writer part
++   defines them ([#129][i129]); they change no outcome of steps 0 to 4.
++
++Nothing from the file is recorded unless steps 0 to 4 pass, for every row.
++One staging transaction then records the whole file.
++
++**Stage 1: the decoded decision.** Stage 1 reads the file and the review
++record its header names, and nothing else (*Conventions*); R1, R2, R3's
++read-only compare, R5's syntax and R6's offers are its rules. Under the offer
++`orphan` the parser MUST also abort on `a` and on `s` on the row line, as R5
++aborts on `u` there: an orphaned row takes `m` on one candidate line, `x`, or
++`?` ([§8.2][s82]; C13). Each row of the review then has exactly one decoded
++decision:
++
++| Decoded decision | Marks in the file, read with the review record |
++|---|---|
++| `keep` | The row line is `?`, and no line under it is `m`. R5's `u` may ride along; it is R5's. |
++| `omitted` | The file does not list the row. |
++| `create` | `a`, where `held_match` (R3) is `null` or names a line with `chosen` or `rebound`; or `a` with the one `u` of R1's create, on the line `held_match` names with `search`. |
++| `confirm` | `a` without that `u`, where `held_match` names a line with `search`. Its entry is that line's, never the row's live `matched_entry`. |
++| `match` | `m` on one candidate line, the line `held_match` names included. Its entry is that line's. |
++| `skip`, `reject` | `s`, `x`. |
++
++So a saved file means the same each time it is read: whether `a` is a create
++or a confirm is fixed by the record, never by the row's live state.
++
++**Stage 2: the decide table.** For each row of the review, exactly one table
++row matches the row's state under the writer lock and its decoded decision,
++and `decide` MUST take that row's outcome. The columns:
++
++- **Status**: the row's `status` in staging ([0005 §11][s11]).
++- **Match**: the row's `match_source`, `none` where `matched_entry` is
++  `NULL`. `repaired` is an `approved` row whose rebind repaired an `applied`
++  row (the table's row for Status `applied`, Orphaned `yes`, Offer `orphan`
++  and Decision `match`) and which `apply` has not validated yet: its
++  `applied_entry` is `NULL`, and its `human_correction` holds its former
++  `applied_entry`. `rebound` is every other row whose `match_source` is
++  `rebound`.
++- **Orphaned**: whether the row's claim is orphaned ([§8.2][s82]). A row
++  that claims nothing is not.
++- **Offer**: the offer that the file's review record holds for the row,
++  `orphan` or `other`. Stage 1 has applied the limits of every other offer.
++- **Decision**: the decoded decision.
++- **Same**: whether the decision is the one the row has recorded: a `create`
++  with the stored destination on a row recorded as a create, a `confirm` of
++  the row's `search` match, a `match` on its `matched_entry`, `skip` on a
++  `skipped` row, `reject` on a `rejected` row. A `pending` row has none
++  recorded, so it is `no` there.
++- **Edited**: whether the file types over the row's account, or a
++  destination posting of its split (R3, *A destination typed over*). On an
++  `unverified` row every such edit is `yes`. On any other row only one that
++  changes the review's searches, as R3 compares them, is `yes`; an edit
++  between two accounts that are not the user's own is `no` there. A row the
++  file omits is not edited.
++
++A cell holds `any`, one value, or several. A combination staging cannot hold
++is `unreachable`, with its reason. The outcomes use these terms:
++
++- **the approval**: the row's `approved` (R3, *What `decide` stores*) in the
++  review record the file's header names, `null` in every other record;
++- **the withdrawal** ([§10.3][s103]): the row becomes `pending`, with no
++  approval. A `chosen` match is cleared and its claim released. A `rebound`
++  match gives way to the `matched_entry` and `match_source` that
++  `human_correction` keeps, so that claim is orphaned again. A `search` match
++  and its claim stay. The row's judgement (R5) stays;
++- **the rebind** ([§8.2][s82]): `matched_entry` becomes the line's entry and
++  `match_source` `rebound`; `applied_entry` is cleared; `human_correction`
++  keeps the former `matched_entry`, `match_source` and `applied_entry`,
++  except on an `approved` or `unverified` row whose Match is already
++  `rebound` or `repaired`, where it stays as it is; the row gets the
++  approval. Nothing is written to the ledger;
++- **the group rejection**: G1, below.
++
++Matching paused in an account ([§8.2][s82]) is not a column: it changes no
++stage 1 legality and no outcome in the table, and what it bars, `apply`
++queues (step 5).
++
++| Status | Match | Orphaned | Offer | Decision | Same | Edited | Outcome | Cases |
++|---|---|---|---|---|---|---|---|---|
++| `pending` | `none`, `search`, `chosen` | any | any | `keep`, `omitted` | any | any | no-op: only an `approved` row is withdrawn ([§10.3][s103]), and an orphaned claim stays ([§8.2][s82]) | C23, C44 |
++| `skipped`, `rejected` | `none`, `search`, `chosen`, `rebound` | any | any | `keep`, `omitted` | any | any | no-op: only an `approved` row is withdrawn ([§10.3][s103]) | C35, C69 |
++| `approved` | `none`, `search` | any | any | `keep`, `omitted` | any | any | record the withdrawal | C26, C45, C117 |
++| `approved` | `chosen`, `rebound` | `no` | any | `keep`, `omitted` | any | any | record the withdrawal | C29, C30, C139 |
++| `approved` | `chosen`, `rebound` | `yes` | any | `keep`, `omitted` | any | any | no-op: no withdrawal drops an orphaned claim ([§8.2][s82]) | C33 |
++| `approved` | `repaired` | `no` | any | `keep`, `omitted` | any | any | record the end of the repair: the row `applied` again, with `matched_entry`, `match_source` and `applied_entry` back from `human_correction`, and no approval; the claim held before the repair is orphaned again | C125 |
++| `approved` | `repaired` | `yes` | any | `keep`, `omitted` | any | any | exit 5: ending the repair would drop the row's orphaned claim, and no withdrawal drops an orphaned claim ([§8.2][s82]) | C144 |
++| `pending`, `approved` | `none`, `search`, `chosen` | `no` | `other` | `create` | any | `no` | record the create (R3): `approved`, the saved destination, the approval; a match the row holds is cleared and its claim released ([§18.1][s181]); G3 checks a create on a `search` match | C7, C21, C24, C26, C119, C143 |
++| `skipped`, `rejected` | `none`, `search`, `chosen`, `rebound` | any | `other` | `create` | any | `no` | record the create (R3): `approved`, the saved destination, the approval; a match the row holds is cleared and its claim released ([§18.1][s181]); G3 checks a create on a `search` match | C122 |
++| `pending`, `approved` | `none`, `search`, `chosen` | `no` | `other` | `create`, `confirm` | any | `yes` | record R3's *A destination typed over*: no approval, the row `pending` and queued with the edit; on an `approved` row, the withdrawal | C91, C96, C118 |
++| `skipped`, `rejected` | `none`, `search`, `chosen`, `rebound` | any | `other` | `create`, `confirm` | any | `yes` | record R3's *A destination typed over*: no approval, the row `pending` and queued with the edit, and a match the row holds cleared, since its skip or rejection released that claim ([§8.2][s82]) | C122, C142 |
++| `pending`, `approved` | `none`, `search`, `chosen` | `no` | `other` | `confirm` | any | `no` | record the confirm (R1): `approved`, `matched_entry` the entry `held_match` names, `match_source` `search`, the approval; G2 checks the claim | C6, C25, C26 |
++| `skipped`, `rejected` | `none`, `search`, `chosen`, `rebound` | any | `other` | `confirm` | any | `no` | record the confirm (R1): `approved`, `matched_entry` the entry `held_match` names, `match_source` `search`, the approval; G2 checks the claim | C122 |
++| `pending` | `none`, `search`, `chosen` | `no` | any | `match` | any | any | record the chosen match (R1): `approved`, `matched_entry` the line's entry, `match_source` `chosen`, the approval; G2 checks the claim | C1, C54, C98, C105 |
++| `approved` | `none`, `search` | `no` | any | `match` | any | any | record the chosen match (R1): `approved`, `matched_entry` the line's entry, `match_source` `chosen`, the approval; G2 checks the claim | C26, C119 |
++| `approved` | `chosen` | `no` | any | `match` | `no` | any | record the chosen match (R1): `approved`, `matched_entry` the line's entry, `match_source` `chosen`, the approval; G2 checks the claim | C120 |
++| `skipped`, `rejected` | `none`, `search`, `chosen`, `rebound` | any | any | `match` | any | any | record the chosen match (R1): `approved`, `matched_entry` the line's entry, `match_source` `chosen`, the approval; G2 checks the claim | C121 |
++| `approved` | `chosen`, `rebound`, `repaired` | `no` | any | `match` | `yes` | any | record the approval alone; the match and `human_correction` stay: the same choice, or the same rebind, seen again ([§8.2][s82]); G2 checks the claim | C28, C32, C125 |
++| `approved` | `rebound`, `repaired` | `no` | any | `match` | `no` | any | exit 5: a different candidate under a rebound row ([§8.2][s82]) | C32 |
++| `pending` | `none`, `search`, `chosen` | `yes` | `orphan` | `match` | any | any | record the rebind (R1); the row `approved`; G2 checks the claim | C1, C46, C47, C48, C138 |
++| `approved` | any | `yes` | `orphan` | `match` | `no` | any | record the rebind (R1); the row `approved`; G2 checks the claim | C34, C126 |
++| `approved` | any | `yes` | `orphan` | `match` | `yes` | any | exit 5: an orphaned claim, the row's own or the one that withdrawing its rebind or repair would restore, takes only `x`, or `m` on another candidate under the offer `orphan` ([§8.2][s82]) | C34 |
++| `pending`, `approved` | `none`, `search`, `chosen` | `yes` | `other` | `create`, `confirm`, `match`, `skip` | any | any | exit 5: an orphaned claim, the row's own or the one that withdrawing its rebind or repair would restore, takes only `x`, or `m` on another candidate under the offer `orphan` ([§8.2][s82]) | C33, C45 |
++| `approved` | `rebound`, `repaired` | any | `other` | `create`, `confirm`, `skip` | any | any | exit 5: an orphaned claim, the row's own or the one that withdrawing its rebind or repair would restore, takes only `x`, or `m` on another candidate under the offer `orphan` ([§8.2][s82]) | C31, C125, C147 |
++| `approved` | `rebound`, `repaired` | `yes` | `other` | `match` | any | any | exit 5: an orphaned claim, the row's own or the one that withdrawing its rebind or repair would restore, takes only `x`, or `m` on another candidate under the offer `orphan` ([§8.2][s82]) | C34 |
++| `pending`, `approved` | `none`, `search`, `chosen` | `no` | `other` | `skip` | any | any | record `skipped`, with no approval; the row's claim is released | C59, C80, C117 |
++| `rejected` | `none`, `search`, `chosen`, `rebound` | any | `other` | `skip` | any | any | record `skipped`, with no approval; the row's claim is released | C121 |
++| `skipped` | `none`, `search`, `chosen`, `rebound` | any | `other` | `skip` | any | any | no-op: the row is `skipped` already | C121 |
++| `pending`, `approved`, `skipped` | `none`, `search`, `chosen` | any | any | `reject` | any | any | record `rejected`, with no approval; the row's claim is released ([§8.2][s82]) | C33, C44, C58, C117, C121 |
++| `approved`, `skipped` | `rebound` | any | any | `reject` | any | any | record `rejected`, with no approval; the row's claim is released ([§8.2][s82]) | C31, C138 |
++| `approved` | `repaired` | any | any | `reject` | any | any | record `rejected`, with no approval; the row's claim is released ([§8.2][s82]) | C125 |
++| `rejected` | `none`, `search`, `chosen`, `rebound` | any | any | `reject` | any | any | no-op: the row is `rejected` already | C121 |
++| `unverified` | `none`, `search`, `chosen`, `rebound` | any | any | `omitted` | any | any | no-op: the row keeps its match, its claim and its state until `resolve` ([§10.3][s103]) | C130, C135 |
++| `unverified` | `none`, `search`, `chosen`, `rebound` | any | any | `keep` | any | `no` | no-op: the row keeps its match, its claim and its state until `resolve` ([§10.3][s103]) | C130, C131, C145 |
++| `unverified` | `none`, `search`, `chosen`, `rebound` | any | `other` | `skip` | any | `no` | no-op: `s` keeps the row's state and claim ([§10.3][s103]) | C130 |
++| `unverified` | `none`, `search`, `chosen`, `rebound` | any | any | `reject` | any | any | record the group rejection (G1) | C132, C135 |
++| `unverified` | `none`, `search`, `chosen`, `rebound` | any | any | `keep`, `match` | any | `yes` | exit 5: no decision on an `unverified` row carries an edit; `x` rejects it, and the user books it anew | C132, C140, C141 |
++| `unverified` | `none`, `search`, `chosen`, `rebound` | any | `other` | `create`, `confirm`, `skip` | any | `yes` | exit 5: no decision on an `unverified` row carries an edit; `x` rejects it, and the user books it anew | C132, C140, C141 |
++| `unverified` | `none`, `search`, `chosen`, `rebound` | `no` | `other` | `create`, `confirm`, `match` | `yes` | `no` | record a reapproval ([§10.3][s103]): the approval alone, the row staying `unverified`; G2 checks the claim of a `confirm` or `match` | C130, C145 |
++| `unverified` | `none`, `search`, `chosen`, `rebound` | `no` | `orphan` | `match` | `yes` | `no` | no-op: the rebind seen again; `matched_entry`, `match_source`, `human_correction` and the pause stay ([§8.2][s82]) | C134 |
++| `unverified` | `none`, `search`, `chosen`, `rebound` | `no` | any | `match` | `no` | `no` | exit 5: an `unverified` row is reapproved only as it stands, never matched or created anew ([§10.3][s103], [§18.1][s181]) | C133, C134 |
++| `unverified` | `none`, `search`, `chosen`, `rebound` | `no` | `other` | `create`, `confirm` | `no` | `no` | exit 5: an `unverified` row is reapproved only as it stands, never matched or created anew ([§10.3][s103], [§18.1][s181]) | C131 |
++| `unverified` | `none`, `search`, `chosen`, `rebound` | `yes` | `other` | `create`, `confirm`, `match` | any | `no` | exit 5: an orphaned claim, the row's own or the one that withdrawing its rebind or repair would restore, takes only `x`, or `m` on another candidate under the offer `orphan` ([§8.2][s82]) | C134 |
++| `unverified` | `none`, `search`, `chosen`, `rebound` | `yes` | `orphan` | `match` | `yes` | `no` | exit 5: an orphaned claim, the row's own or the one that withdrawing its rebind or repair would restore, takes only `x`, or `m` on another candidate under the offer `orphan` ([§8.2][s82]) | C134 |
++| `unverified` | `none`, `search`, `chosen`, `rebound` | `yes` | `orphan` | `match` | `no` | `no` | record the rebind (R1), the row staying `unverified`; G2 checks the claim | C134 |
++| `applied` | `none`, `search`, `chosen`, `rebound` | any | any | `keep`, `omitted` | any | any | no-op: an `applied` row's decision changes only through `autobook undo` or the repair ([§18.1][s181]) | C127 |
++| `applied` | `none`, `search`, `chosen`, `rebound` | any | `other` | `create`, `confirm`, `match` | `yes` | any | no-op: the decision the row was applied with, seen again: a retry ([§8.2][s82]) | C127, C129 |
++| `applied` | `none`, `search`, `chosen`, `rebound` | any | `orphan` | `match` | `yes` | any | no-op: the decision the row was applied with, seen again, also while its claim is orphaned; the orphan stays ([§8.2][s82]) | C127, C128 |
++| `applied` | `none`, `search`, `chosen`, `rebound` | `yes` | `orphan` | `match` | `no` | any | record the rebind (R1), which repairs the row: `approved`, Match `repaired`; G2 checks the claim | C123 |
++| `applied` | `none`, `search`, `chosen`, `rebound` | `yes` | `orphan` | `reject` | any | any | record `rejected`, with no approval: the repair's other decision; the claim is released, and nothing is written to the ledger ([§8.2][s82]) | C124 |
++| `applied` | `none`, `search`, `chosen`, `rebound` | any | `other` | `create`, `confirm`, `match` | `no` | any | exit 5: another decision on an `applied` row needs `autobook undo` ([§8.2][s82]); only the repair, under the offer `orphan`, changes it ([§18.1][s181]) | C129, C147 |
++| `applied` | `none`, `search`, `chosen`, `rebound` | any | `other` | `skip`, `reject` | any | any | exit 5: another decision on an `applied` row needs `autobook undo` ([§8.2][s82]); only the repair, under the offer `orphan`, changes it ([§18.1][s181]) | C127, C128 |
++| `applied` | `none`, `search`, `chosen`, `rebound` | `no` | `orphan` | `match` | `no` | any | exit 5: another decision on an `applied` row needs `autobook undo` ([§8.2][s82]); only the repair, under the offer `orphan`, changes it ([§18.1][s181]) | C127 |
++| `applied` | `none`, `search`, `chosen`, `rebound` | `no` | `orphan` | `reject` | any | any | exit 5: another decision on an `applied` row needs `autobook undo` ([§8.2][s82]); only the repair, under the offer `orphan`, changes it ([§18.1][s181]) | C127 |
++| `pending`, `skipped`, `rejected`, `unverified`, `applied` | `repaired` | any | any | any | any | any | unreachable — `repaired` is defined for `approved` rows only |  |
++| `pending` | `rebound` | any | any | any | any | any | unreachable — a rebind leaves its row `approved` or `unverified`; the withdrawal that makes it `pending` again restores the former `match_source`, and R3's queue clears the match of a `skipped` or `rejected` row |  |
++| any | `none`, `search`, `chosen` | any | `orphan` | `create`, `confirm`, `skip` | any | any | unreachable — under the offer `orphan`, stage 1 aborts on `a` and `s` |  |
++| `approved`, `skipped`, `rejected`, `unverified`, `applied` | `rebound` | any | `orphan` | `create`, `confirm`, `skip` | any | any | unreachable — under the offer `orphan`, stage 1 aborts on `a` and `s` |  |
++| `approved` | `repaired` | any | `orphan` | `create`, `confirm`, `skip` | any | any | unreachable — under the offer `orphan`, stage 1 aborts on `a` and `s` |  |
++
++**File-level rules.** These act on the file as a whole, after the table
++(precedence step 4):
++
++1. **G1. A group rejection.** `reject` on an `unverified` row takes along
++   every unresolved row that `resolve` would decide with it ([§10.3][s103],
++   [0005 §10.4][s104], [§18.2][s182]), a row the file omits included. Each
++   becomes `rejected` with a new revision and no approval, its claim
++   released and its entry left as the user's. For those rows this replaces
++   their own outcome in the table, a `no-op` included (precedence step 4).
++   A `create`, `confirm` or `match` on one of them in the same file turns
++   the file into exit 5 (C135, C137). A member whose own outcome is exit 5
++   has ended `decide` before this rule (C141).
++2. **G2. The claim check.** For each row whose outcome records a `confirm`
++   or a `match`, `decide` checks under the writer lock that the entry still
++   passes the row's match predicate, that no other row claims it for the
++   row's source account and currency, and that it still has the review
++   fingerprint the review showed ([§8.2][s82], [§18.1][s181]). It checks
++   the file's choices together: a claim the file releases counts as free,
++   and one it takes as taken. A row that fails turns the file into exit 5
++   (C25, C138).
++3. **G3. A create on a row with a proposed match.** A `create` on a row
++   whose match is `search` at `decide` turns the file into exit 5, unless
++   the review record's `held_match` names a line with `search`: only then
++   is it R1's create over that match, made with that line's `u`. Any other
++   review was written while the row held another match or none, or while no
++   line stood for the match's entry alone (R2): it did not show that match
++   as the row's proposal, so its `a` never clears it (C143).
++
++R1's two `m` on one entry stay a stage 1 abort.
++
++**What `review-file` writes for a row decided before.**
++
++- **`held_match`.** `review-file` MUST record the line of a listed row's
++  match in its `held_match` (R3): with `search` where the row's match is a
++  `search` match, the automatic trade match of R1 (C14), and with `chosen`
++  or `rebound` on a row that *Pre-marking* (below) covers. It records `null`
++  otherwise, and wherever no line of kind `m` stands for the match's entry
++  alone (R2).
++- **Pre-marking.** Where a review lists an `approved` or `unverified` row
++  whose `match_source` is `chosen` or `rebound`, `review-file` MUST record
++  the line of that match in `held_match` with that `match_source`, write
++  `?` on the row line and no `u` under the row (R5), and write `m` on that
++  line (C27). The exception is an `unverified` row that `propose`
++  re-proposed after its last approval, as it does for a later statement
++  with a changed memo: [§18.1][s181] invalidates that approval, and the row
++  needs a fresh one. `propose` MUST then set the row's `approved` to `null`
++  in every review record (R3). The new revision `resolve` gives a row it
++  leaves `unverified` is not a re-proposal ([0005 §10.4][s104]).
++  `review-file` pre-marks an `unverified` row only while a review record
++  holds its approval. Otherwise it writes `-` on that line, so the fresh
++  reapproval is an `m` the user types there (C145). It does not pre-mark a
++  `search` match, nor an `applied` row (*Open questions*). With the `m` on
++  that line, the row's decision is a `match` with Same `yes`; without it, a
++  `keep`.
++- **A pre-marked `unverified` row.** Above the row line of each `unverified`
++  row it pre-marks, and above the row's other comment lines, `review-file`
++  MUST write a `#` comment line that tells the user what the decide table
++  gives for the row with that `m` cleared (C146). Its wording is free, and
++  the parser takes nothing from it.
++- **The pause.** Where matching is paused in a source account
++  ([§8.2][s82]), `review-file` MUST write a `#` comment line that names the
++  pause above the row line of each listed row of that account, except a row
++  whose own claim pauses it, and above R1's comment where the row has one.
++  Its wording is free, and the parser takes nothing from it (C116).
++
++*Observable:* each row of the decide table names the cases that show it.
+ 
+ ### R5. The evidence-only "unrelated" decision
+ 
+@@ -694,9 +939,12 @@ entry or a higher count is not covered, and defers the assertion again
+ **Keeping and replacing it.** `review-file` MUST write `u` on a candidate line
+ whose entries the judgement in force covers entirely and on which *Syntax*
+ allows `u` under the row's offer, with the row line `?`; it writes `-`
+-otherwise. So on the proposed match's line of an automatic trade match, under
+-the offer `full`, it always writes `-` (R1), and no `u` that `review-file`
+-writes makes the unedited file abort. Edited, it can: `a` on the row line
++otherwise. Under a row whose review record's `held_match` names a line with
++`chosen` or `rebound` (R4), it writes `-` on every line but the one it
++pre-marks with `m`, since `u` beside `m` aborts (R1). So on the proposed
++match's line of an automatic trade match, under the offer `full`, it always
++writes `-` (R1), and no `u` that `review-file` writes makes the unedited file
++abort. Edited, it can: `a` on the row line
+ beside a `u` that `review-file` wrote aborts, as `a` with `u` does outside
+ R1's case (*Syntax*; C111), and the user's way out is to clear that `u`, or to
+ decide the row with `s` or `x` where its offer allows them; a create ends the
+@@ -709,7 +957,11 @@ row's offer: the judgement then covers an entry on a judgement line exactly
+ where its line is marked `u` in this file. The coverage of every entry on no
+ judgement line is kept unchanged, for example that of the proposed match of an
+ automatic trade match, whose line allows only the `u` of R1's create and on
+-which `review-file` always writes `-` (C108, C109). Where the row has at least
++which `review-file` always writes `-` (C108, C109). Under a row whose review
++record's `held_match` names a line with `chosen` or `rebound` (R4), a `-` on
++a judgement line ends no coverage: the entries on the lines the user marks
++`u` are added, and the rest of the judgement is kept (C139). Where the row
++has at least
+ one judgement line, `decide` MUST record the resulting judgement as the row's
+ `unrelated` in the review record the file's header names (`null` where it
+ covers no entry: no judgement), and MUST set the row's `unrelated` to `null`
+@@ -744,7 +996,10 @@ and count under `unrelated`.
+ 
+ ### R6. `m`, `s`, `x`, `a` on `unverified`, FX-held and multi-currency rows
+ 
+-**`unverified` rows.** Specified in the next revision (#199).
++**`unverified` rows.** R4's decide table decides an `unverified` row
++([0005 §10.4][s104]) in its rows with Status `unverified`, and R4's
++file-level rule G1 takes a rejection of one along to the rows `resolve`
++decides with it. E4 shows such rows.
+ 
+ **FX-held and other no-create rows.** A no-create row (*Conventions*: an
+ FX-held row, a rule-excluded row, or any other `out_of_scope` row the review
+@@ -806,9 +1061,7 @@ stated outcome: [#32][i32]'s for what `review-file` writes and records,
+ All data is synthetic. Each example is its own ledger and staging: no entry
+ of one example is in another's. The match window is ±5 days
+ ([§8.2][s82]); within an example, every entry a row's screens find is shown
+-under that row. The cases of R4 and of R6's `unverified` part, with
+-their example E4, come with the next revision ([#199][i199]); the gaps in the
+-numbering are theirs.
++under that row.
+ 
+ ### E1. Candidate lines and `m`
+ 
+@@ -993,6 +1246,43 @@ judgement the offer no longer shows*):
+ 6d7e8f.m9c1e3a5b7d28      -   2026-08-21    -40,00 EUR   Ausgaben:Freizeit            Zeta Markt
+ ```
+ 
++### E4. `unverified` rows and an S2 group
++
++Four rows of one batch that `apply` wrote and never validated. The user
++cleared the batch's journal with `autobook resolve BATCH --keep-current`,
++whose batch assertions failed against the ledger as it stands, so every row
++of the batch became `unverified`, each with a new revision, and each holds
++its claim ([0005 §10.4][s104]):
++
++- `0b1c2d`, a line of `Aktiva:Bank:Haushaltskonto` created as a booking to
++  `Ausgaben:Lebensmittel`;
++- `5e6f70`, a line of `Aktiva:Bank:Girokonto` whose claim was orphaned and
++  which the batch's file rebound to the hand-written entry shown as
++  `5e6f70.m8d2f4b6a0c13` (`match_source` `rebound`). A second hand-written
++  entry passes its match predicate. It is an ordinary row, so its offer is
++  `no_chosen_match`. No statement has re-proposed it since that file, so
++  `review-file` pre-marks its match, with a comment above it (R4); it is the
++  only listed row of its account;
++- `c2d4e6` and `f8a0b2`, one S2 trade group ([§18.2][s182]) that `resolve`
++  decides together: `c2d4e6` is the purchase's cash line on the settlement
++  account `Aktiva:Broker:Verrechnung`, and `f8a0b2` its units line on
++  `Aktiva:Depot:Broker`. S2 defines the form of its rows; the two lines
++  below only illustrate them.
++
++Neither `0b1c2d` nor the two S2 rows shows a candidate. As `review-file`
++writes it:
++
++```
++# autobook-review 01JZE5F6G7H8J9K0MNPQRSTVWX
++0b1c2d                    ?   2026-09-01    -64,30 EUR   Ausgaben:Lebensmittel        MUSTERMARKT
++#   unverified: clearing this m records nothing; the match stays until resolve
++5e6f70                    ?   2026-09-02    -19,99 EUR   (none)                       ZETA MARKT
++5e6f70.m8d2f4b6a0c13      m   2026-09-02    -19,99 EUR   Ausgaben:Freizeit            Zeta Markt
++5e6f70.m1e3a5c7b9d24      -   2026-09-04    -19,99 EUR   Ausgaben:Lebensmittel        Zeta Markt Imbiss
++c2d4e6                    ?   2026-09-03   -500,00 EUR   Aktiva:Broker:Clearing       KAUF MUSTER ETF
++f8a0b2                    ?   2026-09-03     5 MUSTETF   Aktiva:Broker:Clearing       KAUF MUSTER ETF
++```
++
+ ### E5. Rows that offer no create
+ 
+ A row on `Aktiva:Bank:Girokonto`, a single-currency source, that a deciding
+@@ -1062,6 +1352,8 @@ on the candidate's ground alone (*Conventions*), and its offer is
+ | C10 | R1 | an entry of a row's source account at the row's amount that both the exact-match search and §7's amount-independent transfer screen find | `review-file` writes one line, of kind `m`; `lines` holds the entry once, `shown` in both screens |
+ | C11 | R1 | E1: what `review-file` writes for `e93f05.m5e0b77c4a912` | the amount column shows `100,00 GBP`, the movement in the row's currency |
+ | C12 | R1 | E1: what `review-file` records for `4b7a10` | offer `orphan` |
++| C13 | R4 | E1, first file, with `a` on `4b7a10`, its candidate lines `-`; again with `s` | exit 5 both times: under the offer `orphan`, stage 1 takes no `a` and no `s` |
++| C14 | R4 | C6's row: what `review-file` records | `held_match` names the proposed match's line, with `match_source` `search`; `review-file` writes that line `-` |
+ | C15 | R5 | E1, first file, with `x` on `4b7a10`, `4b7a10.m3fa9c2e1b7d0` `-` and `4b7a10.m71d2e05c9a4b` `u` | exit 5: no `u` on an orphaned row |
+ | C16 | R2 | two entries with one review fingerprint under a row | `review-file` writes one candidate line, with the number 2 |
+ | C17 | R2 | E2 with `m` on `a07c31.mb44d0e91f2a6` | exit 5 |
+@@ -1071,6 +1363,17 @@ on the candidate's ground alone (*Conventions*), and its offer is
+ | C21 | R2 | E2 with `a` on `6f2e88`, its candidate lines `-` | approved create; the destination-only entry is in `shown.exact` under `Aktiva:Bank:Girokonto` |
+ | C22 | R3 | `a` on a trade line proposed with no candidate | empty set: `approved.decision` `create`, `shown.exact` present with `"entries": []` |
+ | C23 | R3 | the same row saved `?` | none: `approved` is `null` |
++| C24 | R4 | C7's file read again by `decide` | the create stands: the approval again, `matched_entry` still cleared and the claim still released |
++| C25 | R4 | after C7, C7's file with that `u` cleared | a confirm: `approved`, `matched_entry` the entry of the proposed match's line, `match_source` `search`; exit 5 where another row has claimed that entry since C7 (G2) |
++| C26 | R4 | after C6: C6's file read again; that file with `m` on the proposed match's line; C7's file; C6's file saved `?` | the first: the approval again, the match unchanged; the second: a chosen match on the same entry, `match_source` `chosen`, with the approval; the third: a create, `matched_entry` cleared and its claim released; the fourth: the withdrawal: `pending`, no approval, the `search` match and its claim kept |
++| C27 | R4 | after C1, `4b7a10` having been `pending` before it with a `search` match whose entry the user edited (each later case that starts after C1 reads it so): what the next `review-file` writes and records for E1's three rows | each row line `?`; `m` on `4b7a10.m3fa9c2e1b7d0`, `8c01d2.m5e0b77c4a912` and `e93f05.m5e0b77c4a912`, every other candidate line `-`; `held_match` names those lines, with `rebound`, `chosen` and `chosen`; `4b7a10`'s offer is `no_chosen_match`, no longer `orphan`, and no pause comment stands above it, since its own rebind keeps `Aktiva:Bank:Girokonto` paused until `apply` validates it |
++| C28 | R4 | C27's file saved as written | exit 0: every row keeps its match, and the approvals move to C27's record; `4b7a10` stays `rebound`, its `human_correction` as C1 left it, and no orphaned claim is restored; the pause is unchanged |
++| C29 | R4 | C27's file with the `m` on `8c01d2.m5e0b77c4a912` cleared | `8c01d2` `pending`, `matched_entry` cleared and its claim released, no approval; the other rows as in C28 |
++| C30 | R4 | C27's file with the `m` on `4b7a10.m3fa9c2e1b7d0` cleared | `4b7a10` `pending`, its former `matched_entry` and `match_source` back from `human_correction`, that claim orphaned again; `Aktiva:Bank:Girokonto` stays paused |
++| C31 | R4 | C27's file with the `m` under `4b7a10` moved to `4b7a10.m71d2e05c9a4b`; again with that `m` cleared and `a` on `4b7a10`, its account typed over to `Ausgaben:Freizeit`, or `s` on it; again with the `m` cleared and `x` on `4b7a10` | the first: exit 5 at stage 1, since under `no_chosen_match` `m` is legal only on the pre-marked line (R1); the second: exit 5; the third: `4b7a10` `rejected` and its claim released, so no orphaned claim is left in the account |
++| C32 | R4 | after C1: E1's first file read again; that file with the `m` under `4b7a10` moved to `4b7a10.m71d2e05c9a4b` | the first: the approvals again; `4b7a10` stays `rebound`, and its `human_correction` is not overwritten; the second: exit 5 |
++| C33 | R4 | after C1, the user edits the conversion entry of `8c01d2` and `e93f05`, so both claims are orphaned: C27's file saved as written; with both `m` cleared; with both `m` cleared and `x` on both rows; with both `m` cleared and `a` on `8c01d2`, its account typed over to `Ausgaben:Sonstiges` | the first: exit 5; the second: nothing recorded for either row, and both claims stay orphaned; the third: both `rejected` and their claims released; the fourth: exit 5 |
++| C34 | R4 | after C1, the user edits the entry of `4b7a10.m3fa9c2e1b7d0`, so `4b7a10`'s claim is orphaned: C27's file saved as written; E1's first file read again; the next review, with the offer `orphan` for `4b7a10`, saved with `m` on `4b7a10.m71d2e05c9a4b` | the first and the second: exit 5; the third: `4b7a10` rebound to that entry, `approved`, its `human_correction` as C1 left it |
+ | C35 | R5 | E3, `u` on the evidence-only row `d41e90` | stays `rejected`; the entry recorded under `unrelated` |
+ | C36 | R5 | E3, `u` on the FX-held row `77b3c5` | status unchanged, nothing created; the entry recorded under `unrelated` |
+ | C37 | R5 | E3 with `a` on `d41e90` and its candidate line `-` | exit 5 |
+@@ -1080,6 +1383,11 @@ on the candidate's ground alone (*Conventions*), and its offer is
+ | C41 | R5 | E3 with `m` on `3e4f5a.m0f5c8b3e6a27` | exit 5: a rejected row never becomes a match |
+ | C42 | R5 | E3 with `s` on `3e4f5a` | exit 5 |
+ | C43 | R5 | E3 with `u` on `3e4f5a.m0f5c8b3e6a27` | stays `rejected`, nothing created; the entry recorded under `unrelated` |
++| C44 | R4 | E1, first file, with `x` on `4b7a10`, its candidate lines `-`; again with the `m` under `4b7a10` cleared, its row line `?` | the first: `4b7a10` `rejected` and its claim released, so it no longer pauses `Aktiva:Bank:Girokonto`; the second: nothing recorded for `4b7a10`: its orphaned claim stays, and so does the pause |
++| C45 | R4 | after C6, the user edits the proposed match's entry, so the row's claim is orphaned: C6's file read again; that file saved `s`; that file saved `?` | the first and the second: exit 5; the third: the withdrawal: `pending`, no approval, the orphaned claim kept |
++| C46 | R4 | E1, first file, in a variant that also lists `2f3a4b`, an orphaned EUR row of `Aktiva:Bank:Waehrungskonto` with one candidate line, saved with `m` on that line as well | exit 0: `2f3a4b` rebound, and `8c01d2` and `e93f05` chosen matches as in C1; the pause changes no outcome |
++| C47 | R4 | E1, first file, in a variant that also lists `5c6d7e`, a row of `Aktiva:Bank:Girokonto` with the offer `no_chosen_match` and one candidate line, saved with `a` on `5c6d7e` | exit 0: `4b7a10` rebound and `5c6d7e` an approved create; the pause changes neither; what `apply` does with `5c6d7e` while the account is paused is the writer part's ([#129][i129]) |
++| C48 | R4 | E1, second file, in a variant whose ledger also holds a hand-written entry of −42,90 EUR dated 2026-07-23, shown under the two rows as `1a2b3c.m7c2e9a4b1d36` and `4d5e6f.m7c2e9a4b1d36`; saved with `m` on `1a2b3c.m9a1c04e8b2f7` and on `4d5e6f.m7c2e9a4b1d36` | exit 0: both rows rebound, each to its own entry |
+ | C49 | R6 | what `review-file` writes for `77b3c5`, `2c3d4e` (rule-excluded) and `5f6a7b` | never `a`, a no-create comment above each; offer `no_create` for `77b3c5` and `2c3d4e`, `no_create_multi` for `5f6a7b` |
+ | C50 | R6 | E3 with `a` on `77b3c5` and its candidate line `-` | exit 5 |
+ | C51 | R6 | E5 with `a` on `2c3d4e` (rule-excluded) and its account typed over to `Ausgaben:Freizeit`, the other rows `?` | exit 5 |
+@@ -1147,6 +1455,39 @@ on the candidate's ground alone (*Conventions*), and its offer is
+ | C113 | R1 | E1, third file, in a second variant whose ledger also holds a third hand-written entry in `6a7b8c`'s window, dated 2026-07-23, with exactly two postings in one currency, `Aktiva:Bank:Haushaltskonto  -12,00 EUR` and `Aktiva:Bank:Waehrungskonto  12,00 EUR`: a transfer into E1's multi-currency source account, whose statements admitted to staging carry EUR and GBP. The postings proposed for the row, to `Ausgaben:Lebensmittel`, are unchanged. What `review-file` writes and records for `6a7b8c` | three candidate lines of kind `m`; the new one, `6a7b8c.m1b3d5f7a9c26`, shows `-12,00 EUR` and, in its account column, `Aktiva:Bank:Waehrungskonto`, with no posting lines; offer `fx_confirmation`: the entry moves one currency, but the FX-leg gate would hold its own postings back ([§7][s7]), the candidate's ground (*Conventions*); `fx_offered` `true` on that line and `false` on the other two; its `postings` is `null` |
+ | C114 | R1 | that second variant with `m` on `6a7b8c.m1b3d5f7a9c26`, the row line `?` | accepted: a chosen match, `matched_entry` that entry, `match_source` `chosen`, `approved`; nothing created |
+ | C115 | R1 | C107's row, in the file as `review-file` wrote it, saved with `m` on its candidate line, the row line `?` | accepted: a chosen match, `matched_entry` that entry, `match_source` `chosen`, `approved`; nothing created. The line's `fx_offered` is `false`, which decides nothing under the offer `full` (R3) |
++| C116 | R4 | C47's variant: what `review-file` writes | a `#` comment line naming the pause directly above `5c6d7e`'s row line, and none above `4b7a10`, whose own claim pauses the account |
++| C117 | R4 | each after C53: E5 saved with `8b9c0d` `?`, the other rows `?`; with `s` on `8b9c0d`; with `x` on it | `8b9c0d` `pending`, no approval; `skipped`; `rejected` |
++| C118 | R4 | after C21, C91's file | `6f2e88` `pending`, its approval ended in every record, and `Aktiva:Bank:Tagesgeld` kept for the next review |
++| C119 | R4 | E1, first file, with the `m` under `8c01d2` cleared and `a` on `8c01d2`, its account typed over to `Ausgaben:Sonstiges`; then E1's first file as written | the first: an approved create, booked to `Ausgaben:Sonstiges`; the second: a chosen match on the conversion entry, which replaces the create |
++| C120 | R4 | a row with the offer `full` and two candidate lines of kind `m`, after a `decide` recorded `m` on the first: a file with `m` on the second | a chosen match on the second entry; the first entry's claim released |
++| C121 | R4 | after C1: E1's first file with the `m` under `8c01d2` cleared and `x` on `8c01d2`; that file read again; then E1's first file with the `m` under `8c01d2` cleared and `s` on `8c01d2`; that file read again; then E1's first file as written | `8c01d2` `rejected`, its claim released; nothing recorded; `skipped`; nothing recorded; a chosen match again (G2) |
++| C122 | R4 | after C80, `6f2e88` `rejected`: C21's file; again after C80: C91's file; C6's row rejected by its file saved `x`, then C6's file as in C6 | an approved create; `6f2e88` `pending` with `Aktiva:Bank:Tagesgeld` kept and no approval; a confirm of the proposed match (G2) |
++| C123 | R4 | after C28 and an `apply` that validates E1's three rows, each `applied`, the user edits the entry of `4b7a10.m3fa9c2e1b7d0`, and the next review lists `4b7a10` with the offer `orphan`: saved with `m` on `4b7a10.m71d2e05c9a4b` | the repair: `4b7a10` `approved`, `matched_entry` that entry, `match_source` `rebound`, `applied_entry` cleared, `human_correction` holding the former `matched_entry`, `match_source` and `applied_entry`; nothing written to the ledger |
++| C124 | R4 | that review saved with `x` on `4b7a10` | `4b7a10` `rejected` and its claim released; the ledger byte-identical |
++| C125 | R4 | after C123, the next review (`m` pre-marked on `4b7a10.m71d2e05c9a4b`): saved as written; with that `m` cleared; with it cleared and `s` on `4b7a10`; with it cleared and `x` | the approval alone, the repair unchanged; `4b7a10` `applied` again, its `matched_entry`, `match_source` and `applied_entry` back from `human_correction`, no approval, its claim orphaned again (*Open questions*); exit 5; `rejected` and its claim released |
++| C126 | R4 | after C123, the user edits the entry of `4b7a10.m71d2e05c9a4b` before `apply`; the next review, with the offer `orphan`, saved with `m` on the line of that entry as edited | rebound again, still one repair: `human_correction` as C123 left it |
++| C127 | R4 | after C28 and an `apply` that validates E1's three rows, each `applied`: C27's file read again; E1's first file read again; C27's file with the `m` on `8c01d2.m5e0b77c4a912` cleared; with that `m` cleared and `x` (or `s`) on `8c01d2`; E1's first file with the `m` under `4b7a10` moved to `4b7a10.m71d2e05c9a4b`; with `x` on `4b7a10` | nothing recorded three times (a retry); exit 5 three times |
++| C128 | R4 | after C127's `apply`, the user edits the entry of `4b7a10.m3fa9c2e1b7d0`: E1's first file read again; C27's file with the `m` under `4b7a10` cleared and `x` on `4b7a10` | nothing recorded, and the orphan stays; exit 5: only the repair, under a review that showed the orphan, changes an `applied` row |
++| C129 | R4 | C25's row after an `apply` validated its confirm (`applied`, `match_source` `search`): C25's file read again; C7's file read again, `a` with `u` on the proposed match's line; a review written after C7 and before C25, whose `held_match` is `null` because the row was then a create, saved `a` | the first: nothing recorded (a retry); the second and the third: exit 5, the match and its claim unchanged: each `a` is a create, R1's create over the proposed match included, and an `applied` row takes no other decision |
++| C130 | R6 | E4 saved as written; again with `a` on `0b1c2d`; again with `s` on `0b1c2d`; again with the line of `0b1c2d` deleted | exit 0 each time, and every row stays `unverified` with its match and claim: the first records the reapproval of `5e6f70` and nothing else; the second also the reapproval of `0b1c2d`; the third and the fourth nothing for `0b1c2d` |
++| C131 | R6 | E4 with the `m` on `5e6f70.m8d2f4b6a0c13` cleared; with it moved to `5e6f70.m1e3a5c7b9d24`; with it cleared and `a` on `5e6f70`, its account typed over to `Ausgaben:Freizeit` | nothing recorded for `5e6f70`, which keeps its match, claim and state (*Open questions*); exit 5 at stage 1, since under `no_chosen_match` `m` is legal only on the pre-marked line (R1); exit 5 |
++| C132 | R6 | E4 with `a` on `0b1c2d` and its account typed over to `Aktiva:Bank:Tagesgeld`, an account of the user's that the review did not search; with `x` on it and that edit; with `?` and that edit; E4 with the account of `5e6f70` typed over to `Aktiva:Bank:Tagesgeld`, its `m` kept | exit 5; `0b1c2d` `rejected` with a new revision, its claim released and its entry left as the user's; exit 5; exit 5 |
++| C133 | R6 | a variant of E4 in which `0b1c2d` is a line of the multi-currency `Aktiva:Bank:Waehrungskonto`, with the offer `full` and one candidate line of kind `m`: saved with `m` on that line | exit 5: an `unverified` create is reapproved only as it stands |
++| C134 | R6 | after the user edits the entry of `5e6f70.m8d2f4b6a0c13`, so `5e6f70`'s claim is orphaned: E4 saved as written; the next review, with the offer `orphan` for `5e6f70`, saved with `m` on `5e6f70.m1e3a5c7b9d24`; that file read again; that file with the `m` moved to the line of the entry as edited; that file read again after the user also edits the entry of `5e6f70.m1e3a5c7b9d24` | exit 5; `5e6f70` rebound to that entry and still `unverified`, its `human_correction` unchanged; nothing recorded; exit 5; exit 5 |
++| C135 | R6 | E4 with `x` on `c2d4e6` and the lines of `f8a0b2` deleted | exit 0: `c2d4e6` and `f8a0b2` both `rejected`, each with a new revision, their claims released and their entries left as the user's (G1); the ledger byte-identical; the other rows as in C130 |
++| C136 | R6 | a second review, recorded after E4's and before C135 is decided, that lists `f8a0b2`; saved with `a` on it and decided after C135 | exit 3: `f8a0b2`'s revision has changed ([§10.3][s103]); the ledger byte-identical |
++| C137 | R6 | E4 with `x` on `c2d4e6` and `a` on `f8a0b2` | exit 5 (G1) |
++| C138 | R4 | E1, second file, decided with the `m` under `4d5e6f` cleared; then that file with the `m` under `1a2b3c` cleared and `x` on `1a2b3c`, the `m` under `4d5e6f` kept | the first: `1a2b3c` rebound, and `4d5e6f`'s orphan stays; the second: exit 0: `1a2b3c` `rejected`, and `4d5e6f` rebound to the entry that rejection releases (G2) |
++| C139 | R4 | a row with settlement evidence that defers an assertion, an `approved` `chosen` match, and a judgement in force covering one settlement-evidence entry, F: what `review-file` writes; that file with the `m` cleared and `u` on the line of another settlement-evidence entry, G | `m` on the match's line and `-` on every other line, F's included; the withdrawal, and the judgement covers F and G |
++| C140 | R6 | E4 with the account of `0b1c2d` typed over to `Ausgaben:Haushalt`, an EUR expense account open on the row's date, which changes no search, saved with `s` on `0b1c2d`; with `?` on it; with `a` on it; with `x` on it; E4 with the account of `5e6f70` typed over to `Ausgaben:Haushalt`, its `m` kept | the first three and the fifth: exit 5, since no decision on an `unverified` row carries an edit, also one that changes no search; the fourth: `0b1c2d` `rejected` with a new revision, its claim released and its entry left as the user's |
++| C141 | R4 | a variant of E4 whose batch also held `d3e5f7`, the purchase's fee line on `Aktiva:Broker:Verrechnung`, created as a booking to `Ausgaben:Gebuehren`: one of the trade's cash rows, so `resolve` decides it with `c2d4e6` and `f8a0b2` ([§18.2][s182]). Saved with `x` on `c2d4e6`, and `d3e5f7` `?` with its account typed over to `Ausgaben:Sonstiges`, an EUR expense account open on the row's date; again with `s` on `d3e5f7` and that edit | exit 5 both times, nothing recorded and the ledger byte-identical. Stage 1 accepts the file: `d3e5f7` is not a trade line, and the account typed over is an open EUR expense account. At stage 2, `d3e5f7`'s own outcome is exit 5, since no decision on an `unverified` row carries an edit, and G1 does not put the group rejection in place of that exit (*Precedence*, step 4) |
++| C142 | R4 | after C31's third file (`4b7a10` `rejected`, Match `rebound`): C27's file with the `m` under `4b7a10` cleared and `a` on `4b7a10`, its account typed over to `Aktiva:Bank:Tagesgeld`, an EUR account of the user's, open on the row's date, that the review did not search | `4b7a10` `pending` and queued with `Aktiva:Bank:Tagesgeld`, no approval, its `matched_entry` and `match_source` cleared: the claim its rejection released is not taken again, and no orphaned claim returns |
++| C143 | R4 | after C6 (`approved`, its `search` match on the proposed match's entry P), the user copies P by hand, so the next review shows P and its copy on one line with the number 2 and records `held_match` `null` (R2): that review saved `a`; again after C7 and then C25 (`approved`, its `search` match on P again): a review written after C7 and before C25, whose `held_match` is `null` because the row was then a create, saved `a` | exit 5 both times (G3): neither review showed P as the row's proposal, so its `a` is not R1's create over P; the match on P and its claim stay |
++| C144 | R4 | after C123, the user edits the entry of `4b7a10.m71d2e05c9a4b` before `apply`, so `4b7a10`'s claim is orphaned (as in C126): the next review, with the offer `orphan` for `4b7a10`, saved as written; that review with the lines of `4b7a10` deleted | exit 5 both times, nothing recorded: ending the repair would drop the orphaned claim for the one held before it; `x` or a rebind (C126) decides the row |
++| C145 | R4 | a variant of E4 in which, after the batch, a later statement repeats `5e6f70`'s line with the memo `ZETA MARKT IMBISS`, so `propose` re-proposes the row ([§18.1][s181]): what the next `review-file` writes and records for `5e6f70`; that review saved as written; with `m` on `5e6f70.m8d2f4b6a0c13` | the row line `?`, both candidate lines `-` and no comment above the row; `held_match` names `5e6f70.m8d2f4b6a0c13` with `rebound`, and no review record holds an approval for the row; exit 0, nothing recorded for `5e6f70`, which keeps its match, claim and state; exit 0, the fresh reapproval of `5e6f70` recorded, the row staying `unverified` |
++| C146 | R4 | E4: what `review-file` writes and records for `5e6f70` | a `#` comment line directly above its row line, saying that clearing the `m` records nothing and that the match stays until `resolve`; the row line `?`; `m` on `5e6f70.m8d2f4b6a0c13` and `-` on `5e6f70.m1e3a5c7b9d24`; `held_match` names `5e6f70.m8d2f4b6a0c13` with `rebound` |
++| C147 | R4 | after C28: C27's file with the `m` under `4b7a10` cleared and `a` on `4b7a10`, its account typed over to `Aktiva:Bank:Tagesgeld`, an EUR account of the user's, open on the row's date, that the review did not search; that file again after C127's `apply` | exit 5 both times: R3's queue applies neither to an `approved` row with a rebind nor to an `applied` one (R3, *A destination typed over*), and the decide table refuses the create on both |
++| C148 | R4 | E4 saved as written, decided while a batch journal exists (another `apply`, interrupted after E4's review was written) | exit 4, nothing recorded: `decide` refuses before stage 1 (*Precedence*, step 0) |
+ 
+ ## Open questions
+ 
+@@ -1187,14 +1528,15 @@ Choices no source fixes, **chosen for v1, to confirm**:
+     `m` abort; a listed row's marks replace its judgement only on the lines
+     where its offer allows `u` as a judgement, and an omitted row keeps it
+     (question 22).
+-12. R1: `review-file` never writes `m`, also under a row whose match an earlier
+-    `decide` recorded, so a saved file keeps that match only if the user marks
+-    it again; otherwise R4 withdraws it, and for a rebound orphan restores the
+-    orphaned claim and pauses matching in the account again. [§8.2][s82]'s
+-    "the candidate line stays in the review file regenerated from it" may
+-    instead mean the recorded `m` is written again. This needs an explicit
+-    decision before #32 is built; the next revision ([#199][i199]) takes it,
+-    with R4.
++12. R1, R4: on a re-review, `review-file` writes `m` again on the line of a
++    match an earlier `decide` recorded as `chosen` or `rebound`, on an
++    `approved` or `unverified` row, and records that line in `held_match`
++    (R3). This is how v1 reads [§8.2][s82]'s "the candidate line stays in
++    the review file regenerated from it". An `unverified` row re-proposed
++    since its last approval keeps the line in `held_match` but not the `m`:
++    [§18.1][s181] asks for a fresh reapproval there. A `search` match is not
++    pre-marked, since `a` confirms it (R1); what a changed mark does is R4's
++    decide table.
+ 13. R1, R3: settlement evidence with no movement in the row's currency is
+     shown in the one other currency it moves the account in, or as `(split)`
+     where there are several; that `(split)` stands in the amount column in
+@@ -1277,6 +1619,28 @@ Choices no source fixes, **chosen for v1, to confirm**:
+     only proposes, which the gate only queues ([§7][s7]; C107). An amendment
+     of 0005, or a maintainer's decision, can reverse this before v1 is made
+     `stable` ([#197][i197]).
++24. R4: `review-file` does not pre-mark an `applied` row. [§8.2][s82]'s
++    "the candidate line stays in the review file regenerated from it" names
++    no status, and an applied row's decision changes only through
++    `autobook undo` or the repair ([§18.1][s181]), so v1 pre-marks only
++    `approved` and `unverified` rows.
++25. R4: withdrawing the repair of an applied orphan, a row `approved` with
++    Match `repaired` that the file leaves at `?` or omits, makes the row
++    `applied` again, with `matched_entry`, `match_source` and
++    `applied_entry` from `human_correction`, while the row's claim is not
++    orphaned. While it is, the decide table refuses the file, since no
++    withdrawal drops an orphaned claim; [§8.2][s82] has `?` keep an orphan,
++    and v1 asks for `x` or a rebind there instead. [§10.3][s103]'s implicit
++    withdrawal says such a row "returns to `pending`"; v1 reads that as
++    covering the provisional approvals of rows never applied, since an
++    applied row's decision changes only through `autobook undo` or the
++    repair ([§18.1][s181]).
++26. R4, R6: an `m` that `review-file` pre-marked on an `unverified` row and
++    the user cleared records nothing, and a comment above the row says so.
++    The issue that asked for R4 called it "an explicit withdrawal" on an
++    `approved` or `unverified` row; [§10.3][s103] says its implicit
++    withdrawal "applies only to provisional approvals (`approved` rows)", and
++    an `unverified` row keeps its match until `resolve`. v1 follows §10.3.
+ 
+ Left open:
+ 
+@@ -1297,18 +1661,6 @@ Left open:
+ - Two different fingerprints under one row that share their first 12 hex
+   digits give a duplicate ID, which aborts under [§12][s12]. v1 defines no
+   longer form.
+-- **The proposed automatic trade match is not in the review record.** On a
+-  row whose proposal is an automatic trade match, `a` confirms that match,
+-  and `a` with `u` on the proposed match's line creates over it (R1). Which
+-  of the two the user meant depends on which line was the proposed match.
+-  `reviews.baselines` does not record it, and recording the create clears
+-  `matched_entry` ([§18.1][s181]). So when the same saved file is read again
+-  (`decide`, then `apply --from`), the parser can refuse the create, or read
+-  a create where the user meant the match. Both halves go to the next
+-  revision ([#199][i199]), with R4: the record must say which line was the
+-  proposed match, and the revision must say what a changed answer means when
+-  the file is read again. v1 does not change the shape of
+-  `reviews.baselines` for it.
+ 
+ [s1]: ../../proposals/draft/0005-beancount-ledger.md#1-scope
+ [s43]: ../../proposals/draft/0005-beancount-ledger.md#43-exit-codes
+@@ -1317,10 +1669,12 @@ Left open:
+ [s81]: ../../proposals/draft/0005-beancount-ledger.md#81-queue
+ [s82]: ../../proposals/draft/0005-beancount-ledger.md#82-match_existing
+ [s103]: ../../proposals/draft/0005-beancount-ledger.md#103-apply
++[s104]: ../../proposals/draft/0005-beancount-ledger.md#104-idempotency
+ [s11]: ../../proposals/draft/0005-beancount-ledger.md#11-staging
+ [s12]: ../../proposals/draft/0005-beancount-ledger.md#12-review-file
+ [s16]: ../../proposals/draft/0005-beancount-ledger.md#16-build-order
+ [s181]: ../../proposals/draft/0005-beancount-ledger.md#181-s1-the-cash-side-v1
++[s182]: ../../proposals/draft/0005-beancount-ledger.md#182-s2-the-units-side
+ [ag-review]: ../../../../AGENTS.md#review-interface-rules-must
+ [ag-hard]: ../../../../AGENTS.md#hard-rules-for-anything-touching-a-ledger-must
+ [adr4]: ../../adr/0004-proposal-and-spec-process.md
+@@ -1330,4 +1684,3 @@ Left open:
+ [i194]: https://github.com/Ralphovi/autobook/issues/194
+ [i196]: https://github.com/Ralphovi/autobook/issues/196
+ [i197]: https://github.com/Ralphovi/autobook/issues/197
+-[i199]: https://github.com/Ralphovi/autobook/issues/199

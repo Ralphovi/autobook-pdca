@@ -1,0 +1,2611 @@
+diff --git a/.oss-scanner/threat_model.md b/.oss-scanner/threat_model.md
+index c115b54..420ca51 100644
+--- a/.oss-scanner/threat_model.md
++++ b/.oss-scanner/threat_model.md
+@@ -50,19 +50,20 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+   - The **staging store** (`src/autobook/staging.py`) is built in part (#160, #31):
+     SQLite at schema version 2, with every table and column of proposal 0005 §11. Only
+     `statements`, `statement_lines`, `proposals` and `correction_holds` are written, by
+-    admission (a proposal is staged `pending`, with the line's facts and an `AB-` ULID);
+-    the others are empty. A version 1 store is upgraded in place, additively, in one
+-    transaction when it is opened. It is private (directory 0700, file 0600; a store
++    admission (a proposal is staged `pending`, with the line's facts and an `AB-` ULID),
++    and `reviews`, by `review-file`; the others are empty. A version 1 store is upgraded
++    in place, additively, in one transaction when it is opened. It is private (directory 0700, file 0600; a store
+     with wider permissions, another owner or an unknown schema version is refused), and
+     one `propose` call is one `BEGIN IMMEDIATE` transaction, committed once or not at
+-    all (*Statement admission*, below). PostgreSQL, and what apply, undo, the journal
+-    and the review file do with the store (`applied`, revisions, claims, pre-images),
+-    are designed only: their columns and tables exist, and nothing writes them.
++    all (*Statement admission*, below); a `review-file` call is one too. PostgreSQL, and
++    what apply, undo, the journal and `decide` do with the store (`applied`, new
++    revisions, claims, pre-images), are designed only: their columns and tables exist,
++    and nothing writes them.
+   - Built under `pipeline/`: the **normaliser** (`normaliser`), and the OFX parser
+     (`statement_source`) and `admission`, which `autobook propose` runs (*Statement
+     admission*, below). Nothing runs the normaliser on admitted lines yet.
+-  - `correlator`, `disposition`, `batch_gate`, `review_file` and `model_adapter` under
+-    `pipeline/` are stubs.
++  - `correlator`, `disposition`, `batch_gate` and `model_adapter` under `pipeline/`
++    are stubs.
+ - **paperless-ngx client** (`pipeline/paperless`, built; its one caller is the linkage
+   backtest, below): reads
+   bill metadata, document history and a count of visible documents from the user's
+@@ -398,13 +399,22 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+     evidence, and a threshold outside its range is an error, not a clamp.
+   - Only `observed` and `corrected` rows enter the index, all under one normaliser
+     version; any other row is an error, never a silent skip.
+-- **Review file** (designed only; `pipeline/review_file` is a stub; proposal 0005 §12): a
+-  plain-text file, one row per proposal, parsed back by ID. Autobook writes it to
+-  standard output; the driver keeps it, opens it in an editor and hands it back saved,
+-  after the editor has exited. Autobook starts no editor. Rows that passed the gates are
+-  pre-marked `a`, the rest `?`, and LLM rows are always `?` until shadow mode has
+-  measured them. Saving the file approves every row marked `a` in it. Autobook checks the
+-  file it is handed back: a regular file, owned by the user, with no group or other
++- **Review file** (writing built, #32: `pipeline/review_file`, `autobook review-file`;
++  reading it back designed only; proposal 0005 §12): a plain-text file, one row per
++  proposal, parsed back by ID. Autobook writes it to standard output and records the
++  review it names in staging; the driver keeps it, opens it in an editor and hands it back
++  saved, after the editor has exited. Autobook starts no editor. Rows that passed the gates
++  are pre-marked `a`, the rest `?`, and LLM rows are always `?` until shadow mode has
++  measured them; anything a gate did not record counts as not passed, so today, with no
++  gate result staged, every row the command writes is `?`. Nor is a row `a` whose account
++  is empty, reads as a placeholder of the account column, or would be shown other than as
++  proposed, whose currency would be shown other than as recorded, whose split comes from
++  below the rules tier, or whose match §7 offers for `m` only. Echoed text (names,
++  narrations, rule IDs, gate results) is written with control, bidi, line- and
++  paragraph-separator characters replaced, so a memo cannot add a line or a row; standard
++  error names no memo, name, account or amount; the file carries no document content.
++  Saving the file approves every row marked `a` in it. Autobook will check the file it is
++  handed back (designed only): a regular file, owned by the user, with no group or other
+   permission or ACL, not itself a symbolic link, on a listed local file system type. Where
+   the driver keeps it is the driver's duty (chapter 14 §14.5).
+ - **Ledger package** (`book/`; the only code that imports `beancount`): two parts.
+diff --git a/AGENTS.md b/AGENTS.md
+index 7981d97..1ff5e61 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -209,10 +209,12 @@ one does not produce an error — it produces a wrong ledger.
+   updated. Without it, two runs can both pass the compare and the second
+   overwrites the first. A run that cannot take the lock writes nothing.
+   *Not yet built (2026-12-07, #160, D4):* the writer lock, the journal and the pre-image
+-  checks are #38's. Until it lands, `propose` is the only command that writes, and it writes
+-  staging only: it holds SQLite's `BEGIN IMMEDIATE` from before its first staging read to one
+-  commit at the end, so a second run is refused rather than interleaved and a failing call
+-  records nothing. No other command may write before #38.
++  checks are #38's. Until it lands, `propose` and `review-file` are the only commands that
++  write, and they write staging only: each holds SQLite's `BEGIN IMMEDIATE` from before its
++  first staging read to one commit at the end, so a second run is refused rather than
++  interleaved and a failing call records nothing. `review-file` is a scoped exception (#32):
++  it records the review its file's header names, which the review loop needs and which is
++  built before the writer. No other command may write before #38.
+ - **Read back, then report.** After the replace, load the ledger again. A row
+   is reported applied — in `apply-out` and as `applied` in staging — only after
+   the read-back and every assertion have passed. For a created row the
+diff --git a/docs/design/architecture/05-building-block-view.md b/docs/design/architecture/05-building-block-view.md
+index ca54089..5f83474 100644
+--- a/docs/design/architecture/05-building-block-view.md
++++ b/docs/design/architecture/05-building-block-view.md
+@@ -19,15 +19,15 @@ tags:
+ All under `src/autobook/`, one module per building block. Each stub module sets
+ `__all__` to the one name of its entry point; a block that has been built
+ (`normaliser`, `classifier`, `trial`, `contracts`, `paperless`, `bill_matcher`,
+-`statement_source`, `admission`, `staging`, `config`)
++`statement_source`, `admission`, `review_file`, `staging`, `config`)
+ exports its real API instead.
+ 
+ | Path | Block |
+ |------|-------|
+ | `contracts.py` | The versioned contracts (section 5.1). Standard library only. |
+-| `staging.py` | The staging store (section 5.1). Its own top-level block, because both the pipeline and the ledger package use it. Standard library only. Built as far as `propose` needs it (*Staging store*, below). |
++| `staging.py` | The staging store (section 5.1). Its own top-level block, because both the pipeline and the ledger package use it. Standard library only. Built as far as `propose` and `review-file` need it (*Staging store*, below). |
+ | `config.py` | The configuration file (proposal 0005 §4.5): `[ledger]` and `[[sources]]`, read with `tomllib`. Standard library only. |
+-| `cli.py` | The `autobook` command (section 5.5), one for the whole program, declared as a console script in `pyproject.toml`. Of its commands `export` and `propose` are built. It reaches the ledger only through `book.reader` and the contracts; never imports `beancount`. |
++| `cli.py` | The `autobook` command (section 5.5), one for the whole program, declared as a console script in `pyproject.toml`. Of its commands `export`, `propose` and `review-file` are built. It reaches the ledger only through `book.reader` and the contracts; never imports `beancount`. |
+ | `pipeline/` | `statement_source`, `admission`, `normaliser`, `correlator`, `bill_matcher`, `paperless`, `classifier`, `model_adapter`, `disposition`, `batch_gate`, `review_file`, `trial` (section 5.2). Never imports `beancount`. `pipeline/profiles/` is package data, not a block: the normaliser's shipped profiles. |
+ | `book/` | The **ledger package** (section 5.3): reader, writer, read-back, assertions, undo. The only package that may import `beancount`. The directory name is historical: it dates from the earlier design, which booked into a GnuCash book. |
+ 
+@@ -1259,6 +1259,83 @@ row; corrections are recorded as `corrected` corpus rows. `autobook decide`
+ records the decisions to staging and writes nothing to the ledger; until the
+ writer exists (build step 5) that is all saving the file can do.
+ 
++**As built (#32).** `pipeline/review_file.py` holds the renderer, `write_review_file`: typed
++review rows in; the file and the review record it implies out, the same bytes for the same
++rows. `may_premark` is the one place that decides `a`. `autobook review-file` reads the
++pending queue (`staging.pending_queue`), renders it, records the review (`reviews`) and
++writes the file to standard output, in one `BEGIN IMMEDIATE` transaction; the file is
++written after the commit, so a review whose file could not be written is one nothing refers
++to. It exits 1, recording nothing, when no row is pending, and 2 on a store error or a row
++it cannot show, with a message that quotes nothing of a row but its proposal ID, where it
++has one. `version_tuple` is NULL: no version gate exists yet (#46, which must treat such a
++review as stale).
++
++Nothing writes a classification or a gate result to staging yet, and correlation is not
++built, so **every row the command shows is `?`**, with `(none)` as its account and no
++candidate line. The renderer covers candidate lines, no-create, orphaned, rejected, trade
++and split rows; the command cannot feed it those yet. A row dispositioned `out_of_scope`
++is not listed, although the review-file specification shows one for `m`: staging holds no
++gate result, no kind of no-create row and no number of currencies to show it with (#128).
++
++`may_premark` writes `a` only where every gate is recorded as passed (batch, FX-leg, no
++`auto: false` rule, no ambiguity flag, not queued), the method is `rule` or `knn`, every
++destination is named (not empty) and is not the source account, the source is known to
++hold one currency, and the row is `pending` or `approved`. The account `a` approves is the
++one the file shows, so a row is `?` where escaping (below) would show the destination, a
++split posting's account, the source account, a kNN candidate or the currency other than as
++proposed, or where an account reads as one of the account column's placeholders
++(`(none)`, `(split)`, `(orphaned match)`). It never does for a split the rules tier did
++not propose (kNN and the LLM name one account),
++a no-create, orphaned or paused row, a §7 FX confirmation, a trade line, a row with
++settlement evidence, or a create over an entry shown under the row; the only candidate
++line `a` stands beside is the `search` match it confirms. A `search` match on a line §7
++offers (`fx_offered`) is provisional: it is never named in `held_match`, so the row is `?`
++and `a` on it is a create, and only `m` confirms that entry.
++
++Under R5, `u` is written again on a line the judgement in force covers wherever the
++specification allows it. A line of settlement evidence is one whose entries the review
++records in `shown.settlement`, whether or not the row says the evidence defers an
++assertion, because `decide` takes the judgement lines from that record.
++
++**No account list read.** Proposal 0005 §4.2 has `review-file` read the chart of accounts.
++It reads none: it shows what staging records, and `decide`'s strict parser checks every
++saved account against the live chart.
++
++The format is proposal 0005 §12's with the review-file specification's rows. What neither
++fixes is fixed here:
++
++- **Row ID.** The last 6 characters of the proposal ID, more (the same number for every
++  row) where two rows of the review would share them. Not the first ones: a ULID starts
++  with its time, which rows of one run share. `reviews.row_revisions` maps back:
++  `{"<proposal_id>": {"row_id": "…", "revision": 0}}`.
++- **Layout.** Line 1 is `# autobook-review <ULID>`, line 2 a comment naming the columns:
++  ID, status, date, amount, account, description. Columns are separated by two or more
++  spaces and padded to their widest value in the file; a row, candidate or posting line has
++  no trailing space. An amount is right-aligned: `-` where negative, no `+`, no thousands
++  separator, a decimal comma, one space and the currency. Accounts are colon-form. Before
++  the description, the only white space inside a column is that one space in an amount and
++  the one in the specification's `(orphaned match)`; the description is the rest of the
++  line. A posting line has `>` as its status and no
++  date. Rows are in the pending queue's order (date, then proposal ID), a row's candidate
++  lines by date and ID.
++- **Comment lines** above a row, in this order, each `#   …`, each where it applies: the
++  method (`rule <rule_id>`; `knn: <account> .81 | <account> .07`, the top candidates; `llm`);
++  the document hint (`doc <id>`, `doc candidates: <n>`: a number, never a document's
++  title, correspondent or text); `queued: <reason>`; the fixed trade line; `FX gate:
++  <account> <currency>: <result>; …`; then the specification's pause comment, held-match
++  comment and no-create or evidence-only comment, the last directly above the row. A
++  no-create row's gate results stand in that last comment. A candidate line's count and
++  destination-only comments are one line directly above it.
++- **Echoed text** (the name, a candidate's narration, a rule ID, a queue reason, a gate
++  result, and any account or currency): each control character (line breaks, tab and NUL
++  included), format character (the bidi controls), surrogate and line or paragraph
++  separator is shown as U+FFFD, and so is white space in a column before the description.
++  Text stays on its line and can forge no other; a parser takes structure from the columns
++  before the description only.
++- **`reviews.gate_results`** is keyed by proposal ID, one list per listed row with one
++  object per FX leg the file shows: `{"account": […], "currency": "…", "result": "…"}`;
++  `[]` where none is shown. `reviews.baselines` is the specification's (R3).
++
+ ### Trial tooling (scenario 1)
+ 
+ Never writes to a ledger; it reads one only through the reader's contracts
+@@ -1557,8 +1634,9 @@ staged twice. `propose` writes `statements`, `statement_lines`, `proposals` (the
+ `name`, `raw_memo`, `status = pending`, `proposal_id` = `AB-` and a ULID made from the
+ standard library, `revision` 0 and `ts`; no disposition yet) and `correction_holds` (its
+ `hold_id` is derived from the kind, the file and the identity, so a hold raised again is the
+-same row). `clearing_accounts`, `transfers_pending`, `reviews`, `operations` and `preimages`
+-are created empty and nothing writes them yet, and no assertion is recorded.
++same row). `review-file` writes one `reviews` row per run (*Review file*, above).
++`clearing_accounts`, `transfers_pending`, `operations` and `preimages` are created empty and
++nothing writes them yet, and no assertion is recorded.
+ 
+ **Upgrade.** A version 1 store (the four tables `propose` wrote first) is upgraded in place
+ when it is opened: columns and tables are added in one transaction, and no row is dropped or
+@@ -1567,7 +1645,8 @@ the call then fails. A new store has the same schema as an upgraded one.
+ 
+ **Queries.** `pending_queue(store)` is the pending review queue and `status_counts(store)`
+ the number of proposals per status. Both leave out rows dispositioned `out_of_scope`
+-(proposal 0005 §8). No command calls them yet, and nothing writes that disposition yet.
++(proposal 0005 §8). `review-file` reads the queue; no command counts by status yet, and
++nothing writes that disposition yet.
+ The coverage and drift metrics do not exist yet; whatever builds them **must** leave
+ `out_of_scope` rows out too.
+ 
+@@ -1576,7 +1655,7 @@ or others can reach, or whose schema version is unknown, is refused (exit 2). Th
+ PostgreSQL URI below is not built yet.
+ 
+ **One transaction per call (D4).** The writer lock, the journal and the pre-image checks are
+-#38's. Until then a `propose` call holds SQLite's `BEGIN IMMEDIATE` from before its first
++#38's. Until then a `propose` or `review-file` call holds SQLite's `BEGIN IMMEDIATE` from before its first
+ staging read to one commit at the end, so a call that fails anywhere (a seam in staging that
+ raises after the first file was written, a ledger that does not load) leaves every table as it
+ was, and a second run waits, then is refused, instead of interleaving.
+@@ -1740,7 +1819,7 @@ editor or another program (proposal 0005 §4.2).
+ | `autobook init` | Create the owned file with its header; print the `include` line for the user to add | creates the owned file |
+ | `autobook propose [--config PATH] [--producer FILE STRING]… [--originals-from -] [--json] FILE…` | Attach a producer string to the named `FILE`; original checksums are read from standard input, never from the arguments, which other users can see (proposal 0005 §4.2). Admit the statements, dedup, correlate, classify, dispose, run the batch gate, stage | read |
+ | `autobook pending` | Count and list pending proposals; exit 1 when there are none | none |
+-| `autobook review-file` | Write the review file to standard output | read (account list) |
++| `autobook review-file` | Write the review file of the pending queue to standard output and record the review in staging | none: reads staging only (*Review file*, *No account list read*) |
+ | `autobook decide --from FILE` | Parse a saved review file and record its decisions to staging; `--check` parses only | read (account list) |
+ | `autobook apply --from FILE` | `decide`, then book the approved rows: write, read back, assert | **write** |
+ | `autobook undo BATCH` | Remove what a batch created; asks for confirmation unless `--yes` — except a batch holding an S1 trade create, whose confirmation `--yes` cannot bypass (proposal 0005 §18.1): non-interactively it refuses without writing | **write** |
+diff --git a/docs/design/specs/review-file/v1.md b/docs/design/specs/review-file/v1.md
+index 4336756..be91ea4 100644
+--- a/docs/design/specs/review-file/v1.md
++++ b/docs/design/specs/review-file/v1.md
+@@ -370,8 +370,11 @@ read the same way every time (R4, stage 1). `review-file` MUST record
+ alone, not only an automatic trade match: for the match of an ordinary line
+ to its one candidate ([§8.2][s82]) too, so the `a` pre-marked on such a row is
+ decoded as a confirm (C116, C117). Where no line stands for that entry alone,
+-`held_match` is `null` (R3), and `a` on the row is decoded as a create, which
+-R4 decides (G3; C127, C128).
++or where that line's `fx_offered` is `true`, `held_match` is `null` (R3), and
++`a` on the row is decoded as a create, which R4 decides (G3; C127, C128). A
++`search` match on a line [§7][s7] offers is provisional: §7 never matches that
++entry automatically, so only `m` confirms it, and `a` is §7's create over the
++candidates shown.
+ 
+ The create takes **exactly one** `u`, the one on the proposed match's line.
+ The parser MUST abort on `a` with any other `u` on that row, beside that one
+@@ -548,7 +551,7 @@ ever a float.
+ | Member | Content |
+ |---|---|
+ | `offer` | `full`, `fx_confirmation`, `no_chosen_match`, `orphan`, `no_create`, `no_create_multi` or `evidence_only` (*Conventions*), as `review-file` showed the row |
+-| `held_match` | `null`, or `{"line": …, "match_source": …}` with `search`, `chosen` or `rebound`: the `id` of the line that stands for the row's match when the review is written, which is its `search` match (R1, *An automatic trade match*), or a `chosen` or `rebound` match that `review-file` pre-marks (R4); or, for a `chosen` or `rebound` match that R2 shows on one line with an identical entry, the **held** form, `{"line": null, "match_source": …, "entry": …, "fingerprint": …, "count": …}` (below). Only `search` names a proposed match. `null` where the row has none of these, where its claim is orphaned, or where R2 shows its `search` match on one line with an identical entry |
++| `held_match` | `null`, or `{"line": …, "match_source": …}` with `search`, `chosen` or `rebound`: the `id` of the line that stands for the row's match when the review is written, which is its `search` match (R1, *An automatic trade match*), or a `chosen` or `rebound` match that `review-file` pre-marks (R4); or, for a `chosen` or `rebound` match that R2 shows on one line with an identical entry, the **held** form, `{"line": null, "match_source": …, "entry": …, "fingerprint": …, "count": …}` (below). Only `search` names a proposed match. `null` where the row has none of these, where its claim is orphaned, where R2 shows its `search` match on one line with an identical entry, or where its `search` match's line has `fx_offered` `true` (R1) |
+ | `orphaned_claim` | `null`, or, under the offer `orphan`, the row's `matched_entry` when the review is written: the identity of the claim the review shows orphaned (below) |
+ | `lines` | one object per candidate line: `id` (the part after the row ID and its dot), the read-only fields as shown (`amount_cents` and `currency` are the amount and currency the amount column shows, below), `postings` (for a `(split)` line a list of `account`, `currency` and `amount_cents` or `units`, and `account` on the line itself is `null`; otherwise `null`), `fx_offered` (a boolean, below) and `entries`, the entries the line stands for. An entry is in one line only (R1) |
+ | `shown` | the baselines the review showed, one member per screen that applies to the row: `exact` (exact-match candidates), `settlement` (settlement evidence), `transfer` (the amount-independent transfer screen). Each is a list with one object per searched account, whose `entries` is a multiset. An entry two screens found is in both |
+diff --git a/src/autobook/cli.py b/src/autobook/cli.py
+index c9ffbea..45d6110 100644
+--- a/src/autobook/cli.py
++++ b/src/autobook/cli.py
+@@ -2,17 +2,19 @@
+ 
+ Built so far: ``autobook export``, which prints the reader's ``coa`` and
+ ``corpus`` contracts and is read-only, ``autobook propose``, which admits OFX
+-statements into the staging store (:mod:`autobook.pipeline.admission`), and
+-``autobook trial backtest``, the rolling-origin backtest of an exported corpus
+-(:mod:`autobook.pipeline.trial`), which reads two contract files and writes one report
+-file. ``export`` and ``propose`` reach the ledger only through :mod:`autobook.book.reader`
+-and :mod:`autobook.contracts`; ``trial`` opens no ledger.
+-
+-Standard output carries what was asked for, ``export``'s contracts or ``propose``'s
+-report, or nothing: every one is built before any is written; whatever else is written
+-to standard output from the load on, by the ledger's plugins as it loads or later as the
+-process ends, goes to standard error (or nowhere, if standard error is closed); and a
+-failure is reported there too, without a traceback.
++statements into the staging store (:mod:`autobook.pipeline.admission`), ``autobook
++review-file``, which writes the review file of the pending queue and records the review
++in staging (:mod:`autobook.pipeline.review_file`), and ``autobook trial backtest``, the
++rolling-origin backtest of an exported corpus (:mod:`autobook.pipeline.trial`), which
++reads two contract files and writes one report file. ``export`` and ``propose`` reach the
++ledger only through :mod:`autobook.book.reader` and :mod:`autobook.contracts`;
++``review-file`` and ``trial`` open no ledger.
++
++Standard output carries what was asked for, ``export``'s contracts, ``propose``'s report
++or the review file, or nothing: every one is built before any is written; whatever else
++is written to standard output from the load on, by the ledger's plugins as it loads or
++later as the process ends, goes to standard error (or nowhere, if standard error is
++closed); and a failure is reported there too, without a traceback.
+ """
+ 
+ from __future__ import annotations
+@@ -43,10 +45,13 @@ from autobook.contracts import (
+     coa_to_json,
+     corpus_to_json,
+ )
+-from autobook.pipeline import admission
++from autobook.pipeline import admission, review_file
+ 
+ __all__ = ["main"]
+ 
++# "Nothing to do" (section 4.3): `review-file` with no pending row.
++_EXIT_NOTHING: Final = 1
++
+ # "Usage or configuration error" (proposal 0005 section 4.3). A ledger that does not
+ # load, or that the reader refuses, exits with it too, provisionally until the writer
+ # lock of #38 lands: the reader does not yet tell apart the refusals section 4.3 gives
+@@ -137,6 +142,10 @@ def _parser(*, trial_options: bool = False) -> argparse.ArgumentParser:
+         "--json", action="store_true", help="print one JSON document: each file's result"
+     )
+     propose.add_argument("files", nargs="+", metavar="FILE", help="an OFX statement")
++    commands.add_parser(
++        "review-file",
++        help="write the review file of the pending rows; writes staging, never the ledger",
++    )
+     trial_command = commands.add_parser(
+         "trial", help="trial tooling over an exported corpus; writes only its report file"
+     )
+@@ -369,6 +378,44 @@ def _admit(
+     return _EXIT_REJECTED if any(o.status == "rejected" for o in outcomes) else 0
+ 
+ 
++# --- review-file ----------------------------------------------------------------------
++
++
++def _review_file() -> int:
++    try:
++        store = staging.open_store()
++    except staging.StoreError as exc:
++        return _fail(str(exc))
++    # Written as `export` writes its contracts, so a closed or redirected standard
++    # output behaves the same.
++    with _stdout_kept() as stdout:
++        try:
++            # `propose`'s stopgap until the writer lock of #38: BEGIN IMMEDIATE before
++            # the first staging read, one commit at the end.
++            with store.transaction():
++                text = review_file.review_pending(store)
++        except staging.StoreError as exc:
++            return _fail(str(exc))
++        except sqlite3.Error:
++            return _fail("the staging store failed; nothing was recorded")
++        except (TypeError, ValueError) as exc:
++            # The exception's words may quote the row, so they are not passed on; the
++            # renderer's refusal of a staged row names its proposal ID only.
++            if not isinstance(exc, review_file.UnshowableRowError):
++                exc = review_file.UnshowableRowError(None)
++            return _fail(str(exc))
++        finally:
++            store.close()
++        if text is None:
++            _say("nothing to review: no pending rows\n", sys.stderr)
++            return _EXIT_NOTHING
++        # The review is committed. One whose file cannot be written is never used.
++        return _write(text, stdout)
++
++
++# --- shared ---------------------------------------------------------------------------
++
++
+ def _describe(outcome: admission.Outcome) -> dict[str, object]:
+     return {
+         "position": outcome.position,
+@@ -488,8 +535,8 @@ def _without_frames(error: str) -> str:
+ 
+ @contextlib.contextmanager
+ def _stdout_kept() -> Iterator[BinaryIO | None]:
+-    """Keep standard output for the output asked for (the contracts, or ``propose``'s
+-    report); what else is written to it goes to stderr.
++    """Keep standard output for the output asked for (the contracts, ``propose``'s report
++    or the review file); what else is written to it goes to stderr.
+ 
+     Descriptor 1 is pointed at standard error, and left there for the rest of the
+     process: whatever reaches it from now on, written while the ledger loads or as
+@@ -602,13 +649,14 @@ def _write_all(stream: BinaryIO, data: bytes) -> None:
+ def main(argv: Sequence[str] | None = None) -> int:
+     """Run the command line and return the exit code.
+ 
+-    0 on success, 2 on a usage, configuration or ledger-load failure (for ``trial
+-    backtest``, a refusal, with no report written), 3 when ``propose`` is refused for a
++    0 on success, 1 when ``review-file`` finds no pending row, 2 on a usage,
++    configuration, staging or ledger-load failure (for ``trial backtest``, a refusal,
++    with no report written), 3 when ``propose`` is refused for a
+     changed periodless setting, 7 when it rejected a statement, 130 when interrupted
+     (Ctrl-C, :func:`_interrupted`).
+-    Arguments argparse refuses raise ``SystemExit(2)``. For ``export`` and ``propose``,
+-    descriptor 1 is left pointing at standard error, or at os.devnull if that is closed
+-    (:func:`_stdout_kept`); ``trial`` writes no standard output.
++    Arguments argparse refuses raise ``SystemExit(2)``. For ``export``, ``propose`` and
++    ``review-file``, descriptor 1 is left pointing at standard error, or at os.devnull if
++    that is closed (:func:`_stdout_kept`); ``trial`` writes no standard output.
+     """
+     try:
+         # The trial tooling loads numpy and scikit-learn. With standard error closed
+@@ -619,6 +667,8 @@ def main(argv: Sequence[str] | None = None) -> int:
+         args = _parser(trial_options=words[:1] == ["trial"]).parse_args(argv)
+         if args.command == "propose":
+             return _propose(args)
++        if args.command == "review-file":
++            return _review_file()
+         if args.command == "trial":
+             from autobook.pipeline import trial  # noqa: PLC0415 - see above
+ 
+diff --git a/src/autobook/pipeline/review_file.py b/src/autobook/pipeline/review_file.py
+index 7354ba1..b301b64 100644
+--- a/src/autobook/pipeline/review_file.py
++++ b/src/autobook/pipeline/review_file.py
+@@ -1,18 +1,783 @@
+ """Review file — building block of ch.5 section 5.2.
+ 
+-Design: `docs/design/architecture/05-building-block-view.md`.
++Design: `docs/design/architecture/05-building-block-view.md` (*Review file*), proposal
++0005 section 12 and the review-file specification
++(`docs/design/specs/review-file/v1.md`, "the spec" below).
+ 
+-Stub: the entry point exists so later build steps have a symbol to change; it
+-has no behaviour yet.
++:func:`write_review_file` is the renderer: typed review rows in; the file and the review
++record it implies out. It reads nothing and is deterministic. :func:`review_pending`
++feeds it what staging holds today and records the review; ``autobook review-file`` runs
++it. Nothing writes a gate result to staging yet, and correlation is not built, so every
++row the command shows is ``?``.
+ 
+ Pipeline module: must never import `gnucash`.
+ """
+ 
+ from __future__ import annotations
+ 
+-__all__ = ["write_review_file"]
++import datetime
++import re
++import unicodedata
++from collections import Counter
++from collections.abc import Sequence
++from dataclasses import astuple, dataclass, field
++from typing import Final, Literal, cast
+ 
++from autobook import staging
+ 
+-def write_review_file() -> None:
+-    """Entry point of the review file block."""
+-    raise NotImplementedError
++__all__ = [
++    "Candidate",
++    "Entry",
++    "FxLeg",
++    "Gates",
++    "Match",
++    "Posting",
++    "Review",
++    "ReviewRow",
++    "Screen",
++    "UnshowableRowError",
++    "may_premark",
++    "review_pending",
++    "write_review_file",
++]
++
++Status = Literal["pending", "approved", "skipped", "rejected", "applied", "unverified"]
++Method = Literal["rule", "knn", "llm"]
++MatchSource = Literal["search", "chosen", "rebound"]
++Offer = Literal[
++    "full",
++    "fx_confirmation",
++    "no_chosen_match",
++    "orphan",
++    "no_create",
++    "no_create_multi",
++    "evidence_only",
++]
++
++_PROPOSAL_ID: Final = re.compile(r"AB-[0-9A-HJKMNP-TV-Z]{26}")
++_REVIEW_ID: Final = re.compile(r"[0-9A-HJKMNP-TV-Z]{26}")
++_FINGERPRINT: Final = re.compile(r"[0-9a-f]{64}")
++_UNITS: Final = re.compile(r"-?[0-9]+(\.[0-9]+)?")
++
++# The shortest row ID shown; longer where two of a review's rows would share one.
++_ROW_ID_LENGTH: Final = 6
++
++# What echoed text may not carry into the file, by Unicode category: controls (LF, CR,
++# tab, NUL, NEL), format characters (the bidi controls), surrogates, and the line and
++# paragraph separators. Each is shown as U+FFFD.
++_UNSHOWABLE: Final = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
++_SUBSTITUTE: Final = "\ufffd"
++
++# What the account column shows in place of one account.
++_NO_ACCOUNT: Final = "(none)"
++_SPLIT: Final = "(split)"
++_ORPHANED: Final = "(orphaned match)"
++_PLACEHOLDERS: Final = frozenset({_NO_ACCOUNT, _SPLIT, _ORPHANED})
++
++
++# --- the typed rows ----------------------------------------------------------------------
++
++
++@dataclass(frozen=True)
++class Posting:
++    """One posting. ``amount`` is integer cents, or, for units of a commodity that are no
++    whole number of cents, the exact decimal string the ledger states. Never a float."""
++
++    account: str
++    amount: int | str
++    currency: str
++
++    def __post_init__(self) -> None:
++        _check_amount(self.amount)
++
++
++@dataclass(frozen=True)
++class Entry:
++    """Ledger entries of one canonical identity and review fingerprint, and their number."""
++
++    identity: str
++    fingerprint: str
++    count: int = 1
++
++
++@dataclass(frozen=True)
++class Candidate:
++    """One candidate line (the spec, R1 and R2): the entries of one review fingerprint.
++
++    ``kind`` is ``m`` for an entry that can be the row's match, else ``e``. ``amount`` and
++    ``currency`` are None where the amount column shows ``(split)``; ``account`` is None
++    where the account column does, and ``postings`` then holds every posting of the entry.
++    ``destinations`` names the accounts whose search found a destination-only candidate.
++    ``unrelated`` says the judgement in force covers every entry of the line (R5).
++    """
++
++    kind: Literal["m", "e"]
++    date: datetime.date
++    entries: tuple[Entry, ...]
++    amount: int | str | None
++    currency: str | None
++    account: str | None
++    postings: tuple[Posting, ...] = ()
++    narration: str = field(default="", repr=False)
++    fx_offered: bool = False
++    unrelated: bool = False
++    destinations: tuple[str, ...] = ()
++
++    def __post_init__(self) -> None:
++        fingerprints = {entry.fingerprint for entry in self.entries}
++        if len(fingerprints) != 1 or not _FINGERPRINT.fullmatch(min(fingerprints)):
++            raise ValueError("a candidate line stands for entries of one review fingerprint")
++        if self.amount is not None:
++            _check_amount(self.amount)
++        if (self.amount is None) != (self.currency is None):
++            raise ValueError("a candidate's amount and currency go together")
++        if (self.account is None) != bool(self.postings):
++            raise ValueError("a candidate's postings stand in place of its account")
++        if self.amount is None and not self.postings:
++            raise ValueError("a candidate without an amount shows its postings")
++        if self.destinations and self.kind != "e":
++            raise ValueError("a destination-only candidate cannot be the match")
++
++    @property
++    def id(self) -> str:
++        """The part of the line's ID after the row ID and its dot."""
++        return f"{self.kind}{self.entries[0].fingerprint[:12]}"
++
++
++@dataclass(frozen=True)
++class Screen:
++    """What one screen found in one account (the spec, R3, ``shown``). No entries means it
++    ran and found nothing."""
++
++    name: Literal["exact", "settlement", "transfer"]
++    account: str
++    entries: tuple[Entry, ...] = ()
++
++
++@dataclass(frozen=True)
++class Match:
++    """The row's recorded or proposed match: ``matched_entry`` and ``match_source``."""
++
++    entry: str
++    source: MatchSource
++
++
++@dataclass(frozen=True)
++class FxLeg:
++    """One FX leg the file shows, with the FX-leg gate's result (proposal 0005 section 7)."""
++
++    account: str
++    currency: str
++    result: str
++
++
++@dataclass(frozen=True)
++class Gates:
++    """What the row's gates recorded. True means passed; None means nothing recorded."""
++
++    batch: bool | None = None  # the batch gate
++    fx_leg: bool | None = None  # the FX-leg gate
++    auto: bool | None = None  # no ``auto: false`` rule decides the row
++    unambiguous: bool | None = None  # no ambiguity flag
++    unqueued: bool | None = None  # the disposition step did not queue the row
++
++
++@dataclass(frozen=True, kw_only=True)
++class ReviewRow:
++    """One row to review. ``repr`` holds neither the memo nor the name: the memo is not
++    here at all, and ``description`` (the staged ``name``) is left out."""
++
++    proposal_id: str
++    date: datetime.date
++    amount: int  # integer cents, with the sign the source posting gets
++    currency: str
++    source_account: str
++    description: str = field(repr=False)
++    status: Status = "pending"
++    destination: str | None = None
++    splits: tuple[Posting, ...] = ()  # the destination postings of a split
++    method: Method | None = None
++    rule_id: str | None = None
++    knn: tuple[tuple[str, float], ...] = ()  # the top candidates and their scores
++    queue_reason: str | None = None
++    gates: Gates = Gates()
++    multi_currency: bool | None = None  # the source account's statements (section 7)
++    out_of_scope: bool = False  # a no-create row, or a rejected one that was
++    orphaned: bool = False  # its claim is orphaned
++    paused: bool = False  # matching is paused in its source account
++    trade_queued: bool = False  # the trade screens of section 18.1 queued it
++    trade_match: bool = False  # its proposal is an automatic trade match
++    clearing_destination: str | None = None  # a recognised trade line's, fixed
++    fx_ground: bool = False  # a section 7 FX confirmation on the row's own ground
++    fx_legs: tuple[FxLeg, ...] = ()
++    match: Match | None = None
++    candidates: tuple[Candidate, ...] = ()
++    screens: tuple[Screen, ...] = ()
++    deferring_evidence: bool = False  # settlement evidence defers a balance assertion
++    doc_id: int | None = None  # the document-hint line: an ID or a count, never content
++    doc_count: int | None = None
++
++    def __post_init__(self) -> None:
++        if not _PROPOSAL_ID.fullmatch(self.proposal_id):
++            raise ValueError("a row's ID is a proposal ID")
++        if type(self.amount) is not int:
++            raise TypeError("a row's amount is integer cents")
++        texts = (self.description, self.source_account, self.currency)
++        optional = (self.destination, self.rule_id, self.queue_reason)
++        if any(type(t) is not str for t in texts) or any(
++            t is not None and type(t) is not str for t in optional
++        ):
++            raise TypeError("a row's text is a string")
++        for hint in (self.doc_id, self.doc_count):
++            if hint is not None and type(hint) is not int:
++                raise TypeError("the document hint is a number")
++        if self.splits:
++            total = 0
++            for posting in self.splits:
++                if type(posting.amount) is not int or posting.currency != self.currency:
++                    raise ValueError("a split's postings are cents in the row's currency")
++                total += posting.amount
++            if total != -self.amount:
++                raise ValueError("a split's postings balance the row's amount exactly")
++        if self.orphaned and self.match is None:
++            raise ValueError("an orphaned row has a matched entry")
++
++
++@dataclass(frozen=True)
++class Review:
++    """The file, and the review record it implies, each mapping keyed by proposal ID.
++
++    ``row_ids`` is the ID each row is shown under. ``offers`` holds every row's offer;
++    ``baselines`` only the rows R3 keys, and ``gate_results`` every row.
++    """
++
++    review_id: str
++    text: str = field(repr=False)
++    row_ids: dict[str, str]
++    offers: dict[str, Offer]
++    gate_results: dict[str, list[dict[str, object]]]
++    baselines: dict[str, dict[str, object]] = field(repr=False)
++
++
++# --- the rules of a row ------------------------------------------------------------------
++
++
++def may_premark(row: ReviewRow) -> bool:
++    """Whether the row is written ``a``: the one place that decides it.
++
++    Every gate recorded and passed, a tier allowed to pre-mark, not queued, and a
++    destination that is named, is not the source account and is shown as proposed, as
++    are the source account and the currency.
++    Anything not recorded means no. Nor is a row pre-marked that the design never
++    pre-marks: a split the rules tier did not propose, a no-create, orphaned or paused
++    row, a line of a multi-currency source, a trade line, a row with settlement
++    evidence, or a create over an entry the file shows under it.
++    """
++    passed = (
++        all(gate is True for gate in astuple(row.gates))
++        and row.method in ("rule", "knn")  # the LLM waits for shadow mode to measure it
++        and row.queue_reason is None
++    )
++    barred = (
++        row.status not in ("pending", "approved")
++        or row.multi_currency is not False
++        or row.out_of_scope
++        # Also caught below, as an unconfirmed match: an orphaned claim names no line.
++        or row.orphaned
++        or row.paused
++        or row.fx_ground
++        or row.trade_match
++        or row.trade_queued
++        or row.clearing_destination is not None
++        or _has_evidence(row)
++        or (bool(row.splits) and row.method != "rule")  # splits are rules-tier only
++    )
++    destinations: list[str | None] = [p.account for p in row.splits] or [row.destination]
++    # `a` approves what the file shows, so that must be what was proposed: no account or
++    # currency that escaping would change, and no account that is empty or reads as one
++    # of the account column's placeholders.
++    elsewhere = (
++        all(_shown_as_proposed(d) and d != row.source_account for d in destinations)
++        and _shown_as_proposed(row.source_account)
++        and all(_column(a) == a for a, _ in row.knn)
++        and _column(row.currency) == row.currency
++    )
++    # The one candidate line `a` may stand beside is the `search` match it confirms.
++    confirmed = None
++    if row.match is not None and row.match.source == "search":
++        confirmed = _held_match(row)[1]
++    unconfirmed = row.match is not None and confirmed is None
++    return (
++        passed
++        and not barred
++        and elsewhere
++        and not unconfirmed
++        and all(line is confirmed for line in row.candidates)
++    )
++
++
++def _shown_as_proposed(account: str | None) -> bool:
++    """Whether the file shows ``account`` as itself: named, not a placeholder of the
++    account column, and unchanged by escaping."""
++    if not account or account in _PLACEHOLDERS:
++        return False
++    return _column(account) == account
++
++
++def _has_evidence(row: ReviewRow) -> bool:
++    return row.deferring_evidence or any(
++        screen.name == "settlement" and screen.entries for screen in row.screens
++    )
++
++
++def _offer(row: ReviewRow) -> Offer:
++    """The first of the spec's offers that applies (*Conventions*, *Offer*)."""
++    if row.status == "rejected":
++        return "evidence_only"
++    if row.orphaned:
++        return "orphan"
++    if row.out_of_scope:
++        return "no_create_multi" if row.multi_currency else "no_create"
++    if (
++        row.trade_queued
++        or row.trade_match
++        or row.multi_currency
++        or row.fx_ground
++        or _has_evidence(row)
++    ):
++        return "full"
++    if any(line.kind == "m" and line.fx_offered for line in row.candidates):
++        return "fx_confirmation"
++    return "no_chosen_match"
++
++
++def _held_match(row: ReviewRow) -> tuple[dict[str, object] | None, Candidate | None]:
++    """``held_match`` (the spec, R3), and the candidate line it names, if it names one."""
++    match = row.match
++    if match is None or row.orphaned or row.status == "rejected":
++        return None, None
++    # A `chosen` or `rebound` match is written again only on a re-review of an
++    # `approved` or `unverified` row (R4).
++    if match.source != "search" and row.status not in ("approved", "unverified"):
++        return None, None
++    holding = [
++        (line, entry)
++        for line in row.candidates
++        if line.kind == "m"
++        for entry in line.entries
++        if entry.identity == match.entry
++    ]
++    if len(holding) != 1:
++        return None, None
++    line, entry = holding[0]
++    # Section 7 offers an `fx_offered` line's entry for `m` only and never matches it
++    # automatically, so a `search` match there is named on no line.
++    provisional = match.source == "search" and line.fx_offered
++    if sum(e.count for e in line.entries) == 1 and not provisional:
++        return {"line": line.id, "match_source": match.source}, line
++    if match.source == "search":
++        # Provisional, or shown with an identical entry: `a` is a create (R1).
++        return None, None
++    held: dict[str, object] = {
++        "line": None,
++        "match_source": match.source,
++        "entry": entry.identity,
++        "fingerprint": entry.fingerprint,
++        "count": entry.count,
++    }
++    return held, None
++
++
++def _allows_u(row: ReviewRow, line: Candidate, offer: Offer, named: Candidate | None) -> bool:
++    """Whether R5 allows ``u`` on the line as a judgement under the row's offer."""
++    if offer in ("orphan", "no_chosen_match", "fx_confirmation"):
++        return False
++    if offer == "full" and row.trade_match and line is named:
++        return False  # there `u` means only the create over the proposed match
++    # A line of the settlement evidence the review records in `shown`, whether or not the
++    # row says it defers an assertion: `decide` reads the record, so a `-` there would
++    # end a judgement in force.
++    evidence = {
++        (e.identity, e.fingerprint)
++        for screen in row.screens
++        if screen.name == "settlement"
++        for e in screen.entries
++    }
++    if any((e.identity, e.fingerprint) in evidence for e in line.entries):
++        return True
++    return line.kind == "m" and offer in ("no_create", "no_create_multi", "evidence_only")
++
++
++def _check_shown(row: ReviewRow) -> None:
++    """One line per entry (R2), and every entry a screen found on a line (R3)."""
++    fingerprints = [line.entries[0].fingerprint for line in row.candidates]
++    ids = [line.id for line in row.candidates]
++    if len(set(fingerprints)) != len(fingerprints) or len(set(ids)) != len(ids):
++        raise ValueError("a row shows one line for one review fingerprint")
++    on_lines: Counter[tuple[str, str]] = Counter()
++    for line in row.candidates:
++        for entry in line.entries:
++            on_lines[entry.identity, entry.fingerprint] += entry.count
++    for screen in row.screens:
++        found: Counter[tuple[str, str]] = Counter()
++        for entry in screen.entries:
++            found[entry.identity, entry.fingerprint] += entry.count
++        if found - on_lines:
++            raise ValueError("an approval binds only to entries the file shows")
++
++
++# --- what is written ---------------------------------------------------------------------
++
++
++def _check_amount(amount: object) -> None:
++    if type(amount) is int or (isinstance(amount, str) and _UNITS.fullmatch(amount)):
++        return
++    raise TypeError("an amount is integer cents, or exact units as a decimal string")
++
++
++def _shown(text: str) -> str:
++    """Echoed text as the file shows it: one line, nothing invisible that acts on it."""
++    return "".join(_SUBSTITUTE if unicodedata.category(c) in _UNSHOWABLE else c for c in text)
++
++
++def _column(text: str) -> str:
++    """:func:`_shown` for a column before the description, which holds no white space."""
++    return "".join(_SUBSTITUTE if c.isspace() else c for c in _shown(text))
++
++
++def _components(account: str) -> list[str]:
++    return _column(account).split(":")
++
++
++def _money(amount: int | str, currency: str) -> str:
++    if isinstance(amount, str):
++        number = amount.replace(".", ",")
++    else:
++        sign = "-" if amount < 0 else ""
++        number = f"{sign}{abs(amount) // 100},{abs(amount) % 100:02d}"
++    return f"{number} {_column(currency)}"
++
++
++@dataclass(frozen=True)
++class _Line:
++    """The columns of one line of the file that is not a comment."""
++
++    id: str
++    status: str
++    date: str
++    amount: str
++    account: str
++    text: str = ""
++
++
++def _comments(row: ReviewRow, offer: Offer, held: dict[str, object] | None) -> list[str]:
++    """The ``#`` lines above a row line. The one R1 wants directly above it comes last,
++    the one of a held match above that, and the pause above both."""
++    notes: list[str] = []
++    if row.method == "rule":
++        notes.append("rule" if row.rule_id is None else f"rule {_shown(row.rule_id)}")
++    elif row.method == "knn":
++        top = " | ".join(
++            f"{_column(account)} {f'{score:.2f}'.removeprefix('0')}"
++            for account, score in row.knn
++        )
++        notes.append(f"knn: {top}" if top else "knn")
++    elif row.method == "llm":
++        notes.append("llm")
++    hints = [] if row.doc_id is None else [f"doc {row.doc_id}"]
++    if row.doc_count is not None:
++        hints.append(f"doc candidates: {row.doc_count}")
++    if hints:
++        notes.append("; ".join(hints))
++    if row.queue_reason is not None:
++        notes.append(f"queued: {_shown(row.queue_reason)}")
++    if row.clearing_destination is not None:
++        notes.append("trade line: the clearing account is fixed")
++    gate = "; ".join(
++        f"{_column(leg.account)} {_column(leg.currency)}: {_shown(leg.result)}"
++        for leg in row.fx_legs
++    )
++    no_create = offer in ("no_create", "no_create_multi")
++    if gate and not no_create:
++        notes.append(f"FX gate: {gate}")
++    # A row whose own claim or unvalidated rebind causes the pause is not told of it.
++    own_rebind = (
++        row.match is not None and row.match.source == "rebound" and row.status != "applied"
++    )
++    if row.paused and not row.orphaned and not own_rebind:
++        notes.append("matching is paused in this account: a matched entry changed")
++    if held is not None and held["line"] is None:
++        reject = "" if offer == "no_create" else "x rejects the row; "
++        notes.append(
++            "match kept, not marked: an identical entry shares its line; "
++            f"{reject}to withdraw the match, remove the copy and review again"
++        )
++    if no_create:
++        notes.append(f"out of scope ({gate}): no create" if gate else "out of scope: no create")
++    elif offer == "evidence_only":
++        notes.append("rejected; shown for its evidence only")
++    return [f"#   {note}" for note in notes]
++
++
++def _account_column(row: ReviewRow) -> str:
++    if row.orphaned:
++        return _ORPHANED
++    if row.splits:
++        return _SPLIT
++    destination = row.clearing_destination or row.destination
++    return _column(destination) if destination else _NO_ACCOUNT
++
++
++def _row_lines(row: ReviewRow, row_id: str, offer: Offer) -> list[str | _Line]:
++    held, named = _held_match(row)
++    lines: list[str | _Line] = [*_comments(row, offer, held)]
++    lines.append(
++        _Line(
++            row_id,
++            "a" if may_premark(row) else "?",
++            row.date.isoformat(),
++            _money(row.amount, row.currency),
++            _account_column(row),
++            _shown(row.description),
++        )
++    )
++    if row.splits and not row.orphaned:
++        source = Posting(row.source_account, row.amount, row.currency)
++        lines.extend(_posting_lines(row_id, (source, *row.splits)))
++
++    marked = None
++    if row.match is not None and row.match.source != "search":
++        marked = named
++    for line in sorted(row.candidates, key=lambda c: (c.date, c.id)):
++        count = sum(entry.count for entry in line.entries)
++        notes = [f"{count} identical entries"] if count > 1 else []
++        if line.destinations:
++            notes.append("only in " + " and ".join(map(_column, line.destinations)))
++        if notes:
++            lines.append("#   " + "; ".join(notes))
++        mark = "-"
++        if line is marked:
++            mark = "m"
++        elif (
++            line.unrelated
++            # No `u` beside a pre-marked `m`, nor under a held match (R4, R5).
++            and marked is None
++            and (held is None or held["line"] is not None)
++            and _allows_u(row, line, offer, named)
++        ):
++            mark = "u"
++        line_id = f"{row_id}.{line.id}"
++        lines.append(
++            _Line(
++                line_id,
++                mark,
++                line.date.isoformat(),
++                _SPLIT
++                if line.amount is None or line.currency is None
++                else _money(line.amount, line.currency),
++                _SPLIT if line.account is None else _column(line.account),
++                _shown(line.narration),
++            )
++        )
++        lines.extend(_posting_lines(line_id, line.postings))
++    return lines
++
++
++def _posting_lines(line_id: str, postings: Sequence[Posting]) -> list[_Line]:
++    return [
++        _Line(f"{line_id}.{n}", ">", "", _money(p.amount, p.currency), _column(p.account))
++        for n, p in enumerate(postings)
++    ]
++
++
++def _layout(review_id: str, lines: Sequence[str | _Line]) -> str:
++    """Columns two spaces apart, each as wide as its widest value; amounts to the right."""
++    columns = [line for line in lines if isinstance(line, _Line)]
++    ids = max([len(c.id) for c in columns], default=_ROW_ID_LENGTH)
++    amounts = max([len("amount"), *(len(c.amount) for c in columns)])
++    accounts = max([len("account"), *(len(c.account) for c in columns)])
++    written = [
++        f"# autobook-review {review_id}",
++        f"# {'id':<{ids - 2}}  st  {'date':<10}  {'amount':<{amounts}}  "
++        f"{'account':<{accounts}}  description",
++    ]
++    for line in lines:
++        if isinstance(line, str):
++            written.append(line)
++            continue
++        written.append(
++            f"{line.id:<{ids}}  {line.status:<2}  {line.date:<10}  {line.amount:>{amounts}}  "
++            f"{line.account:<{accounts}}  {line.text}".rstrip()
++        )
++    return "".join(f"{line}\n" for line in written)
++
++
++# --- the review record -------------------------------------------------------------------
++
++
++def _recorded_amount(amount: int | str | None) -> dict[str, object]:
++    return {"units": amount} if isinstance(amount, str) else {"amount_cents": amount}
++
++
++def _recorded_entries(entries: Sequence[Entry]) -> list[dict[str, object]]:
++    return [
++        {"identity": e.identity, "fingerprint": e.fingerprint, "count": e.count}
++        for e in entries
++    ]
++
++
++def _recorded_line(line: Candidate) -> dict[str, object]:
++    postings = [
++        {
++            "account": _components(p.account),
++            "currency": _column(p.currency),
++            **_recorded_amount(p.amount),
++        }
++        for p in line.postings
++    ]
++    return {
++        "id": line.id,
++        "date": line.date.isoformat(),
++        **_recorded_amount(line.amount),
++        "currency": None if line.currency is None else _column(line.currency),
++        "account": None if line.account is None else _components(line.account),
++        "postings": postings or None,
++        "fx_offered": line.fx_offered,
++        "entries": _recorded_entries(line.entries),
++    }
++
++
++def _baseline(row: ReviewRow, offer: Offer) -> dict[str, object]:
++    shown: dict[str, list[dict[str, object]]] = {}
++    for screen in row.screens:
++        shown.setdefault(screen.name, []).append(
++            {
++                "account": _components(screen.account),
++                "entries": _recorded_entries(screen.entries),
++            }
++        )
++    return {
++        "offer": offer,
++        "held_match": _held_match(row)[0],
++        "orphaned_claim": row.match.entry if offer == "orphan" and row.match else None,
++        "lines": [
++            _recorded_line(c) for c in sorted(row.candidates, key=lambda c: (c.date, c.id))
++        ],
++        "shown": shown,
++        "approved": None,
++        "unrelated": None,
++    }
++
++
++def _row_ids(proposal_ids: Sequence[str]) -> dict[str, str]:
++    """The ID each row is shown under: the last characters of its proposal ID, as many as
++    tell the review's rows apart. Not the first ones: a ULID starts with its time."""
++    if len(set(proposal_ids)) != len(proposal_ids):
++        raise ValueError("a proposal is listed twice")
++    length = _ROW_ID_LENGTH
++    while len({p[-length:] for p in proposal_ids}) != len(proposal_ids):
++        length += 1
++    return {p: p[-length:] for p in proposal_ids}
++
++
++def write_review_file(review_id: str, rows: Sequence[ReviewRow]) -> Review:
++    """The review file of ``rows``, oldest line first, under the header of ``review_id``,
++    and the review record that goes with it."""
++    if not _REVIEW_ID.fullmatch(review_id):
++        raise ValueError("a review ID is a bare ULID")
++    ordered = sorted(rows, key=lambda row: (row.date, row.proposal_id))
++    row_ids = _row_ids([row.proposal_id for row in ordered])
++    offers: dict[str, Offer] = {}
++    gate_results: dict[str, list[dict[str, object]]] = {}
++    baselines: dict[str, dict[str, object]] = {}
++    lines: list[str | _Line] = []
++    for row in ordered:
++        _check_shown(row)
++        offer = offers[row.proposal_id] = _offer(row)
++        lines.extend(_row_lines(row, row_ids[row.proposal_id], offer))
++        # One object per FX leg the file shows, so a result is bound to its destination.
++        gate_results[row.proposal_id] = [
++            {
++                "account": _components(leg.account),
++                "currency": _column(leg.currency),
++                "result": _shown(leg.result),
++            }
++            for leg in row.fx_legs
++        ]
++        # R3: the rows that show candidate lines, have a screen baseline, or have an
++        # offer other than `full` and `no_chosen_match`.
++        if row.candidates or row.screens or offer not in ("full", "no_chosen_match"):
++            baselines[row.proposal_id] = _baseline(row, offer)
++    return Review(
++        review_id, _layout(review_id, lines), row_ids, offers, gate_results, baselines
++    )
++
++
++# --- the pending queue -------------------------------------------------------------------
++
++
++def _from_staging(pending: staging.PendingProposal) -> ReviewRow:
++    """What staging holds of the row. It records no gate result, no candidates and no
++    number of currencies; what is not recorded stays unset, so the row is ``?``."""
++    method = cast("Method | None", pending.method)
++    knn: tuple[tuple[str, float], ...] = ()
++    if (
++        method == "knn"
++        and pending.proposed_account is not None
++        and pending.confidence is not None
++    ):
++        knn = ((pending.proposed_account, pending.confidence),)
++    queued = None if pending.disposition is None else pending.disposition == "queue"
++    return ReviewRow(
++        proposal_id=pending.proposal_id,
++        date=pending.post_date,
++        amount=pending.amount,
++        currency=pending.currency,
++        source_account=pending.source_account,
++        description=pending.name,
++        # A proposed split has no stored form yet: one account would not be what is
++        # booked, so none is shown.
++        destination=None if pending.proposed_splits is not None else pending.proposed_account,
++        method=method,
++        rule_id=pending.rule_id,
++        knn=knn,
++        queue_reason=pending.queue_reason,
++        gates=Gates(unqueued=None if queued is None else not queued),
++    )
++
++
++class UnshowableRowError(ValueError):
++    """A staged row the file cannot show. The message names its proposal ID, where that
++    is one, and nothing else of the row."""
++
++    def __init__(self, proposal_id: object) -> None:
++        shown = isinstance(proposal_id, str) and _PROPOSAL_ID.fullmatch(proposal_id)
++        self.proposal_id = proposal_id if shown else None
++        what = f"the staged row {proposal_id}" if shown else "a staged row"
++        super().__init__(f"{what} cannot be shown; nothing was recorded")
++
++
++def review_pending(store: staging.Store) -> str | None:
++    """The review file of the pending queue, its review recorded; None, with nothing
++    recorded, if the queue is empty. The caller holds the store's transaction, so the
++    review is recorded in the one that read the rows.
++
++    :raises UnshowableRowError: a staged row is not one the file can show.
++    """
++    pending = staging.pending_queue(store)
++    if not pending:
++        return None
++    rows: list[ReviewRow] = []
++    for proposal in pending:
++        try:
++            rows.append(_from_staging(proposal))
++        except (TypeError, ValueError):
++            # The exception's words may quote the row, so they are dropped.
++            raise UnshowableRowError(proposal.proposal_id) from None
++    review = write_review_file(staging.new_ulid(), rows)
++    revisions = {
++        p.proposal_id: {"row_id": review.row_ids[p.proposal_id], "revision": p.revision}
++        for p in pending
++    }
++    store.record_review(review.review_id, revisions, review.gate_results, review.baselines)
++    return review.text
+diff --git a/src/autobook/staging.py b/src/autobook/staging.py
+index 2d5d017..917279c 100644
+--- a/src/autobook/staging.py
++++ b/src/autobook/staging.py
+@@ -11,12 +11,12 @@ section 10; designed only). **Standard library only, and never `gnucash`.**
+ What is built: the SQLite store at ``$XDG_DATA_HOME/autobook/staging.sqlite3``
+ (``~/.local/share/…`` without it), ``PRAGMA user_version = 2``, with every table and
+ column of section 11. ``propose`` writes ``statements``, ``statement_lines``,
+-``proposals`` and ``correction_holds``; ``clearing_accounts``, ``transfers_pending``,
+-``reviews``, ``operations`` and ``preimages`` are created empty and nothing writes them
+-yet. A version 1 store is upgraded in place when it is opened: columns and tables are
+-added, and no row is dropped or changed. The directory is mode 0700 and the file 0600; a
+-store with group or other permissions, another owner, or an unknown schema version is
+-refused (:class:`StoreError`). The PostgreSQL URI is not built.
++``proposals`` and ``correction_holds``, and ``review-file`` writes ``reviews``;
++``clearing_accounts``, ``transfers_pending``, ``operations`` and ``preimages`` are created
++empty and nothing writes them yet. A version 1 store is upgraded in place when it is
++opened: columns and tables are added, and no row is dropped or changed. The directory is
++mode 0700 and the file 0600; a store with group or other permissions, another owner, or an
++unknown schema version is refused (:class:`StoreError`). The PostgreSQL URI is not built.
+ 
+ :func:`pending_queue` and :func:`status_counts` leave out rows dispositioned
+ ``out_of_scope`` (proposal 0005 section 8).
+@@ -31,6 +31,7 @@ from __future__ import annotations
+ 
+ import contextlib
+ import datetime
++import json
+ import os
+ import secrets
+ import sqlite3
+@@ -49,6 +50,8 @@ __all__ = [
+     "Store",
+     "StoreError",
+     "default_path",
++    "new_proposal_id",
++    "new_ulid",
+     "open_store",
+     "pending_queue",
+     "status_counts",
+@@ -262,6 +265,12 @@ class PendingProposal:
+     raw_memo: str
+     disposition: str | None  # None until the line is dispositioned
+     queue_reason: str | None
++    revision: int
++    proposed_account: str | None
++    proposed_splits: str | None
++    method: str | None
++    confidence: float | None
++    rule_id: str | None
+ 
+ 
+ def default_path() -> Path:
+@@ -633,6 +642,28 @@ class Store:
+             (hold_id, kind, joined, identity, checksum, _now()),
+         )
+ 
++    def record_review(
++        self,
++        review_id: str,
++        row_revisions: object,
++        gate_results: object,
++        baselines: object,
++    ) -> None:
++        """Record the review a review file's header names (proposal 0005 sections 10.3
++        and 11). No version gate exists yet, so ``version_tuple`` is NULL."""
++        # deferred: #46 - once the version gate lands it must treat a NULL tuple as stale
++        self._db.execute(
++            "INSERT INTO reviews (review_id, version_tuple, row_revisions, ts,"
++            " gate_results, baselines) VALUES (?, NULL, ?, ?, ?, ?)",
++            (
++                review_id,
++                json.dumps(row_revisions),
++                _now(),
++                json.dumps(gate_results),
++                json.dumps(baselines),
++            ),
++        )
++
+ 
+ @dataclass(frozen=True)
+ class StagedLine:
+@@ -667,7 +698,8 @@ def pending_queue(store: Store) -> list[PendingProposal]:
+     is never in it (proposal 0005 section 8)."""
+     rows = store._db.execute(
+         "SELECT source_account, line_key, proposal_id, post_date, amount, currency, name,"
+-        " raw_memo, disposition, queue_reason FROM proposals"
++        " raw_memo, disposition, queue_reason, revision, proposed_account,"
++        " proposed_splits, method, confidence, rule_id FROM proposals"
+         # IS NOT, not !=: a row not yet dispositioned (NULL) is pending too.
+         " WHERE status = 'pending' AND disposition IS NOT 'out_of_scope'"
+         " ORDER BY post_date, proposal_id"
+@@ -704,7 +736,12 @@ _last_ulid: tuple[int, int] = (0, 0)
+ 
+ 
+ def new_proposal_id() -> str:
+-    """``AB-`` and a ULID: 48 bits of milliseconds, 80 random, Crockford base 32.
++    """``AB-`` and a ULID (:func:`new_ulid`)."""
++    return f"AB-{new_ulid()}"
++
++
++def new_ulid() -> str:
++    """A ULID: 48 bits of milliseconds, 80 random, Crockford base 32.
+ 
+     Strictly increasing within a process: in the same millisecond the random part is
+     incremented, so IDs sort in the order they were made.
+@@ -720,5 +757,4 @@ def new_proposal_id() -> str:
+         random = secrets.randbits(_ULID_RANDOM_BITS)
+     _last_ulid = (millis, random)
+     value = (millis << _ULID_RANDOM_BITS) | random
+-    digits = "".join(_CROCKFORD[(value >> shift) & 31] for shift in range(125, -1, -5))
+-    return f"AB-{digits}"
++    return "".join(_CROCKFORD[(value >> shift) & 31] for shift in range(125, -1, -5))
+diff --git a/tests/test_review_file.py b/tests/test_review_file.py
+new file mode 100644
+index 0000000..9684081
+--- /dev/null
++++ b/tests/test_review_file.py
+@@ -0,0 +1,1281 @@
++"""The review file: the renderer over typed rows, and ``autobook review-file``.
++
++Proposal 0005 section 12, the review-file specification
++(``docs/design/specs/review-file/v1.md``) and architecture chapter 5 (*Review file*).
++The renderer is driven with synthetic typed rows, the command with a synthetic staging
++store in ``tmp_path``, read back with the standard library's ``sqlite3``. Everything is
++invented.
++
++The names the renderer adds are imported inside test bodies, never at module level or in
++a fixture, so that a missing one fails a test and not the collection.
++"""
++
++from __future__ import annotations
++
++import dataclasses
++import datetime
++import importlib
++import itertools
++import json
++import os
++import re
++import sqlite3
++import subprocess
++import sys
++from collections.abc import Iterator
++from pathlib import Path
++from typing import Any
++
++import pytest
++
++REVIEW_ID = "01JZA1B2C3D4E5F6G7H8J9K0MN"
++GIRO = "Aktiva:Bank:Girokonto"
++POUNDS = "Aktiva:Bank:Pfundkonto"
++BROKER = "Aktiva:Broker:Verrechnung"
++
++
++def _module() -> Any:
++    return importlib.import_module("autobook.pipeline.review_file")
++
++
++def _pid(tail: str) -> str:
++    """A synthetic proposal ID ending in ``tail``."""
++    return "AB-" + "01JZ8N3Q4R5S6T7V8W9X0Y1Z2A"[: 26 - len(tail)] + tail
++
++
++def _fp(start: str) -> str:
++    """A synthetic review fingerprint beginning with ``start``."""
++    return (start + "0" * 64)[:64]
++
++
++def _day(day: int, month: int = 7) -> datetime.date:
++    return datetime.date(2026, month, day)
++
++
++def _passed() -> Any:
++    return _module().Gates(batch=True, fx_leg=True, auto=True, unambiguous=True, unqueued=True)
++
++
++def _row(tail: str, **fields: Any) -> Any:
++    """A row that every gate passed and that the pre-mark function writes ``a``, but for
++    what ``fields`` changes."""
++    values: dict[str, Any] = {
++        "proposal_id": _pid(tail),
++        "date": _day(14),
++        "amount": -4290,
++        "currency": "EUR",
++        "source_account": GIRO,
++        "description": "REWE SAGT DANKE",
++        "destination": "Ausgaben:Lebensmittel",
++        "method": "rule",
++        "rule_id": "lebensmittel",
++        "gates": _passed(),
++        "multi_currency": False,
++    }
++    values.update(fields)
++    return _module().ReviewRow(**values)
++
++
++def _render(*rows: Any) -> Any:
++    return _module().write_review_file(REVIEW_ID, rows)
++
++
++def _block(review: Any, tail: str) -> list[str]:
++    """The lines of one row, the comments above it included: a comment as written, a row,
++    candidate or posting line with single spaces."""
++    row_id = review.row_ids[_pid(tail)]
++    lines = [
++        line if line.startswith("#") else " ".join(line.split())
++        for line in review.text.splitlines()[2:]
++    ]
++    own = [n for n, line in enumerate(lines) if re.match(rf"{row_id}[ .]", line)]
++    first, last = own[0], own[-1]
++    while first and lines[first - 1].startswith("#"):
++        first -= 1
++    return lines[first : last + 1]
++
++
++def _status(review: Any, tail: str) -> str:
++    row_id = review.row_ids[_pid(tail)]
++    (line,) = [ln for ln in review.text.splitlines() if ln.startswith(f"{row_id} ")]
++    return str(line.split()[1])
++
++
++# --- (1) the golden file ------------------------------------------------------------------
++
++GOLDEN = """\
++# autobook-review 01JZA1B2C3D4E5F6G7H8J9K0MN
++# id      st  date        amount      account                            description
++#   rule lebensmittel
++#   doc 4711
++AAAAA1    a   2026-07-14  -42,90 EUR  Ausgaben:Lebensmittel              REWE SAGT DANKE
++#   knn: Ausgaben:Freizeit .81 | Ausgaben:Haushalt .07
++BBBBB2    a   2026-07-16  -18,50 EUR  Ausgaben:Freizeit                  KLETTERHALLE NORD
++#   rule versicherung
++CCCCC3    a   2026-07-18  -89,00 EUR  (split)                            HUK-COBURG
++CCCCC3.0  >               -89,00 EUR  Aktiva:Bank:Girokonto
++CCCCC3.1  >                12,50 EUR  Ausgaben:Versicherung:Haftpflicht
++CCCCC3.2  >                76,50 EUR  Ausgaben:Versicherung:Hausrat
++#   queued: confidence under threshold
++DDDDD4    ?   2026-07-19  -12,00 EUR  (none)                             MUSTERMARKT
++#   llm
++EEEEE5    ?   2026-07-20   -9,05 EUR  Ausgaben:Sonstiges                 NEUER LADEN
++#   rule gehalt
++FFFFF6    a   2026-07-21  100,00 GBP  Einnahmen:Gehalt                   MUSTER GEHALT
++"""
++
++
++def _golden_rows() -> list[Any]:
++    review_file = _module()
++    passed = _passed()
++    return [
++        _row("AAAAA1", doc_id=4711),
++        _row(
++            "BBBBB2",
++            date=_day(16),
++            amount=-1850,
++            description="KLETTERHALLE NORD",
++            destination="Ausgaben:Freizeit",
++            method="knn",
++            rule_id=None,
++            knn=(("Ausgaben:Freizeit", 0.81), ("Ausgaben:Haushalt", 0.07)),
++        ),
++        _row(
++            "CCCCC3",
++            date=_day(18),
++            amount=-8900,
++            description="HUK-COBURG",
++            destination=None,
++            rule_id="versicherung",
++            splits=(
++                review_file.Posting("Ausgaben:Versicherung:Haftpflicht", 1250, "EUR"),
++                review_file.Posting("Ausgaben:Versicherung:Hausrat", 7650, "EUR"),
++            ),
++        ),
++        _row(
++            "DDDDD4",
++            date=_day(19),
++            amount=-1200,
++            description="MUSTERMARKT",
++            destination=None,
++            method=None,
++            rule_id=None,
++            queue_reason="confidence under threshold",
++            gates=review_file.Gates(
++                batch=passed.batch, fx_leg=True, auto=True, unambiguous=True, unqueued=False
++            ),
++        ),
++        _row(
++            "EEEEE5",
++            date=_day(20),
++            amount=-905,
++            description="NEUER LADEN",
++            destination="Ausgaben:Sonstiges",
++            method="llm",
++            rule_id=None,
++        ),
++        _row(
++            "FFFFF6",
++            date=_day(21),
++            amount=10000,
++            currency="GBP",
++            source_account=POUNDS,
++            description="MUSTER GEHALT",
++            destination="Einnahmen:Gehalt",
++            rule_id="gehalt",
++        ),
++    ]
++
++
++def test_a_typed_batch_renders_the_golden_file() -> None:
++    rows = _golden_rows()
++    review = _render(*rows)
++    assert review.text.encode("utf-8") == GOLDEN.encode("utf-8")
++    # Deterministic, and in the pending queue's order whatever order the rows come in.
++    assert _render(*reversed(rows)).text == review.text
++    assert review.row_ids == {row.proposal_id: row.proposal_id[-6:] for row in rows}
++    assert review.gate_results == {row.proposal_id: [] for row in rows}
++    assert review.baselines == {}
++
++
++def test_row_ids_are_lengthened_until_they_tell_the_rows_apart() -> None:
++    review = _render(_row("A0XXXXXX"), _row("B0XXXXXX"), _row("YYYYYY"))
++    assert sorted(review.row_ids.values()) == ["9XYYYYYY", "A0XXXXXX", "B0XXXXXX"]
++
++
++def test_one_millisecond_of_proposal_ids_gets_distinct_row_ids() -> None:
++    # Consecutive IDs of one millisecond differ in their last characters only.
++    review = _render(_row("ZZZZY"), _row("ZZZZZ"))
++    assert len(set(review.row_ids.values())) == 2
++
++
++# --- (2) a row that failed a gate is never `a` --------------------------------------------
++
++
++def test_the_passing_row_is_pre_marked() -> None:
++    assert _status(_render(_row("AAAAA1")), "AAAAA1") == "a"
++
++
++@pytest.mark.parametrize(
++    "failure",
++    [
++        "queued",
++        "queue_reason",
++        "batch",
++        "auto_false",
++        "ambiguous",
++        "llm",
++        "destination_is_source",
++        "split_to_source",
++        "fx_held",
++        "fx_leg",
++        "no_gates",
++        "no_method",
++        "no_destination",
++        "empty_destination",
++        "empty_split_account",
++        "knn_split",
++        "destination_with_space",
++        "destination_with_newline",
++        "split_account_with_space",
++        "source_with_space",
++        "knn_candidate_with_tab",
++        "currency_with_space",
++        "destination_reads_none",
++        "destination_reads_split",
++        "destination_reads_orphaned",
++        "split_account_reads_split",
++        "source_reads_none",
++        "currencies_unknown",
++        "multi_currency",
++        "out_of_scope",
++        "fx_ground",
++        "trade_match",
++        "trade_queued",
++        "trade_line",
++        "settlement_evidence",
++        "settlement_screen_on_the_confirmed_line",
++        "paused",
++        "skipped",
++        "unverified",
++        "applied",
++    ],
++)
++def test_a_row_that_failed_a_gate_is_never_pre_marked(failure: str) -> None:
++    review_file = _module()
++
++    def gates(**changed: bool) -> Any:
++        values = dict.fromkeys(("batch", "fx_leg", "auto", "unambiguous", "unqueued"), True)
++        return review_file.Gates(**(values | changed))
++
++    searched = review_file.Candidate(
++        kind="m",
++        date=_day(13),
++        entries=(review_file.Entry("the entry", _fp("2c")),),
++        amount=-4290,
++        currency="EUR",
++        account="Ausgaben:Lebensmittel",
++    )
++
++    changes: dict[str, dict[str, Any]] = {
++        "queued": {"gates": gates(unqueued=False)},
++        "queue_reason": {"queue_reason": "pending transfer"},
++        "batch": {"gates": gates(batch=False)},
++        "auto_false": {"gates": gates(auto=False)},
++        "ambiguous": {"gates": gates(unambiguous=False)},
++        "llm": {"method": "llm"},
++        "destination_is_source": {"destination": GIRO},
++        "split_to_source": {
++            "destination": None,
++            "splits": (review_file.Posting(GIRO, 4290, "EUR"),),
++        },
++        "fx_held": {
++            "out_of_scope": True,
++            "gates": gates(fx_leg=False),
++            "fx_legs": (review_file.FxLeg(POUNDS, "GBP", "held back"),),
++        },
++        "fx_leg": {"gates": gates(fx_leg=False)},
++        "no_gates": {"gates": review_file.Gates()},
++        "no_method": {"method": None},
++        "no_destination": {"destination": None},
++        # Shown as `(none)`: `a` there would approve no account.
++        "empty_destination": {"destination": ""},
++        "empty_split_account": {
++            "destination": None,
++            "splits": (
++                review_file.Posting("", 2000, "EUR"),
++                review_file.Posting("Ausgaben:Haushalt", 2290, "EUR"),
++            ),
++        },
++        # Splits are rules-tier only (AGENTS.md, *Classifier*).
++        "knn_split": {
++            "method": "knn",
++            "rule_id": None,
++            "destination": None,
++            "splits": (
++                review_file.Posting("Ausgaben:Lebensmittel", 2000, "EUR"),
++                review_file.Posting("Ausgaben:Haushalt", 2290, "EUR"),
++            ),
++        },
++        # Escaping would show another account than the one proposed.
++        "destination_with_space": {"destination": "Ausgaben:Foo Bar"},
++        "destination_with_newline": {"destination": "Ausgaben:Foo\nBar"},
++        "split_account_with_space": {
++            "destination": None,
++            "splits": (
++                review_file.Posting("Ausgaben:Foo Bar", 2000, "EUR"),
++                review_file.Posting("Ausgaben:Haushalt", 2290, "EUR"),
++            ),
++        },
++        "source_with_space": {"source_account": "Aktiva:Bank:Giro Konto"},
++        "knn_candidate_with_tab": {
++            "method": "knn",
++            "rule_id": None,
++            "knn": (("Ausgaben:Leb\tensmittel", 0.9),),
++        },
++        # Escaping would show another currency than the one recorded.
++        "currency_with_space": {"currency": "EU R"},
++        # An account that reads as one of the account column's placeholders.
++        "destination_reads_none": {"destination": "(none)"},
++        "destination_reads_split": {"destination": "(split)"},
++        "destination_reads_orphaned": {"destination": "(orphaned match)"},
++        "split_account_reads_split": {
++            "destination": None,
++            "splits": (
++                review_file.Posting("(split)", 2000, "EUR"),
++                review_file.Posting("Ausgaben:Haushalt", 2290, "EUR"),
++            ),
++        },
++        "source_reads_none": {"source_account": "(none)"},
++        "currencies_unknown": {"multi_currency": None},
++        "multi_currency": {"multi_currency": True},
++        # Each of these alone, on a row that is otherwise `a`.
++        "out_of_scope": {"out_of_scope": True},
++        "fx_ground": {"fx_ground": True},
++        "trade_match": {"trade_match": True},
++        "trade_queued": {"trade_queued": True},
++        "trade_line": {"clearing_destination": "Aktiva:Broker:Clearing"},
++        "settlement_evidence": {"deferring_evidence": True},
++        # Settlement evidence shown on the line of a `search` match that `a` would
++        # otherwise confirm, the row not flagged as deferring an assertion.
++        "settlement_screen_on_the_confirmed_line": {
++            "match": review_file.Match("the entry", "search"),
++            "candidates": (searched,),
++            "screens": (review_file.Screen("settlement", GIRO, searched.entries),),
++        },
++        "paused": {"paused": True},
++        "skipped": {"status": "skipped"},
++        "unverified": {"status": "unverified"},
++        "applied": {"status": "applied"},
++    }
++    row = _row("AAAAA1", **changes[failure])
++    assert not review_file.may_premark(row)
++    assert _status(_render(row), "AAAAA1") == "?"
++
++
++def test_a_only_where_every_gate_field_says_passed() -> None:
++    review_file = _module()
++    seen = set()
++    for *values, single, method, destination, split in itertools.product(
++        *[(True, False, None)] * 5,
++        (False, True, None),  # multi_currency: False is the gate passed
++        ("rule", "knn", "llm", None),
++        # Only the first is named, elsewhere and shown as it is.
++        ("Ausgaben:Lebensmittel", GIRO, None, "", "Ausgaben:Foo Bar", "(none)"),
++        (False, True),  # the destination as one account, or as a split's first posting
++    ):
++        place: dict[str, Any] = {"destination": destination}
++        if split:
++            place = {
++                "destination": None,
++                "splits": (
++                    review_file.Posting(destination or "", 2000, "EUR"),
++                    review_file.Posting("Ausgaben:Haushalt", 2290, "EUR"),
++                ),
++            }
++        row = _row(
++            "AAAAA1",
++            gates=review_file.Gates(*values),
++            multi_currency=single,
++            method=method,
++            **place,
++        )
++        expected = (
++            all(value is True for value in values)
++            and single is False
++            and method in ("rule", "knn")
++            and destination == "Ausgaben:Lebensmittel"
++            and (not split or method == "rule")
++        )
++        assert review_file.may_premark(row) is expected, (values, single, method, place)
++        seen.add(expected)
++        assert _status(_render(row), "AAAAA1") == ("a" if expected else "?")
++    assert seen == {True, False}
++
++
++# --- (3) candidate lines and the special rows ---------------------------------------------
++
++
++def _special_rows() -> list[Any]:
++    """One synthetic batch holding every kind of row the specification adds."""
++    review_file = _module()
++    entry = review_file.Entry
++    candidate = review_file.Candidate
++    posting = review_file.Posting
++    screen = review_file.Screen
++
++    def one(start: str, **fields: Any) -> Any:
++        values: dict[str, Any] = {
++            "kind": "m",
++            "date": _day(13),
++            "entries": (entry(_fp(start), _fp(start)),),
++            "amount": -4290,
++            "currency": "EUR",
++            "account": "Ausgaben:Lebensmittel",
++            "narration": "Mustermarkt",
++        }
++        return candidate(**(values | fields))
++
++    def exact(account: str, *lines: Any) -> Any:
++        return screen("exact", account, tuple(e for line in lines for e in line.entries))
++
++    evidence = one(
++        "e1",
++        kind="e",
++        amount=-150,
++        account="Ausgaben:Gebuehren",
++        narration="Entgelt",
++        unrelated=True,
++    )
++    split = one(
++        "d0",
++        account=None,
++        fx_offered=True,
++        narration="Uebertrag Pfund",
++        postings=(posting(GIRO, -4290, "EUR"), posting(POUNDS, 3700, "GBP")),
++    )
++    chosen = one("2c")
++    other = one("8a", date=_day(12), account="Ausgaben:Freizeit", narration="Zeta Markt")
++    held_entry = one("3b", entries=(entry(_fp("3b"), _fp("3b"), count=2),))
++    searched = one("5e")
++    return [
++        # evidence_only: rejected, FX-held before, shown for its evidence.
++        _row(
++            "EVXXX1",
++            status="rejected",
++            out_of_scope=True,
++            candidates=(one("a1"),),
++            screens=(exact(GIRO, one("a1")),),
++        ),
++        # orphan
++        _row(
++            "RPHAN2",
++            status="approved",
++            orphaned=True,
++            match=review_file.Match("the old entry", "chosen"),
++            candidates=(chosen,),
++            screens=(exact(GIRO, chosen),),
++        ),
++        # no_create: FX-held, two legs shown, with deferring settlement evidence.
++        _row(
++            "FXHED3",
++            source_account=BROKER,
++            out_of_scope=True,
++            destination=POUNDS,
++            gates=review_file.Gates(batch=True, fx_leg=False),
++            fx_legs=(
++                review_file.FxLeg(POUNDS, "GBP", "held back"),
++                review_file.FxLeg("Aktiva:Bank:Dollarkonto", "USD", "possible FX leg"),
++            ),
++            deferring_evidence=True,
++            candidates=(evidence,),
++            screens=(exact(BROKER), screen("settlement", BROKER, evidence.entries)),
++        ),
++        # no_create_multi, with a chosen match an identical entry shares the line of.
++        _row(
++            "MANY04",
++            status="approved",
++            out_of_scope=True,
++            multi_currency=True,
++            match=review_file.Match(_fp("3b"), "chosen"),
++            candidates=(held_entry,),
++            screens=(exact(GIRO, held_entry),),
++        ),
++        # full: a trade line's automatic match, never pre-marked.
++        _row(
++            "TRADE5",
++            source_account=BROKER,
++            destination=None,
++            clearing_destination="Aktiva:Broker:Clearing",
++            trade_match=True,
++            match=review_file.Match(_fp("5e"), "search"),
++            deferring_evidence=True,
++            candidates=(one("5e", unrelated=True),),
++            screens=(
++                exact(BROKER, searched),
++                screen("settlement", BROKER, searched.entries),
++            ),
++        ),
++        # full: deferring settlement evidence, an earlier judgement shown again.
++        _row(
++            "EVDNC6",
++            source_account=BROKER,
++            deferring_evidence=True,
++            candidates=(evidence,),
++            screens=(exact(BROKER), screen("settlement", BROKER, evidence.entries)),
++        ),
++        # fx_confirmation
++        _row(
++            "FXCNF7",
++            destination=None,
++            method=None,
++            candidates=(split,),
++            screens=(exact(GIRO, split),),
++        ),
++        # no_chosen_match, with a chosen match written again on its line.
++        _row(
++            "RECRD8",
++            status="approved",
++            match=review_file.Match(_fp("2c"), "chosen"),
++            candidates=(chosen, other),
++            screens=(exact(GIRO, chosen, other),),
++        ),
++        # paused by another row's orphaned claim.
++        _row("PAWSE9", paused=True),
++    ]
++
++
++def test_each_offer_and_what_the_review_records_for_it() -> None:
++    review = _render(*_special_rows())
++    offers = {pid[-6:]: offer for pid, offer in review.offers.items()}
++    assert offers == {
++        "EVXXX1": "evidence_only",
++        "RPHAN2": "orphan",
++        "FXHED3": "no_create",
++        "MANY04": "no_create_multi",
++        "TRADE5": "full",
++        "EVDNC6": "full",
++        "FXCNF7": "fx_confirmation",
++        "RECRD8": "no_chosen_match",
++        "PAWSE9": "no_chosen_match",
++    }
++    records = {pid[-6:]: record for pid, record in review.baselines.items()}
++    # R3 keys rows with lines, a screen baseline or another offer: not the paused row.
++    assert sorted(records) == sorted(set(offers) - {"PAWSE9"})
++    assert {tail: record["offer"] for tail, record in records.items()} == {
++        tail: offers[tail] for tail in records
++    }
++    assert all(r["approved"] is None and r["unrelated"] is None for r in records.values())
++
++    fx = records["FXCNF7"]
++    assert fx["lines"] == [
++        {
++            "id": "md00000000000",
++            "date": "2026-07-13",
++            "amount_cents": -4290,
++            "currency": "EUR",
++            "account": None,
++            "postings": [
++                {
++                    "account": ["Aktiva", "Bank", "Girokonto"],
++                    "currency": "EUR",
++                    "amount_cents": -4290,
++                },
++                {
++                    "account": ["Aktiva", "Bank", "Pfundkonto"],
++                    "currency": "GBP",
++                    "amount_cents": 3700,
++                },
++            ],
++            "fx_offered": True,
++            "entries": [{"identity": _fp("d0"), "fingerprint": _fp("d0"), "count": 1}],
++        }
++    ]
++    assert fx["shown"] == {
++        "exact": [
++            {
++                "account": ["Aktiva", "Bank", "Girokonto"],
++                "entries": [{"identity": _fp("d0"), "fingerprint": _fp("d0"), "count": 1}],
++            }
++        ]
++    }
++    assert records["FXHED3"]["shown"]["exact"] == [  # empty is not none
++        {"account": ["Aktiva", "Broker", "Verrechnung"], "entries": []}
++    ]
++
++    held = {tail: record["held_match"] for tail, record in records.items()}
++    assert held["RECRD8"] == {"line": "m2c0000000000", "match_source": "chosen"}
++    assert held["TRADE5"] == {"line": "m5e0000000000", "match_source": "search"}
++    assert held["MANY04"] == {
++        "line": None,
++        "match_source": "chosen",
++        "entry": _fp("3b"),
++        "fingerprint": _fp("3b"),
++        "count": 2,
++    }
++    assert held["RPHAN2"] is None
++    assert held["EVXXX1"] is None
++    assert records["RPHAN2"]["orphaned_claim"] == "the old entry"
++    assert [r["orphaned_claim"] for t, r in records.items() if t != "RPHAN2"] == [None] * 7
++
++    legs = review.gate_results[_pid("FXHED3")]
++    assert legs == [
++        {
++            "account": ["Aktiva", "Bank", "Pfundkonto"],
++            "currency": "GBP",
++            "result": "held back",
++        },
++        {
++            "account": ["Aktiva", "Bank", "Dollarkonto"],
++            "currency": "USD",
++            "result": "possible FX leg",
++        },
++    ]
++    assert {t for t, r in review.gate_results.items() if r} == {_pid("FXHED3")}
++    json.dumps([review.baselines, review.gate_results], allow_nan=False)
++
++
++def test_candidate_lines_and_comments_of_the_special_rows() -> None:
++    review = _render(*_special_rows())
++    assert not [t for t in review.row_ids.values() if _status(review, t) == "a"]
++
++    assert _block(review, "EVXXX1") == [
++        "#   rule lebensmittel",
++        "#   rejected; shown for its evidence only",
++        "EVXXX1 ? 2026-07-14 -42,90 EUR Ausgaben:Lebensmittel REWE SAGT DANKE",
++        "EVXXX1.ma10000000000 - 2026-07-13 -42,90 EUR Ausgaben:Lebensmittel Mustermarkt",
++    ]
++    assert _block(review, "RPHAN2") == [
++        "#   rule lebensmittel",
++        "RPHAN2 ? 2026-07-14 -42,90 EUR (orphaned match) REWE SAGT DANKE",
++        "RPHAN2.m2c0000000000 - 2026-07-13 -42,90 EUR Ausgaben:Lebensmittel Mustermarkt",
++    ]
++    # An FX-held row shows its gate result; its judged evidence is written `u` again.
++    assert _block(review, "FXHED3") == [
++        "#   rule lebensmittel",
++        "#   out of scope (Aktiva:Bank:Pfundkonto GBP: held back; "
++        "Aktiva:Bank:Dollarkonto USD: possible FX leg): no create",
++        "FXHED3 ? 2026-07-14 -42,90 EUR Aktiva:Bank:Pfundkonto REWE SAGT DANKE",
++        "FXHED3.ee10000000000 u 2026-07-13 -1,50 EUR Ausgaben:Gebuehren Entgelt",
++    ]
++    # A held match: no `m`, the two comments, the no-create one directly above.
++    assert _block(review, "MANY04") == [
++        "#   rule lebensmittel",
++        "#   match kept, not marked: an identical entry shares its line; x rejects the "
++        "row; to withdraw the match, remove the copy and review again",
++        "#   out of scope: no create",
++        "MANY04 ? 2026-07-14 -42,90 EUR Ausgaben:Lebensmittel REWE SAGT DANKE",
++        "#   2 identical entries",
++        "MANY04.m3b0000000000 - 2026-07-13 -42,90 EUR Ausgaben:Lebensmittel Mustermarkt",
++    ]
++    # A trade line: its clearing destination fixed, `-` on the proposed match's line.
++    assert _block(review, "TRADE5") == [
++        "#   rule lebensmittel",
++        "#   trade line: the clearing account is fixed",
++        "TRADE5 ? 2026-07-14 -42,90 EUR Aktiva:Broker:Clearing REWE SAGT DANKE",
++        "TRADE5.m5e0000000000 - 2026-07-13 -42,90 EUR Ausgaben:Lebensmittel Mustermarkt",
++    ]
++    # The evidence-only "unrelated" decision: its line takes `u`.
++    assert _block(review, "EVDNC6")[-1] == (
++        "EVDNC6.ee10000000000 u 2026-07-13 -1,50 EUR Ausgaben:Gebuehren Entgelt"
++    )
++    assert _block(review, "FXCNF7") == [
++        "FXCNF7 ? 2026-07-14 -42,90 EUR (none) REWE SAGT DANKE",
++        "FXCNF7.md00000000000 - 2026-07-13 -42,90 EUR (split) Uebertrag Pfund",
++        "FXCNF7.md00000000000.0 > -42,90 EUR Aktiva:Bank:Girokonto",
++        "FXCNF7.md00000000000.1 > 37,00 GBP Aktiva:Bank:Pfundkonto",
++    ]
++    # `m` only on the recorded match's line.
++    assert _block(review, "RECRD8") == [
++        "#   rule lebensmittel",
++        "RECRD8 ? 2026-07-14 -42,90 EUR Ausgaben:Lebensmittel REWE SAGT DANKE",
++        "RECRD8.m8a0000000000 - 2026-07-12 -42,90 EUR Ausgaben:Freizeit Zeta Markt",
++        "RECRD8.m2c0000000000 m 2026-07-13 -42,90 EUR Ausgaben:Lebensmittel Mustermarkt",
++    ]
++    assert _block(review, "PAWSE9")[:2] == [
++        "#   rule lebensmittel",
++        "#   matching is paused in this account: a matched entry changed",
++    ]
++
++
++def _matched(status: str, source: str, **fields: Any) -> Any:
++    review_file = _module()
++    line = review_file.Candidate(
++        kind="m",
++        date=_day(13),
++        entries=(review_file.Entry("the entry", _fp("2c")),),
++        amount=-4290,
++        currency="EUR",
++        account="Ausgaben:Lebensmittel",
++        unrelated=True,
++    )
++    return _row(
++        "AAAAA1",
++        status=status,
++        match=review_file.Match("the entry", source),
++        candidates=(line,),
++        **fields,
++    )
++
++
++@pytest.mark.parametrize(
++    ("status", "source", "mark", "held"),
++    [
++        ("approved", "chosen", "m", "chosen"),
++        ("approved", "rebound", "m", "rebound"),
++        ("unverified", "chosen", "m", "chosen"),
++        ("unverified", "rebound", "m", "rebound"),
++        ("pending", "chosen", "-", None),
++        ("applied", "chosen", "-", None),
++        ("applied", "rebound", "-", None),
++        ("approved", "search", "-", "search"),
++    ],
++)
++def test_m_is_pre_marked_only_for_a_recorded_chosen_or_rebound_match(
++    status: str, source: str, mark: str, held: str | None
++) -> None:
++    review = _render(_matched(status, source))
++    assert _block(review, "AAAAA1")[-1].split()[1] == mark
++    record = review.baselines[_pid("AAAAA1")]
++    expected = None if held is None else {"line": "m2c0000000000", "match_source": held}
++    assert record["held_match"] == expected
++
++
++def test_a_search_match_alone_on_its_line_is_pre_marked_a() -> None:
++    # The spec's E6, b8d1c4: `a` confirms the match its `held_match` names (C116).
++    review = _render(_matched("pending", "search"))
++    assert _status(review, "AAAAA1") == "a"
++    # A create over an entry the file shows is never pre-marked.
++    review_file = _module()
++    line = _matched("pending", "search").candidates[0]
++    unmatched = _row("AAAAA1", candidates=(line,))
++    assert not review_file.may_premark(unmatched)
++
++
++def test_a_search_match_on_a_line_section_7_offers_stays_for_m() -> None:
++    # 0005 section 7: an entry moving two currencies is never matched automatically; the
++    # user confirms it with `m`, and `a` is a create over the candidates shown.
++    review_file = _module()
++    line = review_file.Candidate(
++        kind="m",
++        date=_day(13),
++        entries=(review_file.Entry("the entry", _fp("d0")),),
++        amount=-4290,
++        currency="EUR",
++        account=None,
++        postings=(
++            review_file.Posting(GIRO, -4290, "EUR"),
++            review_file.Posting(POUNDS, 3700, "GBP"),
++        ),
++        fx_offered=True,
++    )
++    row = _row("AAAAA1", match=review_file.Match("the entry", "search"), candidates=(line,))
++    review = _render(row)
++    assert not review_file.may_premark(row)
++    assert _status(review, "AAAAA1") == "?"
++    assert _block(review, "AAAAA1")[-3].split()[1] == "-"
++    record = review.baselines[_pid("AAAAA1")]
++    assert record["offer"] == "fx_confirmation"
++    assert record["held_match"] is None
++    # The user's own `m` on it, seen again on re-review, is still written `m` (R4).
++    chosen = _row(
++        "AAAAA1",
++        status="approved",
++        match=review_file.Match("the entry", "chosen"),
++        candidates=(line,),
++    )
++    review = _render(chosen)
++    assert _status(review, "AAAAA1") == "?"
++    assert _block(review, "AAAAA1")[-3].split()[1] == "m"
++    assert review.baselines[_pid("AAAAA1")]["held_match"] == {
++        "line": "md00000000000",
++        "match_source": "chosen",
++    }
++
++
++def test_a_judged_line_of_shown_settlement_evidence_keeps_its_u() -> None:
++    # R5: `decide` takes the judgement lines from the settlement evidence the review
++    # records in `shown`, so a `-` written there would end the judgement in force on an
++    # unchanged save. The row does not say the evidence defers an assertion.
++    review_file = _module()
++    entry = review_file.Entry("the fee", _fp("e1"))
++    line = review_file.Candidate(
++        kind="e",
++        date=_day(13),
++        entries=(entry,),
++        amount=-150,
++        currency="EUR",
++        account="Ausgaben:Gebuehren",
++        unrelated=True,
++    )
++    row = _row(
++        "AAAAA1",
++        candidates=(line,),
++        screens=(review_file.Screen("settlement", GIRO, (entry,)),),
++    )
++    assert not row.deferring_evidence
++    review = _render(row)
++    assert review.offers[_pid("AAAAA1")] == "full"
++    assert review.baselines[_pid("AAAAA1")]["shown"]["settlement"][0]["entries"] == [
++        {"identity": "the fee", "fingerprint": _fp("e1"), "count": 1}
++    ]
++    assert _status(review, "AAAAA1") == "?"
++    assert _block(review, "AAAAA1")[-1].split()[1] == "u"
++    # Not judged: written `-`.
++    unjudged = _row(
++        "AAAAA1",
++        candidates=(dataclasses.replace(line, unrelated=False),),
++        screens=row.screens,
++    )
++    assert _block(_render(unjudged), "AAAAA1")[-1].split()[1] == "-"
++
++
++def test_a_match_no_line_stands_for_is_not_marked() -> None:
++    # An entry edited so that it no longer passes the predicate, its claim not orphaned.
++    review = _render(_row("AAAAA1", status="approved", match=_module().Match("gone", "chosen")))
++    assert _status(review, "AAAAA1") == "?"
++    assert review.baselines == {}
++
++
++def test_units_and_a_split_amount_are_written_as_the_specification_says() -> None:
++    # The spec's R1 example (C73), and a commodity posting held as `units` (C76).
++    review_file = _module()
++    entry = review_file.Entry(_fp("e5d4c3b2a1f09"), _fp("e5d4c3b2a1f09"))
++    line = review_file.Candidate(
++        kind="e",
++        date=_day(9, 8),
++        entries=(entry,),
++        amount=None,
++        currency=None,
++        account=None,
++        postings=(
++            review_file.Posting("Aktiva:Broker:Devisenkonto", -5000, "GBP"),
++            review_file.Posting("Aktiva:Broker:Devisenkonto", "0.125", "ACME"),
++        ),
++        narration="Umtausch Pfund Dollar",
++        destinations=("Aktiva:Bank:Tagesgeld", "Aktiva:Bank:Bausparkonto"),
++    )
++    review = _render(
++        _row(
++            "AAAAA1",
++            candidates=(line,),
++            screens=(review_file.Screen("settlement", BROKER, (entry,)),),
++        )
++    )
++    assert _block(review, "AAAAA1")[-4:] == [
++        "#   only in Aktiva:Bank:Tagesgeld and Aktiva:Bank:Bausparkonto",
++        "AAAAA1.ee5d4c3b2a1f0 - 2026-08-09 (split) (split) Umtausch Pfund Dollar",
++        "AAAAA1.ee5d4c3b2a1f0.0 > -50,00 GBP Aktiva:Broker:Devisenkonto",
++        "AAAAA1.ee5d4c3b2a1f0.1 > 0,125 ACME Aktiva:Broker:Devisenkonto",
++    ]
++    (recorded,) = review.baselines[_pid("AAAAA1")]["lines"]
++    assert recorded["amount_cents"] is None
++    assert recorded["currency"] is None
++    assert recorded["postings"][1]["units"] == "0.125"
++    assert "amount_cents" not in recorded["postings"][1]
++
++
++def test_an_entry_a_screen_found_without_a_line_is_refused() -> None:
++    review_file = _module()
++    screen = review_file.Screen("exact", GIRO, (review_file.Entry("x", _fp("aa")),))
++    with pytest.raises(ValueError, match="binds only to entries the file shows"):
++        _render(_row("AAAAA1", screens=(screen,)))
++
++
++def test_money_is_integer_cents_and_a_split_sums_exactly() -> None:
++    review_file = _module()
++    with pytest.raises(TypeError):
++        _row("AAAAA1", amount=-42.9)
++    with pytest.raises(TypeError):
++        review_file.Posting("Ausgaben:Lebensmittel", 42.9, "EUR")
++    with pytest.raises(ValueError, match="exactly"):
++        _row(
++            "AAAAA1",
++            splits=(review_file.Posting("Ausgaben:Lebensmittel", 4289, "EUR"),),
++        )
++
++
++# --- (6) never a document's content -------------------------------------------------------
++
++
++def test_the_document_hint_line_holds_a_number_and_nothing_of_the_document() -> None:
++    title = "Rechnung Geheimtitel Dr. Mustermann"
++    review = _render(_row("AAAAA1", doc_id=4711, doc_count=2))
++    assert "#   doc 4711; doc candidates: 2\n" in review.text
++    assert "Geheimtitel" not in review.text
++    for field in ("doc_id", "doc_count"):
++        with pytest.raises(TypeError):
++            _row("AAAAA1", **{field: title})
++
++
++# --- (7) echoed text cannot forge structure ------------------------------------------------
++
++FAKE = "AB0000  a  2026-01-01  -1,00 EUR  Ausgaben:Fake  X"
++HOSTILE = f"EVIL\n{FAKE}\r{FAKE}\t\x00\u2028{FAKE}\u2029\u202e\u2066\x85\x0b\x1c"
++FORBIDDEN = "\r\t\x00\u2028\u2029\u202e\u2066\x85\x0b\x1c"
++
++
++def test_hostile_text_stays_on_its_line_wherever_a_typed_row_echoes_it() -> None:
++    review_file = _module()
++    line = review_file.Candidate(
++        kind="m",
++        date=_day(13),
++        entries=(review_file.Entry("x", _fp("aa")),),
++        amount=-4290,
++        currency="EUR",
++        account="Ausgaben:Lebensmittel",
++        narration=HOSTILE,
++    )
++    row = _row(
++        "AAAAA1",
++        description=HOSTILE,
++        rule_id=HOSTILE,
++        queue_reason=HOSTILE,
++        fx_legs=(review_file.FxLeg(HOSTILE, HOSTILE, HOSTILE),),
++        destination=HOSTILE,
++        candidates=(line,),
++    )
++    text = _render(row).text
++    # Header, column header; rule, queued and gate comments; the row and its candidate.
++    assert len(text.splitlines()) == 7
++    assert text.count("\n") == 7
++    assert not [ln for ln in text.splitlines() if ln.startswith(("AB0000", "EVIL"))]
++    assert not set(FORBIDDEN) & set(text)
++
++
++# --- the command --------------------------------------------------------------------------
++
++
++@pytest.fixture(autouse=True)
++def descriptor_1_restored() -> Iterator[None]:
++    """The command leaves descriptor 1 on standard error for the rest of the process."""
++    saved = os.dup(1)
++    try:
++        yield
++    finally:
++        os.dup2(saved, 1)
++        os.close(saved)
++
++
++@pytest.fixture
++def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
++    """An empty staging store in ``tmp_path``, where the command finds it."""
++    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
++    staging = importlib.import_module("autobook.staging")
++    staging.open_store().close()
++    return tmp_path / "autobook" / "staging.sqlite3"
++
++
++def _stage(store: Path, **values: Any) -> str:
++    staging = importlib.import_module("autobook.staging")
++    proposal_id = staging.new_proposal_id()
++    row: dict[str, Any] = {
++        "source_account": GIRO,
++        "line_key": proposal_id,
++        "statement_checksum": "c0ffee",
++        "proposal_id": proposal_id,
++        "post_date": "2026-07-14",
++        "amount": -4290,
++        "currency": "EUR",
++        "name": "MUSTERMARKT",
++        "raw_memo": "GEHEIMMEMO 4711",
++        "status": "pending",
++        "ts": "2026-07-15T00:00:00+00:00",
++    }
++    row.update(values)
++    with sqlite3.connect(store) as db:
++        db.execute(
++            f"INSERT INTO proposals ({', '.join(row)})"  # noqa: S608 - our own names
++            f" VALUES ({', '.join('?' * len(row))})",
++            tuple(row.values()),
++        )
++    db.close()
++    return str(proposal_id)
++
++
++def _reviews(store: Path) -> list[dict[str, Any]]:
++    db = sqlite3.connect(store)
++    db.row_factory = sqlite3.Row
++    try:
++        return [dict(row) for row in db.execute("SELECT * FROM reviews")]
++    finally:
++        db.close()
++
++
++def _run(capsys: pytest.CaptureFixture[str]) -> tuple[int, str, str]:
++    cli = importlib.import_module("autobook.cli")
++    code = cli.main(["review-file"])
++    out, err = capsys.readouterr()
++    return code, out, err
++
++
++def _rows_of(out: str) -> list[list[str]]:
++    return [line.split() for line in out.splitlines() if not line.startswith("#")]
++
++
++def test_the_command_writes_the_pending_queue_and_records_the_review(
++    store: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
++) -> None:
++    # Two proposal IDs of one millisecond: only their last characters differ.
++    with monkeypatch.context() as clock:
++        # The generator's monotonic state is put back with the clock.
++        clock.setattr("autobook.staging._last_ulid", (0, 0))
++        clock.setattr("time.time_ns", lambda: 1_780_000_000_000_000_000)
++        first = _stage(store, name="MUSTERMARKT")
++        second = _stage(store, name="ZETA MARKT", revision=3)
++    assert first[:-6] == second[:-6]
++    # What classification will record, shown; still `?`, as no gate result is.
++    ruled = _stage(
++        store,
++        post_date="2026-07-16",
++        disposition="create",
++        method="rule",
++        rule_id="lebensmittel",
++        proposed_account="Ausgaben:Lebensmittel",
++    )
++    nearest = _stage(
++        store,
++        post_date="2026-07-17",
++        disposition="queue",
++        queue_reason="confidence under threshold",
++        method="knn",
++        confidence=0.5,
++        proposed_account="Ausgaben:Freizeit",
++    )
++    split = _stage(
++        store,
++        post_date="2026-07-18",
++        disposition="create_split",
++        proposed_account="Ausgaben:Nur:Eine",
++        proposed_splits="[]",
++    )
++    listed = [first, second, ruled, nearest, split]
++    _stage(store, status="approved", name="SCHON ENTSCHIEDEN")
++
++    code, out, err = _run(capsys)
++
++    assert (code, err) == (0, "")
++    header = out.splitlines()[0]
++    match = re.fullmatch(r"# autobook-review ([0-9A-HJKMNP-TV-Z]{26})", header)
++    assert match
++    (review,) = _reviews(store)
++    assert review["review_id"] == match[1]
++    assert not review["review_id"].startswith("AB-")
++    assert review["version_tuple"] is None
++    assert datetime.datetime.fromisoformat(review["ts"]).tzinfo is not None
++    revisions = json.loads(review["row_revisions"])
++    assert sorted(revisions) == sorted(listed)
++    assert [revisions[pid]["revision"] for pid in listed] == [0, 3, 0, 0, 0]
++    shown = [cells[0] for cells in _rows_of(out)]
++    assert shown == [revisions[pid]["row_id"] for pid in listed]
++    assert len(set(shown)) == len(listed)
++    assert all(pid.endswith(revisions[pid]["row_id"]) for pid in listed)
++    assert [cells[1] for cells in _rows_of(out)] == ["?"] * 5
++    assert json.loads(review["gate_results"]) == {pid: [] for pid in listed}
++    assert json.loads(review["baselines"]) == {}
++    accounts = [cells[5] for cells in _rows_of(out)]
++    assert accounts == [
++        "(none)",
++        "(none)",
++        "Ausgaben:Lebensmittel",
++        "Ausgaben:Freizeit",
++        "(none)",
++    ]
++    assert "#   rule lebensmittel\n" in out
++    assert "#   knn: Ausgaben:Freizeit .50\n#   queued: confidence under threshold\n" in out
++    assert "GEHEIMMEMO" not in out
++    assert "SCHON ENTSCHIEDEN" not in out
++
++
++def test_the_review_is_recorded_in_the_transaction_that_read_the_rows(
++    store: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
++) -> None:
++    _stage(store)
++    statements: list[str] = []
++    connect = sqlite3.connect
++
++    def traced(*args: Any, **kwargs: Any) -> sqlite3.Connection:
++        connection: sqlite3.Connection = connect(*args, **kwargs)
++        connection.set_trace_callback(statements.append)
++        return connection
++
++    monkeypatch.setattr(sqlite3, "connect", traced)
++    assert _run(capsys)[0] == 0
++    words = [s.split()[0] for s in statements if not s.startswith("PRAGMA")]
++    begun = words.index("BEGIN")
++    assert words[begun:] == ["BEGIN", "SELECT", "INSERT", "COMMIT"]
++    assert statements[[s.split()[0] for s in statements].index("BEGIN")] == "BEGIN IMMEDIATE"
++    assert not any("FROM proposals" in s for s in statements[:begun])
++
++
++def test_with_no_pending_rows_there_is_nothing_to_do(
++    store: Path, capsys: pytest.CaptureFixture[str]
++) -> None:
++    _stage(store, status="rejected")
++    code, out, err = _run(capsys)
++    assert (code, out) == (1, "")
++    assert "nothing to review" in err
++    assert _reviews(store) == []
++
++
++def test_an_out_of_scope_row_is_not_listed_until_staging_can_show_it(
++    store: Path, capsys: pytest.CaptureFixture[str]
++) -> None:
++    """A recorded deviation from the spec, which shows such a row for `m`: staging holds
++    no gate result, no kind of no-create row and no number of currencies. #128 brings
++    them, and changes this test."""
++    listed = _stage(store)
++    _stage(store, disposition="out_of_scope", name="FREMDWAEHRUNG")
++    code, out, _ = _run(capsys)
++    assert code == 0
++    assert "FREMDWAEHRUNG" not in out
++    assert list(json.loads(_reviews(store)[0]["row_revisions"])) == [listed]
++
++
++def test_hostile_staged_text_renders_its_row_on_one_line(
++    store: Path, capsys: pytest.CaptureFixture[str]
++) -> None:
++    _stage(store, name=HOSTILE, raw_memo=HOSTILE)
++    _stage(store, post_date="2026-07-15")
++    code, out, err = _run(capsys)
++    assert (code, err) == (0, "")
++    # The header, the column header and the two rows.
++    assert out.count("\n") == len(out.splitlines()) == 4
++    assert not [ln for ln in out.splitlines() if ln.startswith(("AB0000", "EVIL"))]
++    assert not set(FORBIDDEN) & set(out)
++    assert out.splitlines()[2].split("(none)")[1].strip().startswith("EVIL\ufffdAB0000")
++
++
++def test_the_file_goes_to_standard_output_of_a_process_of_its_own(store: Path) -> None:
++    # Past `capsys`: the command writes to a copy of descriptor 1, as `export` does, so
++    # a redirected or closed standard output behaves the same.
++    _stage(store)
++    run = "from autobook.cli import main; raise SystemExit(main(['review-file']))"
++    paths = os.pathsep.join(path for path in sys.path if path)
++
++    def child(command: str) -> subprocess.CompletedProcess[bytes]:
++        return subprocess.run(  # noqa: S603 - the interpreter running this test
++            ["/bin/sh", "-c", command, "sh", sys.executable, run],
++            env=dict(os.environ, PYTHONPATH=paths),
++            capture_output=True,
++            check=False,
++            timeout=60,
++        )
++
++    written = child('"$1" -c "$2"')
++    assert (written.returncode, written.stderr) == (0, b"")
++    assert written.stdout.startswith(b"# autobook-review ")
++    assert b" MUSTERMARKT\n" in written.stdout
++
++    closed = child('"$1" -c "$2" >&-')
++    assert (closed.returncode, closed.stdout) == (2, b"")
++    assert b"cannot write to standard output" in closed.stderr
++    assert b"MUSTERMARKT" not in closed.stderr
++
++
++# --- (5) no leak beyond the file -----------------------------------------------------------
++
++SECRETS = ("GEHEIMNAME", "GEHEIMMEMO", "Girokonto", "Ausgaben", "4290", "42,90")
++
++
++def _no_secret(err: str) -> None:
++    assert not [secret for secret in SECRETS if secret in err], err
++
++
++@pytest.mark.parametrize(
++    "broken",
++    [
++        {"amount": 42.9},
++        {"post_date": "GEHEIMNAME"},
++        {"name": b"GEHEIMNAME"},
++        {"proposal_id": "GEHEIMNAME"},
++    ],
++)
++def test_a_row_that_cannot_be_shown_records_nothing_and_names_nothing(
++    store: Path, capsys: pytest.CaptureFixture[str], broken: dict[str, Any]
++) -> None:
++    staged = _stage(store, **({"name": "GEHEIMNAME"} | broken))
++    code, out, err = _run(capsys)
++    assert (code, out) == (2, "")
++    assert "nothing was recorded" in err
++    _no_secret(err.replace(staged, ""))  # the proposal ID may be named (below)
++    assert _reviews(store) == []
++
++
++@pytest.mark.parametrize("broken", [{"amount": 42.9}, {"name": b"GEHEIMNAME"}])
++def test_a_row_that_cannot_be_shown_is_named_by_its_proposal_id(
++    store: Path, capsys: pytest.CaptureFixture[str], broken: dict[str, Any]
++) -> None:
++    _stage(store, post_date="2026-07-13")
++    staged = _stage(store, **({"name": "GEHEIMNAME"} | broken))
++    code, out, err = _run(capsys)
++    assert (code, out) == (2, "")
++    assert err == f"error: the staged row {staged} cannot be shown; nothing was recorded\n"
++    assert _reviews(store) == []
++
++
++def test_text_that_is_not_utf8_is_not_quoted_in_the_error(
++    store: Path, capsys: pytest.CaptureFixture[str]
++) -> None:
++    _stage(store)
++    with sqlite3.connect(store) as db:
++        db.execute("UPDATE proposals SET name = CAST(X'47454845494DFF' AS TEXT)")
++    db.close()
++    code, out, err = _run(capsys)
++    assert (code, out) == (2, "")
++    assert "GEHEIM" not in err
++    _no_secret(err)
++
++
++def test_a_store_that_is_not_private_is_refused(
++    store: Path, capsys: pytest.CaptureFixture[str]
++) -> None:
++    _stage(store, name="GEHEIMNAME")
++    store.chmod(0o644)
++    code, out, err = _run(capsys)
++    assert (code, out) == (2, "")
++    assert "not private" in err
++    _no_secret(err)
++
++
++def test_standard_output_that_cannot_be_written_names_nothing(
++    store: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
++) -> None:
++    class Closed:
++        def fileno(self) -> int:
++            raise OSError
++
++        def flush(self) -> None:
++            raise OSError(32, "Broken pipe")
++
++        def write(self, _: str) -> int:
++            raise OSError(32, "Broken pipe")
++
++        def close(self) -> None:
++            pass
++
++    _stage(store, name="GEHEIMNAME")
++    monkeypatch.setattr("sys.stdout", Closed())
++    cli = importlib.import_module("autobook.cli")
++    assert cli.main(["review-file"]) == 2
++    err = capsys.readouterr().err
++    assert "cannot write to standard output" in err
++    _no_secret(err)
++
++
++def test_no_row_is_shown_by_repr_with_its_name() -> None:
++    review_file = _module()
++    line = review_file.Candidate(
++        kind="m",
++        date=_day(13),
++        entries=(review_file.Entry("x", _fp("aa")),),
++        amount=-4290,
++        currency="EUR",
++        account="Ausgaben:Lebensmittel",
++        narration="GEHEIMMEMO",
++    )
++    row = _row("AAAAA1", description="GEHEIMNAME", candidates=(line,))
++    review = _render(row)
++    assert "GEHEIMNAME" in review.text
++    for shown in (repr(row), repr(line), repr(review)):
++        assert "GEHEIM" not in shown
+diff --git a/tests/test_skeleton.py b/tests/test_skeleton.py
+index 2154c93..fdefd85 100644
+--- a/tests/test_skeleton.py
++++ b/tests/test_skeleton.py
+@@ -28,6 +28,7 @@ IMPLEMENTED = {
+     "autobook.pipeline.mining",
+     "autobook.pipeline.normaliser",
+     "autobook.pipeline.paperless",
++    "autobook.pipeline.review_file",
+     "autobook.pipeline.rule_pattern",
+     "autobook.pipeline.rules",
+     "autobook.pipeline.statement_source",

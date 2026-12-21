@@ -1,0 +1,12 @@
+The implementation is strong; the A7 take-back contract is not. Fix the brief, then rebuild.
+
+A manual re-run of the Codex advisory reviewer (the driver's reviewer leaf failed) found a reproduced T3 FAIL, plus C5/T5 [impl]. When a short multi-rule write is followed by an in-place, same-length editor save that keeps the written rule (and edits a comment earlier in the file), the take-back still cuts it (rule_accept.py:611-613 `_cut`: it checks only `found.endswith(added[:written])` and the file length). The file went from 265 to 23 bytes, zero records were committed, and the user was told "nothing was changed". This breaks A7's "a take-back never cuts a save before its last read (F == S)". The test misses it because its fixture adds a fixed 1,000 bytes (tests/test_rules_accept.py:1643-1660).
+
+Root cause is in the brief. Carry-forward item 2 (take back a short write behind an in-place save made BEFORE the write) and A7's F == S rule (never cut a save made AFTER the write that keeps our bytes) can be byte-identical cases. Plan must decide which side wins when the bytes are ambiguous. Suggested: cut only when the file is exactly before + what we wrote; otherwise leave it, and name the case as a window in A7, ch.5 and ch.14. Add a test with a save exactly as long as the bytes written that keeps a complete rule from a short write.
+
+Also settle in the re-plan:
+- SIGTERM/SIGHUP: nothing under src/ installs a handler, so these skip the take-back at rule_accept.py:340-342, yet ch.5:1737 and ch.14:157 scope window (3) to SIGKILL/power loss only. Either catch them while _commit runs (preferred, as Ctrl-C already is) or name them in ch.5, ch.14 and the rule_accept docstring.
+- The kill after a full append behind a save ending in `rule = []` (whole file unloadable until the user deletes the tail) is named in ch.5/ch.14 but not in A7. Put it in A7 and confirm "delete the tail by hand, then replay" is acceptable before #38.
+- For Do (low severity): the first already-accepted check reads staging before taking the lock (rule_accept.py:152 vs :317). Read it, or at least decide on it, under the transaction.
+
+Plan-review items 3–11 are already in brief v3; keep them. The size backstop is not relevant: production code is about 55 KB, so no split.

@@ -1,0 +1,27 @@
+Add `autobook decide` to validate saved review files against staging and the live chart of accounts, then record their decisions atomically in staging.
+
+| Item | Verdict | Basis |
+|------|---------|-------|
+| C1 Spec | PASS | The brief defines whole-file recording, stale review criteria, supported row kinds and a staging-only scope that can be checked against the review-file contract (brief.md:4, brief.md:29, brief.md:53). |
+| C2 Reproduction (red pre-fix) | N/A | This is new functionality. The base CLI’s rejection of `decide` is covered by the C4 red leg (brief.md:55, gate-logs/C4-verify.log:660). |
+| C3 Change | PASS | The new command leaves booking to the future writer and puts decision reads and writes in the same SQLite transaction under the approved staging-only exception (AGENTS.md:211, src/autobook/cli.py:454, src/autobook/cli.py:470). |
+| C4 Verification (red→green) | PASS | I reproduced 77 failures and 4 passes with production changes reverted and 81 passes with the patch. Frozen CI and container collection passed (gate-logs/C4-verify.log:13, gate-logs/C4-verify.log:8841, gate-logs/C4-ci.log:130, gate-logs/C4-testenv-collect.log:41). |
+| C5 Causal adequacy | NEEDS-HUMAN [impl] | Fix two approval errors reproduced with typed review facts. A saved pre-marked match can reverse a later rejection, and an edited destination can silently confirm the old match, even when the edited account is closed (src/autobook/pipeline/decide.py:240, src/autobook/pipeline/review_parser.py:719, docs/design/specs/review-file/v1.md:1011, docs/design/specs/review-file/v1.md:1858). |
+| T1 Structure | PASS | The parser can be exercised independently of SQLite and the command can give validation and recording the same staging snapshot (src/autobook/pipeline/review_parser.py:835, src/autobook/pipeline/decide.py:551, src/autobook/staging.py:445). |
+| T2 Shape | NEEDS-HUMAN | Confirm the scanner threat model is updated for a live input that can change staging. It still lists hand-back parsing as designed only, while chapter 14 records the parser tests as built (gate-logs/T2-threat-model.log:10, .oss-scanner/threat_model.md:402, docs/design/architecture/14-threat-model.md:154). |
+| T3 Runtime | FAIL | Preserve staging bytes on refusal and in `--check`. The real CLI returned exit 5 for invalid UTF-8 but committed a v1-to-v2 migration before validation (src/autobook/cli.py:464, src/autobook/staging.py:399, brief.md:38). |
+| T4 Contribution | N/A | The contribution artifacts are drafted after Check. The substantive `contribcheck` audit reruns at publish (gate-logs/T4-contribution.log:10). |
+| T5 Judgment | NEEDS-HUMAN | Confirm prior art by affected file path against merged history and closed or rejected work. The supplied path-scoped Git query returned only the synthetic base commit, and the brief’s tracker summary lacks a path-by-path record (brief.md:91). |
+| Validation — fitness-to-purpose | NEEDS-HUMAN | Decide whether the staging-only hand-back meets the intended review workflow and whether the UTF-8, LF-only and size limits fit the driver and editor users will use (docs/design/architecture/05-building-block-view.md:1339, docs/design/architecture/05-building-block-view.md:1371). |
+
+### Findings
+
+- **Saved match after rejection.** A synthetic review pre-marked a chosen match under `no_chosen_match`. With that same row now rejected and its claim released, saving the older review as written produced a plan to restore `approved`. G2 requires exit 5 when a review tries to reassert a claim the row no longer holds. The check must cover later decisions that keep the same revision. See `src/autobook/pipeline/decide.py:240`, `src/autobook/pipeline/decide.py:487` and `docs/design/specs/review-file/v1.md:1011`.
+- **Edited destination and a proposed automatic match.** On a synthetic row with an editable expense destination, saving `a` with a different open expense account decoded as `confirm` and planned approval of the old match. The same probe with a closed expense account also planned approval. C129 requires a create to the edited expense account when the search set is unchanged, and L1 requires the closed destination to be refused. See `src/autobook/pipeline/review_parser.py:719`, `src/autobook/pipeline/review_parser.py:792`, `docs/design/specs/review-file/v1.md:895` and `docs/design/specs/review-file/v1.md:1858`.
+- **Legacy staging on refusal.** On separate v1 stores, `decide --check` returned exit 3 for a missing header and exit 5 for invalid UTF-8. Both calls changed the database bytes and left `user_version` at 2. The CLI currently opens staging through the migration path before parsing the file. The bundle fixture starts with a v2 store, so its byte-identity assertions do not exercise this case. See `src/autobook/cli.py:464`, `src/autobook/staging.py:406` and `tests/test_decide.py:100`.
+
+### Verification environment
+
+I used Python 3.13 with the real Beancount runtime on scratch copies of the supplied base and patch. The changed Python files passed local Ruff formatting and lint checks, and the docs and spelling checks passed. The local broad suite passed 2,194 tests. Its 100 Paperless failures or setup errors came from denied socket operations. Docker access was denied, and local collection skipped Fava and GnuCash modules. The frozen Python 3.14 CI run passed 2,297 tests, and the frozen container run collected 2,317. See `gate-logs/C4-ci.log:100` and `gate-logs/C4-testenv-collect.log:41`.
+
+<!-- pdca:leaf-complete -->
