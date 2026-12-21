@@ -161,10 +161,20 @@ base_remote = "origin"
 
 # ---------------------------------------------------------------------------
 # Model leaves. mode = "stub" | "command"; PDCA_LEAVES_MODE=stub forces stubs (CI).
-# Permission mode: the interactive leaves with a human present (planner, signoff, act)
-# run in auto; headless leaves keep acceptEdits, so anything outside --allowedTools or
-# their working directory is refused rather than approved unattended. Splitter and
-# plan-reviewer also stay on acceptEdits (see there).
+# Permission mode: every claude leaf runs in auto (Ralphovi/autobook-pdca#43 follow-on).
+# Auto mode's classifier approves or refuses each action that --allowedTools does not
+# already allow, headless leaves included, instead of acceptEdits refusing it outright. The
+# harness's own confinement still applies: the builder's sandbox and seed, the Check
+# leaves' sandbox policy, and the STOP guard. The codex reviewer has no permission mode.
+# Every leaf moved to auto here also gets `--disallowedTools mcp__*`: in auto the classifier,
+# not a refusal, would judge a call to the account's claude.ai connectors (mail, drive, home
+# automation…), and `--setting-sources project` does not keep them out. It goes BEFORE
+# --allowedTools, so the prompt the harness appends is never read as a tool name. (The
+# builder needs none: the harness runs it with `--strict-mcp-config`.)
+# Accepted trade-off (2026-12-21): in auto, a sandboxed command reaching a host outside the
+# sandbox's allowed domains, or a command asking to leave the sandbox, is the classifier's
+# call; headless under acceptEdits it was refused, as there was no one to ask. The
+# filesystem sandbox, credential denies, the MCP deny above and the STOP guard are unchanged.
 #
 # In an escalation/variant entry the CLI model goes in argv, not a `model` key (`model`
 # there is the brief's `Do model` selector). Only `effort` is read from the entry.
@@ -178,7 +188,7 @@ interactive = false
 agent = "builder"
 model = "sonnet"
 effort = "high"
-argv = ["claude", "-p", "--agent", "builder", "--permission-mode", "acceptEdits", "--allowedTools", "Read,Edit,Write,Bash,Grep,Glob"]
+argv = ["claude", "-p", "--agent", "builder", "--permission-mode", "auto", "--allowedTools", "Read,Edit,Write,Bash,Grep,Glob"]
 # Since v0.60 a claude builder is run from the Do output directory, never this instance root,
 # under Claude Code's sandbox and a seed the driver hands it (`--setting-sources ""`,
 # `--strict-mcp-config`, `--settings`, `--agents`): no personal hooks, skills or MCP servers.
@@ -193,16 +203,16 @@ argv = ["claude", "-p", "--agent", "builder", "--permission-mode", "acceptEdits"
 [[leaves.builder_escalation]]
 min_iteration = 2
 effort = "high"
-argv = ["claude", "-p", "--agent", "builder", "--model", "opus", "--permission-mode", "acceptEdits", "--allowedTools", "Read,Edit,Write,Bash,Grep,Glob"]
+argv = ["claude", "-p", "--agent", "builder", "--model", "opus", "--permission-mode", "auto", "--allowedTools", "Read,Edit,Write,Bash,Grep,Glob"]
 
 [[leaves.builder_escalation]]
 min_iteration = 4
 effort = "max"
-argv = ["claude", "-p", "--agent", "builder", "--model", "opus", "--permission-mode", "acceptEdits", "--allowedTools", "Read,Edit,Write,Bash,Grep,Glob"]
+argv = ["claude", "-p", "--agent", "builder", "--model", "opus", "--permission-mode", "auto", "--allowedTools", "Read,Edit,Write,Bash,Grep,Glob"]
 
 # Splitter (`autobook-pdca split <id>`): proposes child slices; `--accept` files them.
-# Kept on acceptEdits, not auto: it has no tool allowlist, and auto could approve a
-# `gh issue create` that skips the human `split --accept` step.
+# It has no tool allowlist, so in auto the classifier, not a human, judges a
+# `gh issue create`. Filing children is still meant to go through `split --accept`.
 [leaves.splitter]
 mode = "command"
 family = "claude"
@@ -210,16 +220,17 @@ interactive = true
 agent = "splitter"
 model = "opus"
 effort = "high"
-argv = ["claude", "--remote-control", "--agent", "splitter", "--permission-mode", "acceptEdits"]
+argv = ["claude", "--remote-control", "--agent", "splitter", "--permission-mode", "auto", "--disallowedTools", "mcp__*"]
 
 # Sizer: cheap judgment of how many shippable outcomes a brief holds; can only raise the band.
-# Needs Write to produce sizing.json.
+# Needs Write to produce sizing.json. `--tools` makes Read and Write its only built-in tools:
+# it runs headless and unsandboxed over tracker-derived text, so auto mode has no Bash to approve.
 [leaves.sizer]
 mode = "command"
 family = "claude"
 interactive = false
 agent = "sizer"
-argv = ["claude", "-p", "--agent", "sizer", "--allowedTools", "Read", "Write", "--model", "haiku"]
+argv = ["claude", "-p", "--agent", "sizer", "--permission-mode", "auto", "--tools", "Read,Write", "--disallowedTools", "mcp__*", "--allowedTools", "Read", "Write", "--model", "haiku"]
 
 # Check reviewer stays on codex: the only cross-vendor read on the builder's evidence.
 # Effort pinned high (an under-reasoning reviewer rubber-stamps). --skip-git-repo-check
@@ -270,7 +281,7 @@ interactive = false
 agent = "publisher"
 model = "sonnet"
 effort = "medium"
-argv = ["claude", "-p", "--agent", "publisher", "--permission-mode", "acceptEdits", "--allowedTools", "Read,Write,Edit,Bash,Grep,Glob"]
+argv = ["claude", "-p", "--agent", "publisher", "--permission-mode", "auto", "--disallowedTools", "mcp__*", "--allowedTools", "Read,Write,Edit,Bash,Grep,Glob"]
 
 # Advisory Check reviewers — never gate; NEEDS-HUMAN findings route to SUMMARY §6. Both run
 # on every bundle (no `when`): a self-reported brief field must not route a patch away from
@@ -286,7 +297,7 @@ family = "claude"
 agent = "adversary"
 model = "opus"
 effort = "high"
-argv = ["claude", "-p", "--agent", "adversary", "--permission-mode", "acceptEdits", "--allowedTools", "Read,Bash,Grep,Glob"]
+argv = ["claude", "-p", "--agent", "adversary", "--permission-mode", "auto", "--disallowedTools", "mcp__*", "--allowedTools", "Read,Bash,Grep,Glob"]
 
 # Security: rates findings against $PDCA_TARGET/.oss-scanner/threat_model.md.
 [[leaves.advisory]]
@@ -294,17 +305,17 @@ id = "security-review"
 role = "security: what an attacker controlling the patch's inputs could do, rated against the target's threat model"
 mode = "command"
 family = "claude"
-argv = ["claude", "-p", "--agent", "security-review", "--permission-mode", "acceptEdits", "--allowedTools", "Read,Bash,Grep,Glob"]
+argv = ["claude", "-p", "--agent", "security-review", "--permission-mode", "auto", "--disallowedTools", "mcp__*", "--allowedTools", "Read,Bash,Grep,Glob"]
 
 # Plan reviewer: antagonist of the brief right after Plan; the planner gets one revision pass.
-# Its agent keeps Write (to deliver the review when Bash is dead); acceptEdits confines
-# those writes to its working directory, so `Write` stays out of --allowedTools.
+# Its agent keeps Write (to deliver the review when Bash is dead). `Write` stays out of
+# --allowedTools, so in auto each write is the classifier's call.
 [[leaves.plan_advisory]]
 id = "plan-reviewer"
 role = "refute the brief: wrong root cause, untestable success criterion, hidden scope"
 mode = "command"
 family = "claude"
-argv = ["claude", "-p", "--agent", "plan-reviewer", "--permission-mode", "acceptEdits", "--allowedTools", "Read,Bash,Grep,Glob"]
+argv = ["claude", "-p", "--agent", "plan-reviewer", "--permission-mode", "auto", "--disallowedTools", "mcp__*", "--allowedTools", "Read,Bash,Grep,Glob"]
 
 # Sandbox grants for Check leaves (both off) and the accepted reviewer posture. ONE table for
 # every key — a second [leaves.sandbox] header is a TOML error. network_access must be an
