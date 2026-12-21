@@ -28,5 +28,16 @@ jobs:
           python-version: "3.x"
       - name: Install the harness
         run: pip install -e .
+      # Exit 77 is "unverifiable" (harness v0.60, #1060): a gating row reached no verdict.
+      # Here that is C4-ci, Autobook's `nox -s gate`, which needs an Autobook checkout CI
+      # does not have (engine/nox.sh says so and exits 77); Autobook's own CI runs that
+      # gate. Report it as a warning, so it stays visible, and still fail on a real failure.
       - name: Run the single-sourced gates (repo scope)
-        run: autobook-pdca gates --working-tree
+        run: |
+          rc=0
+          autobook-pdca gates --working-tree || rc=$?
+          if [ "$rc" -eq 77 ]; then
+            echo "::warning title=gates unverifiable::a gating row reached no verdict in CI (C4-ci needs an Autobook checkout; Autobook's own CI runs it)"
+            exit 0
+          fi
+          exit "$rc"
