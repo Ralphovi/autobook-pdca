@@ -31,13 +31,20 @@ jobs:
       # Exit 77 is "unverifiable" (harness v0.60, #1060): a gating row reached no verdict.
       # Here that is C4-ci, Autobook's `nox -s gate`, which needs an Autobook checkout CI
       # does not have (engine/nox.sh says so and exits 77); Autobook's own CI runs that
-      # gate. Report it as a warning, so it stays visible, and still fail on a real failure.
+      # gate. Only that exact case is waived, as a visible warning: exit 77 with C4-ci as the
+      # single unverifiable row and nox.sh's missing-checkout evidence. Any other unverifiable
+      # row (a timeout, a missing tool, a gate added later) still fails the step.
       - name: Run the single-sourced gates (repo scope)
         run: |
           rc=0
-          autobook-pdca gates --working-tree || rc=$?
+          autobook-pdca gates --working-tree > "$RUNNER_TEMP/gates.md" || rc=$?
+          cat "$RUNNER_TEMP/gates.md"
           if [ "$rc" -eq 77 ]; then
-            echo "::warning title=gates unverifiable::a gating row reached no verdict in CI (C4-ci needs an Autobook checkout; Autobook's own CI runs it)"
-            exit 0
+            unverifiable="$(grep -F '| unverifiable |' "$RUNNER_TEMP/gates.md" || true)"
+            if [ "$(printf '%s\n' "$unverifiable" | grep -c .)" -eq 1 ] \
+               && printf '%s\n' "$unverifiable" | grep -qF '| C4-ci | no Autobook checkout in CI'; then
+              echo "::warning title=gates unverifiable::C4-ci needs an Autobook checkout, which CI does not have; Autobook's own CI runs that gate"
+              exit 0
+            fi
           fi
           exit "$rc"
