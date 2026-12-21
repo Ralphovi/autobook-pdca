@@ -1,0 +1,12 @@
+Rejected to resolve the spec's ambiguities and contradictions with proposal 0005 at Plan, before another build. Three automatic rounds each fixed the previous findings and surfaced new ones (the patch grew from 36 to 50 to 58 KB), so the brief must settle these instead of leaving them to Do:
+- R6: allow s/x on no-create rows only on a multi-currency source (match Conventions and 0005 §1); other rows abort with exit 5. Add a case (E5 with x on 2c3d4e -> exit 5).
+- R5/R1: a plus u is legal only with exactly one u, on the proposed match's line; any other u with a aborts. Add a case.
+- R1/R2: rows in an account paused by an orphaned claim (0005 §18.1 "One decision per row"): say whether decide records or aborts. Add a case.
+- Make 0005's applied-orphan repair exception (§8.2) operative (m rebind / x release on an applied, edited match). Add a case.
+- Evidence-only u on a rejected automatic match: allowed where the offer allows it. Add a case.
+- Settlement evidence in another currency (e.g. GBP-only on a EUR row) must stay visible and in the baseline without counting as a match.
+- Add an S2 group-rejection conformance vector.
+- Open question 12 (a re-review saved without m silently withdraws chosen matches or rebinds): decide at Plan, do not default.
+- Name an owner for escaping echoed memo text (tracking issue for #32/#194), and do not point at architecture ch.5.
+- Cite 0005 by section anchor or pinned to 67232fc (#186 shifts line numbers). Use "Refs #126", not "Closes", and name the follow-up issue that makes the spec stable.
+Consider splitting at Plan (orphan/rebind/withdrawal vs. candidate display/unrelated/FX rows) if the brief stays this large.

@@ -1,0 +1,29 @@
+# Security review (advisory): issue 204, review-file applied rows, orphan repair and pre-marking
+
+**Attacker-reachable inputs this diff touches:** the review file as handed back (threat model, *Where untrusted input enters* item 5), with the memo and payee text it echoes (item 1), and the ledger's other writers (item 4), through identical copies and edited entries that drive the held-match, orphan and L3 rules. The patch only changes the spec (`docs/design/specs/review-file/v1.md`); it ships no code. Every finding is therefore against the design. The threat model's *Known gaps* allows that: "a finding against a designed-only one is a finding against the design".
+
+## Findings
+
+- NEEDS-HUMAN [impl] — **Low on the threat model's scale. If it is read as a pick between several candidates, the nearest class is High.** Where: `docs/design/specs/review-file/v1.md:325-336` (R1 lets `m` stand on the `held_match` line under `no_chosen_match` and `fx_confirmation`), together with `:815` (decide-table cell `pending … match` → record the chosen match) and `:908-913` (the G2 guard "only where the row still holds it", which covers the *held* form only).
+  - **Who controls the input:** the review file as handed back, here a stale but still current review. A decision does not give a row a new revision (`:1527`), so the exit-3 refusal does not catch it.
+  - **What goes wrong:** The spec says a pre-marked `m` under `no_chosen_match` or `fx_confirmation` (on a line whose `fx_offered` is `false`) is legal because it is "the same choice seen again". Nothing checks that the row still holds that choice when `decide` runs. Take a row whose recorded `chosen` match is on Q and whose offer is now `no_chosen_match`, for example because a second entry R now passes the match predicate (§8.2 "Ambiguous or absent → queue. Never guess", C88):
+    1. `review-file` writes F with `m` pre-marked on Q's line.
+    2. The user withdraws the match through another file, or through F saved with the `m` cleared. The row becomes `pending` and Q is released.
+    3. F is later saved unchanged.
+    4. Stage 1 accepts the `m` (its line is the one `held_match` names), and the cell at `:815` records a **new** chosen match on Q, under an offer that refuses `m` on every other line.
+  - **Contrast with the held form:** for a held match the patch closes exactly this path ("a held match keeps a recorded match and never chooses one", C205). The visible pre-mark is left open. C34 accepts a re-choice after withdrawal, but under `no_create`, where `m` is offered anyway. No case covers `no_chosen_match` or `fx_confirmation`.
+  - **Impact:** no unapproved ledger write. The `m` is visible in the saved file, so it is the user's intent, and G2 still re-checks Q: one entry, the predicate, the fingerprint and no other claim. The cost is the ambiguity and multi-currency exemption being reached by a choice that is no longer "seen again".
+  - **Suggested fix:** extend G2's "only where the row is `approved` and still holds the match the review held" condition to a pre-marked `m` that is legal only through the `held_match` exemption. Otherwise exit 5. Add a case next to C205: F7-like file, `m` cleared via another file, then F saved unchanged under `no_chosen_match` → exit 5. If the maintainers mean to accept the re-choice, the spec should say so and give the reason next to question 12.
+
+## Checked, no finding
+
+- **Display vs. record, held match (`:740-748`, `:408-436` in the diff).** A row left at `?`, or omitted, decodes to `match`. G2 accepts it only on an `approved` row that still holds that entry with that `match_source` (C205). So it never records a decision the user did not already record, and a further copy or an edit refuses the file (C200). The `#` comments are free text that the parser takes nothing from. A memo shaped like "`#   match kept, not marked`" can steer nothing, because the held state comes from the review record (`entry`, `count`), never from a line.
+- **Exactly-one rule at `decide` (question 31; `:921-925`).** The departure applies at `decide` only. `apply`, the read-back, recovery and `resolve` still require exactly one entry, and §18.1 queues the row. A match creates no entry, so this cannot double-book. It is a deliberate departure, already raised for a 0005 amendment, so it is not a new finding.
+- **Orphan repair and L3 (`:847`, `:863`, the L3 bullet).** The record's `orphaned_claim` must equal the row's live `matched_entry`. A review written before a later orphan therefore cannot rebind or reject it (C202, C203). Reject of an applied row leaves the ledger byte-identical and relinquishes the row, which is consistent with *What must hold* on undo.
+- **Withdrawal of a repair (`:854`).** It restores `applied` from `human_correction`. The claim is live only where the former entry resolves and passes under the writer lock, and nothing is written to the ledger. This is maintainer decision 7 (question 30), so it is settled.
+- **Pre-marking `m` on a multi-currency account (question 12).** The spec reads §7 and §12 as pre-marking `a`. A re-written `m` proposes nothing the user did not decide, and the spec states this as an interpretation for a 0005 amendment. LLM, ambiguity-flag and `a` pre-marking (the Medium classes) are unchanged: no `a` is added on a re-review.
+- **Privacy.** The new examples (F7, F10, E6) use synthetic merchants ("ZETA MARKT"), synthetic hashes and generic account names. There is no IBAN, real memo, document content or credential, and no model or remote path is touched.
+- **Money.** The examples are display strings only. No rules-file amount and no arithmetic is introduced.
+- **Gates.** `C4-ci` (`nox -s gate`) passed. `C4-verify` is unverifiable because the patch ships no test, which is expected for a docs-only change. The spec's own case table (C24–C34, C150–C169, C200–C205) is the test plan, and its one gap is the finding above.
+
+<!-- pdca:leaf-complete -->

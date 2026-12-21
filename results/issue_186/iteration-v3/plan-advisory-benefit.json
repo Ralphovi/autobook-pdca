@@ -1,0 +1,11 @@
+{
+  "before_sha": "1e3245b36ce946e511ce0e67b97127242d450ddcb452617412a32973e8d0b632",
+  "after_sha": "43ea4ba030e8f35a643aeb438bbbafa4626859060c799034edd5bd85ae8b15f3",
+  "revised": true,
+  "findings": 7,
+  "completed": true,
+  "not_completed": {},
+  "leaves": [
+    "plan-reviewer"
+  ]
+}

@@ -1,0 +1,2877 @@
+diff --git a/.oss-scanner/threat_model.md b/.oss-scanner/threat_model.md
+index cfd6108..e7c3920 100644
+--- a/.oss-scanner/threat_model.md
++++ b/.oss-scanner/threat_model.md
+@@ -48,19 +48,23 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+   stages from an admitted statement to an approved row. It stages proposals in SQLite
+   (or PostgreSQL; proposal 0005 §11).
+   - The **staging store** (`src/autobook/staging.py`) is built in part (#160, #31):
+-    SQLite at schema version 2, with every table and column of proposal 0005 §11. Only
++    SQLite at schema version 3, with every table and column of proposal 0005 §11 and the
++    two records of the mined rules. Only
+     `statements`, `statement_lines`, `proposals` and `correction_holds` are written, by
+     admission (a proposal is staged `pending`, with the line's facts and an `AB-` ULID);
+     `reviews`, by `review-file`; and the decision columns of `proposals` (`status`,
+     `approved_account`, `approved_splits`, `human_correction`, `revision`,
+     `matched_entry`, `match_source`, `applied_entry`), by `decide` (#194, *Review file*,
+-    below); the others are empty. A version 1 store is upgraded in place, additively, in
+-    one transaction when `propose` or `review-file` opens it; `decide` opens the store
+-    as it is and never creates or upgrades one, so a refused file leaves it
+-    byte-identical. It is private (directory 0700, file 0600; a store
++    below); and `rule_acceptances` and `rule_rejections`, by `rules accept` (#242,
++    *Candidate file*, below); the others are empty. An older store is upgraded in place,
++    additively, in one transaction when `propose` or `review-file` opens it, or inside
++    the transaction in which `rules accept` records its decisions; `decide` and `trial
++    mine` open the store as it is and never create or upgrade one, so a refused file
++    leaves it byte-identical. It is private (directory 0700, file 0600; a store
+     with wider permissions, another owner or an unknown schema version is refused), and
+     one `propose` call is one `BEGIN IMMEDIATE` transaction, committed once or not at
+-    all (*Statement admission*, below); a `review-file` or `decide` call is one too.
++    all (*Statement admission*, below); a `review-file`, `decide` or `rules accept` call
++    is one too.
+     PostgreSQL, and what apply, undo and the journal do with the store (`applied`,
+     claims the loaded ledger decides, pre-images), are designed only: their columns and
+     tables exist, and nothing writes them.
+@@ -458,6 +462,31 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+   between the check and the read is not built (#38): until it is, nothing serialises the
+   two steps against another `decide`. Where the driver keeps the file is the driver's
+   duty (chapter 14 §14.5).
++- **Candidate file of the mined rules** (built, #242: `pipeline/rule_candidates`,
++  `autobook trial mine` and `autobook rules accept`; proposal 0004 §4). `trial mine`
++  writes what it mines from a corpus export to `--out`, mode `0600`: match patterns,
++  creditor IDs, accounts and, for each disagreeing held-out row, its date, destination and
++  token, all but the accounts counterparty-influenced. A character that would not show is
++  written as an escape, so a memo cannot add a line or a candidate. It reads the rules
++  file and staging and writes nothing else.
++  - `rules accept --from FILE` is the second command that trusts a file the user saved,
++    and the only one that writes a file of the user's: it **appends** the accepted rules
++    to the rules file. It checks the file as `decide` checks a review file
++    (`pipeline/handback.py`, below), before anything else is opened.
++  - The parse is strict, by candidate ID, within the review file's framing limits. A check
++    value over the header's cutoff and bars and every column but status, target and ID,
++    and the ID computed again, refuse an accidental change (they are not signatures: the
++    user may write their own rules anyway). A changed target must be an account of the
++    `coa` file open today and not the source account. No error quotes the file, a token, a
++    creditor ID or an account.
++  - The append is one `O_APPEND` write, on a descriptor checked with `fstat` to be a
++    private regular file of the user, only while it holds the bytes that were checked,
++    inside the staging transaction that records the decision, and cut off again if the
++    commit fails. What would be appended is parsed with the file first, so it cannot leave
++    a rules file that does not load. Strings are written as TOML basic strings with every
++    control character escaped, so a mined pattern cannot add a table or a key.
++  - A mined rule is `auto` only with enough held-out rows at the precision the user set;
++    one whose target the user changed is never `auto`. It opens no ledger and writes none.
+ - **Ledger package** (`book/`; the only code that imports `beancount`): two parts.
+   - The **reader** (`book/reader`, built; `autobook export` in `cli.py`, built) loads
+     the ledger and never writes: it emits the chart of accounts, the corpus and
+@@ -552,9 +581,10 @@ Treat all of the following as attacker-controlled or plain wrong:
+      guards (built). It calls the uncached loader, and refuses an encrypted file and
+      `insert_pythonpath` outside the main file, so an included directory cannot supply
+      a plugin's code.
+-5. **The review file as handed back.** The user's edits are trusted intent, but the file
+-   also echoes memo text, so its structure (row boundaries, IDs, status characters) must
+-   come from the parser, not from what the text looks like.
++5. **The review file as handed back**, and likewise the candidate file of the mined
++   rules. The user's edits are trusted intent, but the file also echoes memo text, so its
++   structure (row boundaries, IDs, status characters) must come from the parser, not from
++   what the text looks like.
+ 6. **paperless-ngx metadata**: extracted totals, dates, correspondents and tags, some of
+    them model-generated, and the document list itself (paperless accepts duplicate
+    documents by default; the matcher groups them into invoices by original checksum and
+@@ -587,6 +617,9 @@ the properties a finding breaks.
+   models only propose. A journal recovery that completes or restores an interrupted
+   batch (proposal 0005 §10.4) acts on rows the user approved for that batch, nothing
+   else.
++- **A mined rule reaches the rules file only through the user's accept** of a candidate
++  in a saved candidate file, as measured there; a rule file of the user's is only ever
++  appended to.
+ - **What the user approved is exactly what is written**: same row, same account, same
+   amount **and currency**, same date as shown, and for a split every posting's account,
+   amount and currency. Every review row shows its currency, since an account may hold
+diff --git a/AGENTS.md b/AGENTS.md
+index 8365a33..d7400e7 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -203,13 +203,17 @@ one does not produce an error — it produces a wrong ledger.
+   updated. Without it, two runs can both pass the compare and the second
+   overwrites the first. A run that cannot take the lock writes nothing.
+   *Not yet built (2026-12-07, #160, D4):* the writer lock, the journal and the pre-image
+-  checks are #38's. Until it lands, `propose`, `review-file` and `decide` are the only
+-  commands that write, and they write staging only: each holds SQLite's `BEGIN IMMEDIATE`
+-  from before its first staging read to one commit at the end, so a second run is refused
+-  rather than interleaved and a failing call records nothing. `review-file` (#32) and
+-  `decide` (#194) are scoped exceptions: they record the review a file's header names and
+-  the saved file's decisions, which the review loop needs and which is built before the
+-  writer. No other command may write before #38.
++  checks are #38's. Until it lands, `propose`, `review-file`, `decide` and `rules accept`
++  are the only commands that write staging or the user's files (the report and candidate
++  files of `trial` aside), and none writes a ledger: each holds SQLite's `BEGIN
++  IMMEDIATE` from before its first staging read to one commit at the end, so a second run
++  is refused rather than interleaved and a failing call records nothing. `review-file`
++  (#32), `decide` (#194) and `rules accept` (#242) are scoped exceptions: they record the
++  review a file's header names, the saved file's decisions, and the user's decisions on
++  mined rules, which are needed before the writer is built. `rules accept` also appends
++  the accepted rules to the user's rules file, inside that transaction: one write, only
++  if the file still holds what was checked, taken back if the commit fails, and never a
++  rewrite or a rename of the user's file. No other command may write before #38.
+ - **Read back, then report.** After the replace, load the ledger again. A row
+   is reported applied — in `apply-out` and as `applied` in staging — only after
+   the read-back and every assertion have passed. For a created row the
+diff --git a/docs/design/architecture/05-building-block-view.md b/docs/design/architecture/05-building-block-view.md
+index d3f91e1..080c29a 100644
+--- a/docs/design/architecture/05-building-block-view.md
++++ b/docs/design/architecture/05-building-block-view.md
+@@ -20,15 +20,15 @@ All under `src/autobook/`, one module per building block. Each stub module sets
+ `__all__` to the one name of its entry point; a block that has been built
+ (`normaliser`, `classifier`, `trial`, `contracts`, `paperless`, `bill_matcher`,
+ `statement_source`, `admission`, `review_file`, `review_parser`, `decide`, `handback`,
+-`staging`, `config`) exports its real API instead.
++`rule_candidates`, `staging`, `config`) exports its real API instead.
+ 
+ | Path | Block |
+ |------|-------|
+ | `contracts.py` | The versioned contracts (section 5.1). Standard library only. |
+-| `staging.py` | The staging store (section 5.1). Its own top-level block, because both the pipeline and the ledger package use it. Standard library only. Built as far as `propose`, `review-file` and `decide` need it (*Staging store*, below). |
++| `staging.py` | The staging store (section 5.1). Its own top-level block, because both the pipeline and the ledger package use it. Standard library only. Built as far as `propose`, `review-file`, `decide`, `trial mine` and `rules accept` need it (*Staging store*, below). |
+ | `config.py` | The configuration file (proposal 0005 §4.5): `[ledger]` and `[[sources]]`, read with `tomllib`. Standard library only. |
+-| `cli.py` | The `autobook` command (section 5.5), one for the whole program, declared as a console script in `pyproject.toml`. Of its commands `export`, `propose`, `review-file`, `decide` and `trial backtest` are built. It reaches the ledger only through `book.reader` and the contracts; never imports `beancount`. |
+-| `pipeline/` | `statement_source`, `admission`, `normaliser`, `correlator`, `bill_matcher`, `paperless`, `classifier`, `model_adapter`, `disposition`, `batch_gate`, `review_file` with its parser `review_parser`, `handback` and `decide`, `trial` (section 5.2). Never imports `beancount`. `pipeline/profiles/` is package data, not a block: the normaliser's shipped profiles. |
++| `cli.py` | The `autobook` command (section 5.5), one for the whole program, declared as a console script in `pyproject.toml`. Of its commands `export`, `propose`, `review-file`, `decide`, `trial backtest`, `trial mine` and `rules accept` are built. It reaches the ledger only through `book.reader` and the contracts; never imports `beancount`. |
++| `pipeline/` | `statement_source`, `admission`, `normaliser`, `correlator`, `bill_matcher`, `paperless`, `classifier`, `model_adapter`, `disposition`, `batch_gate`, `review_file` with its parser `review_parser`, `handback` and `decide`, `rule_candidates`, `trial` (section 5.2). Never imports `beancount`. `pipeline/profiles/` is package data, not a block: the normaliser's shipped profiles. |
+ | `book/` | The **ledger package** (section 5.3): reader, writer, read-back, assertions, undo. The only package that may import `beancount`. |
+ 
+ Of the modules under `book/`, `reader` and `identity` are built; `applier`,
+@@ -1525,9 +1525,70 @@ and mostly become creditor-ID rules.
+ 
+ Built so far: the backtest, with rule mining (`autobook.pipeline.mining`, build step
+ 2g, R1), and the linkage backtest, with their command lines (`autobook trial backtest`,
+-`python -m autobook.pipeline.trial backtest` and `… linkage`, section 6.6). The rule
+-miner's candidate file and `autobook trial mine` (#179), the rules file and the rule
+-engine (#42) and LLM-drafted candidates (#45) are not built.
++`python -m autobook.pipeline.trial backtest` and `… linkage`, section 6.6); the rules
++file and the rule engine (#42); and the rule miner's candidate file with `autobook trial
++mine` and `autobook rules accept` (#242, *Candidate file* below). The rest of the rule
++builder (`rules cluster` and `test`), the handling of stale rules (#243) and LLM-drafted
++candidates (#45) are not built.
++
++**Candidate file** (`pipeline/rule_candidates.py`, proposal 0004 §4 and R2). The only way
++a mined rule reaches the rules file:
++
++```
++autobook trial mine --corpus <corpus.json> --coa <coa.json> --out <candidates.txt> \
++    --max-distance <x> --min-margin <y> --min-precision <p> --min-held-out <n> \
++    [--rules <rules.toml>] [--cutoff <YYYY-MM-DD>] [--normaliser-dir <dir>] \
++    [--clearing-account <account>]… [--ambiguity-flag <WORD>]… [--json]
++autobook rules accept --from <candidates.txt> --coa <coa.json> [--rules <rules.toml>] [--check]
++```
++
++- **`trial mine`** takes the options of `trial backtest` and mines the whole corpus
++  (`mining.mine`; the cutoff is twelve months before the newest row unless `--cutoff`
++  says otherwise). The rules file's ambiguity flags apply beside `--ambiguity-flag`. It
++  reads the rules file and staging and writes only `--out`, mode `0600`, as the backtest
++  writes its report; `--json` is accepted and changes nothing. A missing default rules
++  file holds no rule; one named with `--rules` must be readable. `--min-precision` (a
++  decimal from 0 to 1) and `--min-held-out` (a whole number, at least 1) are the bars of
++  `auto`; they have no default, and a value out of range is exit 2.
++- **The file** is in the review file's idiom. Line 1 holds the format version, the cutoff
++  and the two bars. Each candidate is one line, those with most held-out rows first:
++  `id status tier match target coverage precision correct source sign mined check`,
++  separated by spaces, `match` in double quotes. `precision` has four decimals, rounded
++  down, and is `-` for an unproven candidate. Every held-out row that disagrees is a
++  comment (date, destination, token) under its candidate. The file holds tokens and
++  accounts and is local, like the rules file. `trial mine` writes none that it could not
++  read back (the review file's limits: 4 MiB, 8192 bytes a line).
++- **The candidate ID** is a hash of the tier, source account, sign, key and **mined**
++  destination, so it is the same in every run for the same mined rule and holds none of
++  them in clear. The rule's ID in the rules file is `mined-<candidate ID>`.
++- **Not offered again:** a candidate whose rule ID the rules file holds, and one rejected
++  at the held-out coverage and correct count it still has.
++- **The user** sets a status, `a` (accept), `x` (reject) or `?` (nothing), and may change
++  the target. `check` covers the header's cutoff and bars and every other column of the
++  line but the ID, which is computed again. It guards against a slip, not a forger.
++- **`rules accept`** first checks the file as `decide` checks a review file
++  (`pipeline/handback.py`). The parse is strict and refuses the whole file (exit 5, a line
++  number and a fixed reason, never a value): an unknown or repeated ID, an unknown status,
++  a changed column, bar or cutoff, a changed target that is not an account of `--coa` open
++  today or is the source account (an accepted line's target is checked whether changed or
++  not), and `a` on a candidate whose rule ID the rules file holds. No ledger is opened.
++- **What it writes.** One `BEGIN IMMEDIATE` staging transaction records the rejections
++  and the acceptances and, inside it, appends the accepted rules to the rules file
++  (`--rules`, else the default): one `O_APPEND` write, on a descriptor checked to be a
++  private regular file of the user that still holds the bytes that were checked, taken
++  back if the commit fails. The user's bytes are never re-serialised, renamed or
++  replaced. A file that would not load with the rules at its end is not written. There
++  must be a rules file (`version = 1`, mode `0600`, is enough). A store in use, and a
++  rules file changed meanwhile, are exit 2 with nothing written or recorded. `--check`
++  validates and records nothing. A process killed between the append and the commit
++  leaves the rule in the file without its record; the candidate is then not offered
++  again, and `a` on it is refused.
++- **An accepted rule** has `source`, `sign`, `match`, `target`, `created-by = "mined"`,
++  `mined_cutoff`, `held_out` and `auto`. `auto` is true only if the candidate has at
++  least `--min-held-out` held-out rows and its precision is at least `--min-precision`,
++  compared exactly; an unproven one is never pre-marked. A rule whose target the user
++  changed has no score of its own: it carries no `held_out` and `auto = false`. Nothing
++  in Autobook ever raises `auto`.
+ 
+ **Rule mining** (`mining.mine`, proposal 0004 §2 and §3 as amended by proposal 0005).
+ A library function: it reads rows and writes nothing, and it never imports `gnucash` or
+@@ -1634,8 +1695,7 @@ The backtest's method:
+   `upper_bound`, `novel_sweep`. `report_version` is 2. **Privacy:** counts, rates,
+   versions, thresholds and months only; no memo, token, merchant, creditor ID, account,
+   amount or day, and no per-account breakdown (ch.8 section 8.5).
+-- **Not yet:** per-cluster results (they come with the rule builder), the rule file and
+-  `trial mine` (#179).
++- **Not yet:** per-cluster results (they come with the rule builder).
+ 
+ The linkage backtest's method (`trial.linkage`, proposal 0002 §8 *D2*):
+ 
+@@ -1755,6 +1815,14 @@ reviews(review_id PK, version_tuple, row_revisions, ts,
+         gate_results,                     -- per row and leg: account, currency, FX-leg gate result shown (proposal 0005 §7)
+         baselines)                        -- per row, every approval baseline shown (§18.1); kept on unverified rows for resolve
+ 
++rule_acceptances(sequence PK,            -- one per accepted mined rule, in order of acceptance (proposal 0004 §4)
++                 rule_id, held_out_coverage, held_out_correct,  -- the held-out numbers at acceptance
++                 min_precision, min_held_out,  -- the bars, the precision as written
++                 mined_cutoff, accepted_ts)
++
++rule_rejections(candidate_id PK,         -- a rejected candidate, not offered again while these two stand
++                held_out_coverage, held_out_correct, rejected_ts)
++
+ transfers_pending(counterpart_account, amount, currency, window_start, window_end,
+                   proposal_id)            -- first side of a cross-batch transfer
+ 
+@@ -1799,7 +1867,7 @@ Amounts are integer cents. Document fields are IDs and counts, never content.
+ 
+ **As built (#160, #31).** `staging.py` creates or opens SQLite at
+ `$XDG_DATA_HOME/autobook/staging.sqlite3` (`~/.local/share/…` without it) with `PRAGMA
+-user_version = 2`, and holds every table and column of the block above except the three
++user_version = 3`, and holds every table and column of the block above except the three
+ document columns (`doc_id`, `doc_match`, `doc_candidates`), which come with proposal 0002's
+ linking. `proposals` has the primary key `(source_account, line_key)`, so a line cannot be
+ staged twice. `propose` writes `statements`, `statement_lines`, `proposals` (the line facts,
+@@ -1807,7 +1875,9 @@ staged twice. `propose` writes `statements`, `statement_lines`, `proposals` (the
+ standard library, `revision` 0 and `ts`; no disposition yet) and `correction_holds` (its
+ `hold_id` is derived from the kind, the file and the identity, so a hold raised again is the
+ same row). `review-file` writes one `reviews` row per run, and `decide` writes the decision
+-columns of the listed `proposals` (*Review file*, above).
++columns of the listed `proposals` (*Review file*, above). `rules accept` writes
++`rule_acceptances` and `rule_rejections`, which version 3 added (*Candidate file*, above);
++accepting a candidate removes an earlier rejection of it.
+ `clearing_accounts`, `transfers_pending`, `operations` and `preimages` are created empty and
+ nothing writes them yet, and no assertion is recorded.
+ 
+@@ -1816,10 +1886,14 @@ completion, the bookmark directive and the removal of completed statements — a
+ dropping of `released_entry` and of `match_source = rebound`, which the built store
+ still has.
+ 
+-**Upgrade.** A version 1 store (the four tables `propose` wrote first) is upgraded in place
+-when it is opened: columns and tables are added in one transaction, and no row is dropped or
+-changed. That upgrade is committed before the call judges any file, so it stands even if
+-the call then fails. A new store has the same schema as an upgraded one.
++**Upgrade.** A store of version 1 (the four tables `propose` wrote first) or 2 is upgraded
++in place: columns and tables are added in one transaction, and no row is dropped or
++changed. `propose` and `review-file` upgrade it as they open it, so that upgrade is
++committed before the call judges any file and stands even if the call then fails. `rules
++accept` upgrades it in the transaction that records its decisions, so a call that refuses
++or only checks leaves the store at its version. `decide` and `trial mine` upgrade
++nothing: a version 2 store works for `decide` as before and holds no rejection. A new
++store has the same schema as an upgraded one.
+ 
+ **Queries.** `pending_queue(store)` is the pending review queue and `status_counts(store)`
+ the number of proposals per status. Both leave out rows dispositioned `out_of_scope`
+@@ -1833,7 +1907,7 @@ or others can reach, or whose schema version is unknown, is refused (exit 2). Th
+ PostgreSQL URI below is not built yet.
+ 
+ **One transaction per call (D4).** The writer lock, the journal and the pre-image checks are
+-#38's. Until then a `propose`, `review-file` or `decide` call holds SQLite's `BEGIN IMMEDIATE` from before its first
++#38's. Until then a `propose`, `review-file`, `decide` or `rules accept` call holds SQLite's `BEGIN IMMEDIATE` from before its first
+ staging read to one commit at the end, so a call that fails anywhere (a seam in staging that
+ raises after the first file was written, a ledger that does not load) leaves every table as it
+ was, and a second run waits, then is refused, instead of interleaving.
+@@ -2006,9 +2080,10 @@ editor or another program (proposal 0005 §4.2).
+ | `autobook export` | Print the reader's contracts (`coa`, `corpus`, `existing`), for inspection and for the trial | read |
+ | `autobook trial backtest …` | Rolling-origin backtest | none |
+ | `autobook trial linkage …` | Linkage backtest, proposal 0002 D2; reads paperless | none |
+-| `autobook trial mine` | Mine rule candidates from history (proposal 0004) | read |
++| `autobook trial mine` | Mine rule candidates from a corpus export (proposal 0004) and write them to a candidate file; reads the rules file and staging (*Candidate file*, section 5.2) | none: writes only its candidate file |
+ | `autobook trial accept` | Record this trial's version tuple for production | none |
+-| `autobook rules cluster` · `test RULE` · `accept RULE` | Cluster unresolved rows; score a candidate rule against history; add a scored rule to the rules file | read |
++| `autobook rules cluster` · `test RULE` | Cluster unresolved rows; score a candidate rule against history | read |
++| `autobook rules accept --from FILE --coa FILE [--rules FILE] [--check]` | Read a saved candidate file back: append each accepted mined rule to the user's rules file and record the decisions; `--check` validates only | none: writes staging and appends to the user's rules file |
+ 
+ Exit codes (proposal 0005 §4.3):
+ 
+@@ -2019,7 +2094,7 @@ Exit codes (proposal 0005 §4.3):
+ | 2 | Usage or configuration error | nothing |
+ | 3 | The batch gate or the version gate refused | nothing, except the source holds a refused `propose` records (proposal 0005 §9.3) |
+ | 4 | The ledger is not writable as expected: the owned file is not included, its root-name options differ from the main file's, a ledger file changed during the run, another Autobook run holds the writer lock — or a **conflict**: the owned file was saved, or its permissions changed, during the write | nothing, in a refusal. In a conflict, staging records nothing as applied, but the entries may still be in the ledger (a save that kept them, such as an edited narration, stays at the owned path): the user's saved version is at the owned path, every displaced version is kept as a file beside the journal, and `autobook status` names them; the driver reports a conflict for the user to resolve, not a clean refusal, and must not retry until `autobook status` shows it resolved |
+-| 5 | The review file did not parse, or is not private (proposal 0005 §12); the line number or the reason is on standard error | nothing from the review file; for `apply`, a journal recovery that ran before the parse stands and is reported |
++| 5 | The review file, or `rules accept`'s candidate file, did not parse, or is not private (proposal 0005 §12); the line number or the reason is on standard error | nothing from the review file; for `apply`, a journal recovery that ran before the parse stands and is reported |
+ | 6 | The read-back or an assertion failed; no row of the batch was committed | nothing of Autobook's remains: the owned file holds its previous content again. A change to another included file that caused the failure is someone else's edit and is left as it is. If the batch was exchanged in, the previous file was restored and the rejected batch is kept as a pre-image beside the owned file and recorded in staging; a matched-only batch wrote nothing, so there is nothing to restore and no pre-image |
+ | 7 | A statement was rejected at admission; the reason is reported per file | no line staged from that statement; its rejection and any source hold it raises are recorded (proposal 0005 §5); the other statements of the call proceed (a periodless source's first call: all or none, its holds against a discarded statement discarded too, proposal 0005 §5) |
+ 
+@@ -2027,9 +2102,11 @@ The numbering is fixed: `propose` returns 7, so the first command that returns 3
+ landed. The ledger-load errors of `export` and `propose` stay at 2, provisionally, until
+ the writer lock of #38 lands and the reader separates the refusals that are code 4.
+ 
+-Of these commands, four exist today: `autobook export` and `autobook propose` (below),
+-`autobook trial backtest` (section 6.6), and the linkage backtest, which for now runs as
+-`python -m autobook.pipeline.trial linkage`.
++Of these commands, these exist today: `autobook export` and `autobook propose` (below),
++`autobook review-file` and `autobook decide` (*Review file*, section 5.2), `autobook trial
++backtest` (section 6.6), `autobook trial mine` and `autobook rules accept` (*Candidate
++file*, section 5.2), and the linkage backtest, which for now runs as `python -m
++autobook.pipeline.trial linkage`.
+ 
+ ### `autobook propose`
+ 
+diff --git a/docs/design/architecture/06-runtime-view.md b/docs/design/architecture/06-runtime-view.md
+index f3244e5..b79f021 100644
+--- a/docs/design/architecture/06-runtime-view.md
++++ b/docs/design/architecture/06-runtime-view.md
+@@ -611,8 +611,9 @@ of this module; the codes of proposal 0005 §4.3 are not implemented here. A mis
+ flag is refused by the argument parser itself, also with code 2. A corpus or a
+ normaliser profile is refused as for the backtest.
+ 
+-The rule builder, `autobook trial mine` (proposal 0004; its mining function exists, the
+-candidate file and the command do not), pack
++`autobook trial mine` (proposal 0004; built) mines the rules of the whole corpus into a
++candidate file, and `autobook rules accept --from <candidates.txt>` appends the ones the
++user marked `a` to the rules file (section 5.2, *Candidate file*). The rule builder, pack
+ validator and linkage backtest are the same machinery applied to a candidate
+ rule, the user's history, a pack, or bill links. A successful trial records, with
+ `autobook trial accept`, the version tuple that production will require.
+diff --git a/docs/design/architecture/14-threat-model.md b/docs/design/architecture/14-threat-model.md
+index 021a386..2b3ed4e 100644
+--- a/docs/design/architecture/14-threat-model.md
++++ b/docs/design/architecture/14-threat-model.md
+@@ -75,6 +75,7 @@ driver hands over.
+ | An editor still holding the old owned file writes to it after the exchange | Integrity, accidental | That write lands in the swapped-out file, which is never deleted: it is the batch's pre-image from the start (the exchange's temporary file is given its unique final name beforehand), its hash is recorded in staging, and `autobook status` reports a pre-image whose content changed since |
+ | A split row is approved with postings the user never saw | Integrity, accidental | Every posting of a `create_split` row is stored in staging and shown in the review file; the parser checks that all postings, the source posting included, sum to exactly zero |
+ | A written batch that does not load as intended | Integrity, accidental | Read-back: the ledger is loaded again and every created row's proposal ID must appear exactly once with the approved date, accounts and amounts, and every matched row's recorded entry must still be present; no new load error; no byte before the appended entries and no other file changed; balances moved by exactly the sum of the postings written. On failure the previous file is restored (exit 6) and nothing is marked applied |
++| A mined rule enters the rules file unmeasured, or changed from what was measured, and books with full determinism | Integrity, accidental | Only `rules accept` adds one, from a line the user marked `a` in a private candidate file; a check value refuses a changed score, bar, cutoff or match; a rule without enough held-out rows, below the precision bar or with a changed target is never pre-marked |
+ | A row approved without the user seeing it | Integrity, accidental | Only rows marked `a` in the saved review file are written, as shown; large-language-model (LLM) rows are never pre-marked before their precision is measured |
+ | A crash after the replace leaves a batch in the ledger that never passed its checks, and a later run accepts it because its IDs are present | Integrity, accidental | The batch journal, written and made durable (`fsync` of file and directory) before the replace, holding the complete baseline (every file's hash, the first load's errors, every account's balance): the next run validates the interrupted batch against that baseline or restores the previous content, also when another file changed meanwhile; if the file matches neither recorded hash it touches nothing and reports |
+ | Duplicate or lost entries after a crash | Integrity, accidental | Proposal-ID idempotency through `autobook-id` for created rows, staged content hashes for matched rows; re-runnable batches (section 8.2) |
+diff --git a/docs/design/proposals/draft/0005-beancount-ledger.md b/docs/design/proposals/draft/0005-beancount-ledger.md
+index b61fcb7..1d0eab2 100644
+--- a/docs/design/proposals/draft/0005-beancount-ledger.md
++++ b/docs/design/proposals/draft/0005-beancount-ledger.md
+@@ -252,9 +252,10 @@ starts an editor or another program.
+ | `autobook status` | Last run, pending counts, the version tuple in force, entries that differ from staging, kept pre-images whose content changed, the **coverage** of every source account (below), every account's **bookmark** and the ledger's (§11.3) with the account holding it back, a reconciled period that changed, and every open statement that cannot complete, with its reason. | read |
+ | `autobook export` | Print the reader's contracts (`coa`, `corpus`, `existing`), for inspection and for the trial | read |
+ | `autobook trial backtest …` | Rolling-origin backtest (§9.1) | read |
+-| `autobook trial mine` | Mine rule candidates from history (proposal 0004) | read |
++| `autobook trial mine` | Mine rule candidates from a corpus export (proposal 0004) and write them to a candidate file; reads the rules file and staging | none: writes only its candidate file |
+ | `autobook trial accept` | Record this trial's version tuple for production | none |
+-| `autobook rules cluster` · `test RULE` · `accept RULE` | Cluster unresolved rows; score a candidate rule against history; add a scored rule to the rules file | read |
++| `autobook rules cluster` · `test RULE` | Cluster unresolved rows; score a candidate rule against history | read |
++| `autobook rules accept --from FILE` | Read a saved candidate file back: append each accepted mined rule to the user's rules file and record the decisions; `--check` validates only | none: writes staging and appends to the user's rules file |
+ 
+ **Coverage** (proposal 0002 §3.3) is the part of `autobook status` that
+ shows which accounts the balance check protects. It reads the configured
+diff --git a/src/autobook/cli.py b/src/autobook/cli.py
+index 99d0dbf..c18a61d 100644
+--- a/src/autobook/cli.py
++++ b/src/autobook/cli.py
+@@ -7,11 +7,14 @@ review-file``, which writes the review file of the pending queue and records the
+ in staging (:mod:`autobook.pipeline.review_file`), ``autobook decide``, which checks that
+ a saved review file is private (:mod:`autobook.pipeline.handback`), parses it and records
+ its decisions to staging (:mod:`autobook.pipeline.decide`),
+-and ``autobook trial backtest``, the rolling-origin backtest of an exported corpus
++``autobook trial backtest``, the rolling-origin backtest of an exported corpus
+ (:mod:`autobook.pipeline.trial`), which reads two contract files and writes one report
+-file. ``export``, ``propose`` and ``decide`` reach the ledger only through
+-:mod:`autobook.book.reader` and :mod:`autobook.contracts`, and only read it;
+-``review-file`` and ``trial`` open no ledger.
++file, ``autobook trial mine``, which writes the candidate file of the rules mined from a
++corpus, and ``autobook rules accept``, which reads that file back, appends the accepted
++rules to the user's rules file and records the decisions in staging
++(:mod:`autobook.pipeline.rule_candidates`). ``export``, ``propose`` and ``decide`` reach
++the ledger only through :mod:`autobook.book.reader` and :mod:`autobook.contracts`, and
++only read it; ``review-file``, ``trial`` and ``rules`` open no ledger.
+ 
+ Standard output carries what was asked for, ``export``'s contracts, ``propose``'s report
+ or the review file, or nothing: every one is built before any is written; whatever else
+@@ -44,7 +47,9 @@ from autobook.contracts import (
+     COA_NAME,
+     CORPUS_NAME,
+     CoaContract,
++    ContractError,
+     CorpusContract,
++    coa_from_json,
+     coa_to_json,
+     corpus_to_json,
+ )
+@@ -67,7 +72,8 @@ _EXIT_USAGE: Final = 2
+ _EXIT_GATE: Final = 3
+ 
+ # "The review file did not parse" (section 4.3), or is not private (section 12): the line
+-# number or the reason is on standard error, and nothing of the file is recorded.
++# number or the reason is on standard error, and nothing of the file is recorded. `rules
++# accept` refuses its candidate file the same way.
+ _EXIT_REVIEW_FILE: Final = 5
+ 
+ # "A statement was rejected at admission" (section 4.3): the reason is reported per
+@@ -99,8 +105,9 @@ _LOCATION: Final = re.compile(r'File ".*", line \d+')
+ 
+ 
+ def _parser(*, trial_options: bool = False) -> argparse.ArgumentParser:
+-    """The command line. ``trial_options`` adds the options of ``trial backtest``, which
+-    :func:`main` asks for only when the call is a ``trial`` one: see there."""
++    """The command line. ``trial_options`` adds the options of ``trial backtest`` and
++    ``trial mine``, which :func:`main` asks for only when the call is a ``trial`` one: see
++    there."""
+     parser = argparse.ArgumentParser(
+         prog="autobook",
+         description="Books OFX bank statements into a Beancount ledger.",
+@@ -175,20 +182,54 @@ def _parser(*, trial_options: bool = False) -> argparse.ArgumentParser:
+         help="the configuration file (default: $XDG_CONFIG_HOME/autobook)",
+     )
+     trial_command = commands.add_parser(
+-        "trial", help="trial tooling over an exported corpus; writes only its report file"
++        "trial", help="trial tooling over an exported corpus; writes only its --out file"
+     )
+     trial_commands = trial_command.add_subparsers(dest="trial_command", required=True)
+     backtest = trial_commands.add_parser(
+         "backtest",
+         help="rolling-origin backtest with rule mining; writes a counts-only JSON report",
+     )
++    mine = trial_commands.add_parser(
++        "mine", help="mine rule candidates from a corpus; writes a candidate file"
++    )
+     if trial_options:
+         from autobook.pipeline import trial  # noqa: PLC0415 - see `main`
+ 
+         trial.add_backtest_arguments(backtest)
++        trial.add_mine_arguments(mine)
++    _add_rules_parser(commands)
+     return parser
+ 
+ 
++def _add_rules_parser(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
++    rules_command = commands.add_parser("rules", help="tooling over the user's rules file")
++    rules_commands = rules_command.add_subparsers(dest="rules_command", required=True)
++    accept = rules_commands.add_parser(
++        "accept",
++        help=(
++            "record a candidate file's decisions; appends to the rules file and writes"
++            " staging, never the ledger"
++        ),
++    )
++    accept.add_argument(
++        "--from",
++        dest="candidate_file",
++        required=True,
++        type=Path,
++        metavar="FILE",
++        help="the saved candidate file of `trial mine`",
++    )
++    accept.add_argument("--coa", required=True, type=Path, help="a `coa` contract file")
++    accept.add_argument(
++        "--rules",
++        type=Path,
++        help="the rules file (default: rules.toml in the user config directory)",
++    )
++    accept.add_argument(
++        "--check", action="store_true", help="parse and validate only; record nothing"
++    )
++
++
+ def _fail(message: str, code: int = _EXIT_USAGE) -> int:
+     # AttributeError: started with standard error closed, sys.stderr is None. OSError,
+     # ValueError: its file is gone, or it was closed. The exit code is still returned.
+@@ -515,6 +556,49 @@ def _decided(data: bytes, coa: CoaContract, *, check: bool) -> list[str]:
+         store.close()
+ 
+ 
++# --- rules accept ---------------------------------------------------------------------
++
++
++def _rules_accept(args: argparse.Namespace) -> int:  # noqa: PLR0911 - one per refusal
++    # They load numpy and scikit-learn: see `main`.
++    from autobook.pipeline import rule_candidates, rules  # noqa: PLC0415
++
++    # The first step, as `decide`'s: an `a` in this file is an approval too, so a file
++    # that is not private is refused before anything else is opened.
++    try:
++        handed = handback.check(args.candidate_file)
++    except handback.RefusedError as exc:
++        return _refused_candidates(exc)
++    except FileNotFoundError as exc:
++        return _fail(f"cannot read the candidate file: {exc.strerror or 'an I/O error'}")
++    with handed:
++        try:
++            coa = coa_from_json(args.coa.read_text(encoding="utf-8"))
++        except (OSError, UnicodeDecodeError, ContractError) as exc:
++            # A contract's error quotes the value it refuses, an account among them.
++            return _fail(f"cannot read the coa: {type(exc).__name__}")
++        try:
++            data = handback.read(handed, review_parser.MAX_FILE_BYTES + 1)
++            path = rules.default_path() if args.rules is None else args.rules
++            rule_candidates.accept(data, coa, path, check=args.check)
++        except handback.RefusedError as exc:
++            return _refused_candidates(exc)
++        except rule_candidates.CandidateFileError as exc:
++            return _fail(str(exc), _EXIT_REVIEW_FILE)
++        except (rules.RulesError, staging.StoreError) as exc:
++            return _fail(str(exc))
++        except sqlite3.Error:
++            return _fail("the staging store failed; nothing was recorded")
++    return 0
++
++
++def _refused_candidates(exc: handback.RefusedError) -> int:
++    return _fail(
++        f"the candidate file is refused: {exc.reason}; nothing was recorded",
++        _EXIT_REVIEW_FILE,
++    )
++
++
+ # --- shared ---------------------------------------------------------------------------
+ 
+ 
+@@ -748,15 +832,16 @@ def _write_all(stream: BinaryIO, data: bytes) -> None:
+         view = view[written:]
+ 
+ 
+-def main(argv: Sequence[str] | None = None) -> int:
++def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0911 - one per command
+     """Run the command line and return the exit code.
+ 
+     0 on success, 1 when ``review-file`` finds no pending row, 2 on a usage,
+-    configuration, staging or ledger-load failure (for ``trial backtest``, a refusal,
+-    with no report written), 3 when ``propose`` is refused for a
++    configuration, staging or ledger-load failure (for ``trial``, a refusal, with no
++    file written; for ``rules accept``, a store in use or a rules file that cannot be
++    read, added to, or changed meanwhile), 3 when ``propose`` is refused for a
+     changed periodless setting or ``decide`` for a review file that is not of a current
+-    review, 5 when ``decide`` cannot parse the review file or refuses it as not private,
+-    7 when ``propose`` rejected a statement, 130 when interrupted (Ctrl-C,
++    review, 5 when ``decide`` or ``rules accept`` cannot parse its file or refuses it as
++    not private, 7 when ``propose`` rejected a statement, 130 when interrupted (Ctrl-C,
+     :func:`_interrupted`).
+     Arguments argparse refuses raise ``SystemExit(2)``. For ``export``, ``propose``,
+     ``review-file`` and ``decide``, descriptor 1 is left pointing at standard error, or at
+@@ -776,6 +861,8 @@ def main(argv: Sequence[str] | None = None) -> int:
+             return _review_file()
+         if args.command == "decide":
+             return _decide(args)
++        if args.command == "rules":
++            return _rules_accept(args)
+         if args.command == "trial":
+             from autobook.pipeline import trial  # noqa: PLC0415 - see above
+ 
+diff --git a/src/autobook/pipeline/handback.py b/src/autobook/pipeline/handback.py
+index 6852a51..839521a 100644
+--- a/src/autobook/pipeline/handback.py
++++ b/src/autobook/pipeline/handback.py
+@@ -1,5 +1,8 @@
+ """The check of the review file handed back (proposal 0005 section 12).
+ 
++``rules accept`` checks its candidate file the same way, since marking a line ``a`` there
++is an approval too (:mod:`autobook.pipeline.rule_candidates`).
++
+ Saving the review file is the approval, so ``decide`` believes only bytes that were, from
+ the first check to the end of the read, in a regular file owned by the user running
+ Autobook, with no group, other or ACL access, on a local file system whose permissions the
+@@ -49,6 +52,7 @@ class RefusedError(Exception):
+     """The file is not one Autobook believes; the text names why, never its content."""
+ 
+     def __init__(self, reason: str) -> None:
++        self.reason = reason  # for a caller whose file is not a review file
+         super().__init__(f"the review file is refused: {reason}; nothing was recorded")
+ 
+ 
+diff --git a/src/autobook/pipeline/mining.py b/src/autobook/pipeline/mining.py
+index f3717fa..fc6d366 100644
+--- a/src/autobook/pipeline/mining.py
++++ b/src/autobook/pipeline/mining.py
+@@ -6,8 +6,9 @@ and 18.1; `docs/design/architecture/05-building-block-view.md`.
+ A library, with no command line: :func:`mine` turns the rows of a history into rule
+ **candidates**, and :func:`apply_candidates` says what a set of candidates decides for one
+ row. The rolling-origin backtest (:func:`autobook.pipeline.trial.backtest`) mines at every
+-origin month and applies the candidates to that month; ``trial mine`` (#179) will call
+-:func:`mine` for a candidate file. Nothing here writes anything or reads a file.
++origin month and applies the candidates to that month; ``trial mine`` calls :func:`mine`
++for a candidate file (:mod:`autobook.pipeline.rule_candidates`). Nothing here writes
++anything or reads a file.
+ 
+ Two tiers are mined, with no model:
+ 
+diff --git a/src/autobook/pipeline/rule_candidates.py b/src/autobook/pipeline/rule_candidates.py
+new file mode 100644
+index 0000000..b5ecdcd
+--- /dev/null
++++ b/src/autobook/pipeline/rule_candidates.py
+@@ -0,0 +1,578 @@
++"""The candidate file of the mined rules, and ``rules accept`` — ch.5 section 5.2.
++
++Design: proposal 0004 section 4 (candidate file, ``auto``, privacy) and R2; proposal 0005
++section 4.2 (``autobook trial mine``, ``autobook rules accept``).
++
++``trial mine`` writes what :func:`autobook.pipeline.mining.mine` found, one line per
++candidate (:func:`render`). The user marks a line ``a`` or ``x`` and ``rules accept`` reads
++the file back (:func:`parse`, :func:`accept`): an accepted candidate is **appended** to the
++user's rules file with its held-out numbers, a rejected one is recorded in staging, so that
++it is not offered again while those numbers stand (:func:`offered`). This is the only way a
++mined rule reaches the rules file.
++
++**The file** is UTF-8 text in the review file's idiom. Line 1 is the header with the cutoff
++and the two bars; a line that starts with ``#`` is a comment; every other line that is not
++blank is a candidate, its columns separated by spaces::
++
++    id status tier match target coverage precision correct source sign mined check
++
++Only ``status`` (``a``, ``x`` or ``?``) and ``target`` may be edited. ``check`` covers the
++header's cutoff and bars and every other column but the ID, which is the hash of the mined
++rule itself (:func:`candidate_id`) and so is checked by computing it again. Both are
++guards against a slip of the editor, not signatures.
++
++**A refusal is of the whole file**, names a line number and a fixed reason, never a token,
++a creditor ID or an account, and writes nothing.
++
++Pipeline module: must never import `beancount`.
++"""
++
++from __future__ import annotations
++
++import contextlib
++import datetime
++import fcntl
++import hashlib
++import json
++import os
++import re
++import stat
++import unicodedata
++from collections.abc import Collection, Mapping, Sequence
++from dataclasses import dataclass, field
++from fractions import Fraction
++from pathlib import Path
++from typing import Final, Literal
++
++from autobook import staging
++from autobook.contracts import CoaContract, Sign
++from autobook.pipeline import review_parser, rules
++from autobook.pipeline.mining import Candidate
++
++# What a column may show, as the review file judges it, so that the two cannot drift.
++from autobook.pipeline.review_file import _UNSHOWABLE, _column
++
++__all__ = [
++    "Bars",
++    "CandidateError",
++    "CandidateFile",
++    "CandidateFileError",
++    "CandidateLine",
++    "accept",
++    "candidate_id",
++    "offered",
++    "parse",
++    "parse_bars",
++    "render",
++    "rule_id",
++]
++
++_Account = tuple[str, ...]
++Status = Literal["a", "x", "?"]
++
++_FORMAT: Final = "autobook-candidates"
++_VERSION: Final = 1
++_DIGITS: Final = 16  # of the candidate ID and of a line's check value, in hex
++_STATUSES: Final[dict[str, Status]] = {"a": "a", "x": "x", "?": "?"}
++_TIERS: Final[dict[str, Literal[1, 4]]] = {"1": 1, "4": 4}
++_SIGNS: Final[dict[str, Sign]] = {"out": "out", "in": "in"}
++# A disagreeing row's token is cut to this in its comment, well under a line's limit.
++_SHOWN_TOKEN: Final = 500
++
++_PRECISION: Final = re.compile(r"[0-9](\.[0-9]{1,12})?|\.[0-9]{1,12}")
++_COUNT: Final = re.compile(r"[0-9]{1,9}")
++_DATE: Final = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
++_HEADER: Final = re.compile(
++    rf"# {_FORMAT} {_VERSION} cutoff=(\S+) min-precision=(\S+) min-held-out=(\S+)"
++)
++# id status tier "match" target coverage precision correct source sign mined check
++_LINE: Final = re.compile(r'(\S+) +(\S+) +(\S+) +("(?:[^"\\]|\\.)*")' + r" +(\S+)" * 8 + " *")
++
++_HELP: Final = (
++    "# Set a line's status: a accepts it, x rejects it, ? decides nothing. Edit only the\n"
++    "# status and the target. A rule with a target you changed is not pre-marked.\n"
++    "# id status tier match target coverage precision correct source sign mined check\n"
++)
++
++
++class CandidateError(ValueError):
++    """A setting of ``trial mine`` was refused, or a candidate file cannot be written; the
++    text names a field, never its value."""
++
++
++class CandidateFileError(ValueError):
++    """The candidate file is refused whole (exit 5): a line number and a fixed reason."""
++
++    def __init__(self, reason: str, line: int) -> None:
++        self.line = line
++        super().__init__(f"candidate file line {line}: {reason}; nothing was recorded")
++
++
++@dataclass(frozen=True)
++class Bars:
++    """What a rule's held-out score must reach for the rule to be ``auto = true``:
++    ``min_precision`` as it was written, and ``min_held_out`` rows, at least 1."""
++
++    min_precision: str
++    min_held_out: int
++
++    def met(self, coverage: int, correct: int) -> bool:
++        """In exact arithmetic. A candidate with no held-out row is unproven: never."""
++        if coverage < self.min_held_out:
++            return False
++        return Fraction(correct, coverage) >= Fraction(self.min_precision)
++
++
++def parse_bars(min_precision: str, min_held_out: str) -> Bars:
++    """The bars as given, or :class:`CandidateError` naming the field."""
++    if _PRECISION.fullmatch(min_precision) is None or Fraction(min_precision) > 1:
++        raise CandidateError("min_precision: not a decimal from 0 to 1")
++    if _COUNT.fullmatch(min_held_out) is None or int(min_held_out) < 1:
++        raise CandidateError("min_held_out: not a whole number of rows, at least 1")
++    return Bars(min_precision, int(min_held_out))
++
++
++def candidate_id(
++    tier: int, source: _Account, sign: str, key: str, destination: _Account
++) -> str:
++    """The same in every run for the same mined rule: a hash of its tier, source account,
++    sign, key and **mined** destination, so it holds none of them in clear."""
++    return _digest([tier, list(source), sign, key, list(destination)])
++
++
++def rule_id(candidate: str) -> str:
++    """The ID the rule of the candidate ``candidate`` has in the rules file."""
++    return f"mined-{candidate}"
++
++
++def _digest(value: object) -> str:
++    text = json.dumps(value)  # ASCII, escapes and all
++    return hashlib.sha256(text.encode("ascii")).hexdigest()[:_DIGITS]
++
++
++def _id_of(candidate: Candidate) -> str:
++    return candidate_id(
++        candidate.tier,
++        candidate.source_account,
++        candidate.sign,
++        candidate.key,
++        candidate.destination,
++    )
++
++
++def offered(
++    candidates: Sequence[Candidate],
++    *,
++    rule_ids: Collection[str],
++    rejections: Mapping[str, tuple[int, int]],
++) -> list[Candidate]:
++    """The candidates to put before the user, those with most held-out rows first.
++
++    Left out: one whose rule ID is among ``rule_ids``, the rules file's, and one that was
++    rejected (``rejections``, by candidate ID) at the held-out coverage and correct count
++    it still has.
++    """
++    kept = [
++        c
++        for c in candidates
++        if rule_id(_id_of(c)) not in rule_ids
++        and rejections.get(_id_of(c)) != (c.held_out_coverage, c.held_out_correct)
++    ]
++    return sorted(kept, key=lambda c: -c.held_out_coverage)  # stable: mine's order within
++
++
++# --- writing the file ---------------------------------------------------------------------
++
++
++def _quoted(text: str) -> str:
++    """``text`` as a JSON string, a character that would not show written as an escape."""
++    return "".join(
++        json.dumps(c)[1:-1] if unicodedata.category(c) in _UNSHOWABLE else c
++        for c in json.dumps(text, ensure_ascii=False)
++    )
++
++
++def _account_column(account: _Account) -> str:
++    text = ":".join(account)
++    if _column(text) != text or any(not part or ":" in part for part in account):
++        raise CandidateError("an account cannot be written as a column of the candidate file")
++    return text
++
++
++def _precision(coverage: int, correct: int) -> str:
++    """Four decimals, rounded down, so that only a flawless score reads 1.0000; ``-`` for
++    an unproven candidate."""
++    if not coverage:
++        return "-"
++    units, fraction = divmod(correct * 10_000 // coverage, 10_000)
++    return f"{units}.{fraction:04d}"
++
++
++def _check(header: Sequence[str], columns: Sequence[str]) -> str:
++    """The check value of a line: over the header's cutoff and bars and the line's tier,
++    match, coverage, precision, correct count, source, sign and mined destination, each as
++    written."""
++    return _digest([_FORMAT, _VERSION, *header, *columns])
++
++
++def render(candidates: Sequence[Candidate], *, cutoff: datetime.date, bars: Bars) -> bytes:
++    """The candidate file of ``candidates``, in their order, every status ``?``; each
++    held-out row that disagrees is a comment under its candidate.
++
++    Raises :class:`CandidateError` if :func:`parse` would not read it back.
++    """
++    header = (cutoff.isoformat(), bars.min_precision, str(bars.min_held_out))
++    table: list[list[str]] = []
++    for c in candidates:
++        tier, match = str(c.tier), _quoted(c.key)
++        coverage, correct = str(c.held_out_coverage), str(c.held_out_correct)
++        precision = _precision(c.held_out_coverage, c.held_out_correct)
++        source = _account_column(c.source_account)
++        mined = _account_column(c.destination)
++        check = _check(
++            header, (tier, match, coverage, precision, correct, source, c.sign, mined)
++        )
++        row = [_id_of(c), "?", tier, match, mined, coverage, precision, correct]
++        table.append([*row, source, c.sign, mined, check])
++    widths = [max(map(len, column)) for column in zip(*table, strict=True)]
++    lines = [
++        f"# {_FORMAT} {_VERSION} cutoff={header[0]} min-precision={header[1]}"
++        f" min-held-out={header[2]}\n",
++        _HELP,
++    ]
++    for c, row in zip(candidates, table, strict=True):
++        lines.append(" ".join(v.ljust(w) for v, w in zip(row, widths, strict=True)) + "\n")
++        lines.extend(
++            f"#     disagrees {r.post_date.isoformat()}"
++            f" {_column(':'.join(r.destination_account))} {_quoted(r.token[:_SHOWN_TOKEN])}\n"
++            for r in c.held_out_disagreeing
++        )
++    try:
++        data = "".join(lines).encode("utf-8")
++        parse(data)  # what is written can be read back: size and line limits included
++    except (UnicodeEncodeError, CandidateFileError):
++        raise CandidateError(
++            "the candidate file would not be read back by `rules accept` (too large, or a"
++            " line too long)"
++        ) from None
++    return data
++
++
++# --- reading it back ----------------------------------------------------------------------
++
++
++@dataclass(frozen=True)
++class CandidateLine:
++    """One candidate as the saved file holds it. ``target`` is the user's; everything
++    else is what ``trial mine`` measured. ``number`` is the line's."""
++
++    number: int
++    candidate: str
++    status: Status
++    tier: Literal[1, 4]
++    key: str = field(repr=False)
++    target: _Account = field(repr=False)
++    coverage: int
++    correct: int
++    source: _Account = field(repr=False)
++    sign: Sign
++    mined: _Account = field(repr=False)
++
++
++@dataclass(frozen=True)
++class CandidateFile:
++    cutoff: datetime.date
++    bars: Bars
++    lines: tuple[CandidateLine, ...]
++
++
++def parse(data: bytes) -> CandidateFile:
++    """The saved file ``data``, or :class:`CandidateFileError` at its first bad line.
++
++    Strict: the framing limits are the review file's; a candidate is taken by its ID,
++    never by its position; an ID twice, an unknown status, a changed measured column, bar
++    or cutoff, or an ID that is not the line's own refuses the file.
++    """
++    try:
++        text = review_parser._decode(data)  # the framing limits, the review file's
++    except review_parser.ReviewFileError as exc:
++        raise CandidateFileError(exc.reason, exc.line or 1) from None
++    header = _HEADER.fullmatch(text[0]) if text else None
++    if header is None:
++        raise CandidateFileError("not the header of a candidate file", 1)
++    cutoff_text, precision_text, held_out_text = header.groups()
++    try:
++        if _DATE.fullmatch(cutoff_text) is None:
++            raise ValueError
++        cutoff = datetime.date.fromisoformat(cutoff_text)
++        bars = parse_bars(precision_text, held_out_text)
++    except ValueError:
++        raise CandidateFileError("the header's cutoff or bars are malformed", 1) from None
++    lines: list[CandidateLine] = []
++    seen: set[str] = set()
++    for number, line in enumerate(text[1:], 2):
++        if line.startswith("#") or not line.strip():
++            continue
++        found = _parse_line(line, number, header.groups(), seen)
++        seen.add(found.candidate)
++        lines.append(found)
++    return CandidateFile(cutoff, bars, tuple(lines))
++
++
++def _parse_line(
++    line: str, number: int, header: Sequence[str], seen: Collection[str]
++) -> CandidateLine:
++    columns = _LINE.fullmatch(line)
++    if columns is None:
++        raise CandidateFileError("not a candidate line: a column is missing", number)
++    (
++        cid,
++        status,
++        tier,
++        match,
++        target,
++        coverage,
++        precision,
++        correct,
++        source,
++        sign,
++        mined,
++        check,
++    ) = columns.groups()
++    if status not in _STATUSES:
++        raise CandidateFileError("unknown status", number)
++    if cid in seen:
++        raise CandidateFileError("the ID occurs twice", number)
++    measured = (tier, match, coverage, precision, correct, source, sign, mined)
++    if check != _check(header, measured):
++        raise CandidateFileError(
++            "a measured column, a bar or the cutoff was changed (only the status and the"
++            " target may be edited)",
++            number,
++        )
++    try:
++        key = json.loads(match)
++        key.encode("utf-8")  # no lone surrogate: it goes into the rules file
++        found = CandidateLine(
++            number,
++            cid,
++            _STATUSES[status],
++            _TIERS[tier],
++            key,
++            tuple(target.split(":")),
++            int(coverage),
++            int(correct),
++            tuple(source.split(":")),
++            _SIGNS[sign],
++            tuple(mined.split(":")),
++        )
++    except (ValueError, KeyError):
++        raise CandidateFileError("a malformed column", number) from None
++    if cid != candidate_id(found.tier, found.source, found.sign, key, found.mined):
++        raise CandidateFileError("unknown ID", number)
++    return found
++
++
++# --- accepting ----------------------------------------------------------------------------
++
++
++def accept(data: bytes, coa: CoaContract, rules_path: Path, *, check: bool) -> None:
++    """Record the decisions of the saved candidate file ``data``: append each ``a``
++    candidate to the rules file at ``rules_path`` and record it and each ``x`` one in
++    staging, all or nothing. With ``check``, validate and record nothing.
++
++    Every refusal of the file comes before staging is opened. The records and the append
++    are one staging transaction (the stopgap of `decide` until the writer lock of #38):
++    the append is one write, made after the records and only if the rules file still holds
++    the bytes that were checked, and it is taken back if the commit fails.
++
++    Raises :class:`CandidateFileError` for the file, :class:`rules.RulesError` for the
++    rules file and :class:`staging.StoreError` or ``sqlite3.Error`` for the store.
++    """
++    saved = parse(data)
++    _check_targets(saved, coa, datetime.date.today())
++    accepted = [line for line in saved.lines if line.status == "a"]
++    rejected = [line for line in saved.lines if line.status == "x"]
++    before = added = b""
++    if accepted:
++        before = _read_rules(rules_path)
++        added = _additions(before, saved, accepted)
++    records = not check and bool(accepted or rejected)
++    store = staging.open_as_is(create=records)
++    if store is None:
++        return
++    appender: _Appender | None = None
++    try:
++        with store.transaction():
++            if not records:
++                return
++            store.upgrade()
++            for line in rejected:
++                store.record_rejection(line.candidate, line.coverage, line.correct)
++            for line in accepted:
++                store.record_acceptance(
++                    rule_id(line.candidate),
++                    line.candidate,
++                    held_out=(line.coverage, line.correct),
++                    bars=(saved.bars.min_precision, saved.bars.min_held_out),
++                    mined_cutoff=saved.cutoff,
++                )
++            if accepted:
++                appender = _Appender(rules_path)
++                appender.append(before, added)
++    except BaseException:
++        if appender is not None:
++            appender.take_back()  # nothing was committed, so nothing stays appended
++        raise
++    finally:
++        if appender is not None:
++            appender.close()
++        store.close()
++
++
++def _check_targets(saved: CandidateFile, coa: CoaContract, today: datetime.date) -> None:
++    """A target the user changed, and the target of every accepted line, is an account of
++    ``coa`` that is open today and is not the source account (a rule that books a line
++    back to its source would hide the movement)."""
++    still_open = {
++        a.path
++        for a in coa.accounts
++        if a.open <= today and (a.close is None or today <= a.close)
++    }
++    for line in saved.lines:
++        if line.target == line.mined and line.status != "a":
++            continue
++        if line.target == line.source:
++            raise CandidateFileError("the target is the source account", line.number)
++        if line.target not in still_open:
++            raise CandidateFileError("the target is not an open account", line.number)
++
++
++def _read_rules(path: Path) -> bytes:
++    """The bytes of the rules file. It is never made here: a mistyped ``--rules`` would
++    make a file that nothing loads."""
++    if not os.path.lexists(path):
++        raise rules.RulesError(
++            "there is no rules file to add to: make one that holds `version = 1`, mode"
++            " 0600; nothing was recorded"
++        )
++    return rules.read_content(path)
++
++
++def _additions(before: bytes, saved: CandidateFile, accepted: list[CandidateLine]) -> bytes:
++    """What to append to the rules file ``before`` for the ``accepted`` lines."""
++    held = {rule.id for rule in rules.loads(before).rules}
++    for line in accepted:
++        if rule_id(line.candidate) in held:
++            raise CandidateFileError(
++                "the rules file already holds a rule with this candidate's ID", line.number
++            )
++    text = "".join(_rule_text(line, saved.cutoff, saved.bars) for line in accepted)
++    start = "" if not before or before.endswith(b"\n") else "\n"
++    added = (start + text).encode("utf-8")
++    try:
++        rules.loads(before + added)
++    except rules.RulesError:
++        raise rules.RulesError(
++            "the rules file cannot take a rule at its end (are its rules written as"
++            " [[rule]] tables?); nothing was recorded"
++        ) from None
++    return added
++
++
++def _toml(text: str) -> str:
++    """``text`` as a TOML basic string: JSON's escapes are TOML's, DEL aside."""
++    return json.dumps(text, ensure_ascii=False).replace("\x7f", "\\u007f")
++
++
++def _rule_text(line: CandidateLine, cutoff: datetime.date, bars: Bars) -> str:
++    """The ``[[rule]]`` table of an accepted line.
++
++    The held-out score measured the mined destination. A rule with another target has no
++    score, so it carries none and is not pre-marked.
++    """
++    as_mined = line.target == line.mined
++    auto = as_mined and bars.met(line.coverage, line.correct)
++    match = "creditor_id" if line.tier == 1 else "pattern"
++    text = [
++        "",
++        "[[rule]]",
++        f"id = {_toml(rule_id(line.candidate))}",
++        f"source = {_toml(':'.join(line.source))}",
++        f"sign = {_toml(line.sign)}",
++        f"match = {{ {match} = {_toml(line.key)} }}",
++        f"target = {_toml(':'.join(line.target))}",
++        f"auto = {'true' if auto else 'false'}",
++        'created-by = "mined"',
++        f"mined_cutoff = {cutoff.isoformat()}",
++    ]
++    if as_mined:
++        text.append(f"held_out = {{ coverage = {line.coverage}, correct = {line.correct} }}")
++    return "\n".join(text) + "\n"
++
++
++class _Appender:
++    """One append to the rules file, which can be taken back until the records of it are
++    committed. The user's bytes are never written again, renamed or exchanged."""
++
++    def __init__(self, path: Path) -> None:
++        self._before = 0
++        self._written = 0
++        try:
++            # O_NONBLOCK: a FIFO put there cannot block.
++            descriptor = os.open(path, os.O_RDWR | os.O_APPEND | os.O_NONBLOCK)
++            if descriptor <= 2:  # noqa: PLR2004 - started with a standard descriptor closed
++                lowest = descriptor
++                try:
++                    descriptor = fcntl.fcntl(lowest, fcntl.F_DUPFD_CLOEXEC, 3)
++                finally:
++                    os.close(lowest)
++        except OSError as exc:
++            raise _unwritable(exc) from None
++        self._descriptor = descriptor
++
++    def append(self, before: bytes, added: bytes) -> None:
++        """Write ``added`` in one call, if the file is private and still holds ``before``."""
++        try:
++            info = os.fstat(self._descriptor)
++            if (
++                not stat.S_ISREG(info.st_mode)
++                or info.st_uid != os.getuid()
++                or stat.S_IMODE(info.st_mode) & 0o077
++            ):
++                raise rules.RulesError(
++                    "the rules file is not a private regular file of yours; nothing was"
++                    " recorded"
++                )
++            with os.fdopen(self._descriptor, "rb", closefd=False) as file:
++                now = file.read()
++            if hashlib.sha256(now).digest() != hashlib.sha256(before).digest():
++                raise rules.RulesError(
++                    "the rules file changed while it was being added to; nothing was recorded"
++                )
++            self._before = len(before)
++            self._written = os.write(self._descriptor, added)
++            if self._written != len(added):
++                raise rules.RulesError(
++                    "the rules file could not be written whole; nothing was recorded"
++                )
++            os.fsync(self._descriptor)
++        except OSError as exc:
++            raise _unwritable(exc) from None
++
++    def take_back(self) -> None:
++        """Cut off what was appended, unless something else has been written since."""
++        with contextlib.suppress(OSError):
++            size = os.fstat(self._descriptor).st_size
++            if self._written and size == self._before + self._written:
++                os.ftruncate(self._descriptor, self._before)
++                os.fsync(self._descriptor)
++
++    def close(self) -> None:
++        os.close(self._descriptor)
++
++
++def _unwritable(exc: OSError) -> rules.RulesError:
++    return rules.RulesError(
++        f"cannot write the rules file: {exc.strerror or 'an I/O error'}; nothing was recorded"
++    )
+diff --git a/src/autobook/pipeline/rules.py b/src/autobook/pipeline/rules.py
+index 05f139c..4b84d5a 100644
+--- a/src/autobook/pipeline/rules.py
++++ b/src/autobook/pipeline/rules.py
+@@ -237,10 +237,12 @@ class Rule:
+ 
+ @dataclass(frozen=True)
+ class Rules:
+-    """A loaded rules file: the rules in file order, and the ambiguity flags' matcher."""
++    """A loaded rules file: the rules in file order, the ambiguity flags' matcher and
++    their words, for :func:`autobook.pipeline.mining.mine`."""
+ 
+     rules: tuple[Rule, ...]
+     flags: RulePattern
++    flag_words: tuple[str, ...] = field(default=(), repr=False)
+ 
+ 
+ # --- loading --------------------------------------------------------------------------
+@@ -269,8 +271,24 @@ def load(
+     A rule's accounts are not checked against the chart of accounts here: an account that
+     is missing or closed queues the rows the rule would decide (ch.6 section 6.3).
+     """
+-    path = default_path() if path is None else path
+-    return _rules(_parse(_read_private(path, owner_of)))
++    return loads(read_content(path, owner_of=owner_of))
++
++
++def read_content(
++    path: Path | None = None,
++    *,
++    owner_of: Callable[[os.stat_result], int] = _file_owner,
++) -> bytes:
++    """The bytes of the rules file at ``path`` (:func:`default_path` if None), checked to
++    be a private regular file of the user as :func:`load` checks it; :func:`loads` reads
++    them. For a caller that must see later whether the file changed."""
++    return _read_private(default_path() if path is None else path, owner_of)
++
++
++def loads(content: bytes) -> Rules:
++    """The rules that ``content``, the bytes of a rules file, holds; raises
++    :class:`RulesError` as :func:`load` does."""
++    return _rules(_parse(content))
+ 
+ 
+ def _read_private(path: Path, owner_of: Callable[[os.stat_result], int]) -> bytes:
+@@ -334,7 +352,7 @@ def _rules(document: dict[str, Any]) -> Rules:
+             )
+         positions[rule.id] = position
+         rules.append(rule)
+-    return Rules(tuple(rules), flags)
++    return Rules(tuple(rules), flags, tuple(document.get("ambiguity_flags", [])))
+ 
+ 
+ def _flags(value: object) -> RulePattern:
+diff --git a/src/autobook/pipeline/trial.py b/src/autobook/pipeline/trial.py
+index 4df11a0..17f0eec 100644
+--- a/src/autobook/pipeline/trial.py
++++ b/src/autobook/pipeline/trial.py
+@@ -12,6 +12,12 @@ This module holds the **rolling-origin backtest**, the **linkage backtest** (pro
+ ``--currency``, ``--before-days``, ``--after-days``, ``--paperless-url``, ``--bill-type``,
+ ``--credit-note-type`` and ``--total-field``.
+ 
++It also holds ``autobook trial mine``: the options of ``trial backtest``, plus ``--rules``,
++``--min-precision``, ``--min-held-out`` and ``--cutoff``. It mines rule candidates from the
++whole corpus and writes them to ``--out`` (:mod:`autobook.pipeline.rule_candidates`),
++leaving out those the rules file already holds and those rejected in staging at the same
++held-out numbers. It reads the rules file and staging and writes ``--out`` alone.
++
+ For every calendar month m after the first, the rows dated before the first day of m
+ are the history, and month m is the test set. Nothing dated in m or later enters m's
+ index, its token-Bayes counts or the rules mined for it, so no row's own future votes for
+@@ -54,6 +60,7 @@ import json
+ import math
+ import os
+ import re
++import sqlite3
+ import stat
+ import sys
+ import tempfile
+@@ -61,8 +68,9 @@ from collections import Counter
+ from collections.abc import Callable, Collection, Iterable, Sequence
+ from dataclasses import dataclass, field
+ from pathlib import Path
+-from typing import Any, Final, TextIO, TypeVar
++from typing import Any, BinaryIO, Final, TypeVar
+ 
++from autobook import staging
+ from autobook.contracts import (
+     COA_NAME,
+     CORPUS_NAME,
+@@ -72,7 +80,7 @@ from autobook.contracts import (
+     coa_from_json,
+     corpus_from_json,
+ )
+-from autobook.pipeline import mining, paperless
++from autobook.pipeline import mining, paperless, rule_candidates, rules
+ from autobook.pipeline.bill_matcher import (
+     BankRow,
+     BillMatchError,
+@@ -96,6 +104,7 @@ __all__ = [
+     "SWEEP_DISTANCES",
+     "SWEEP_MARGINS",
+     "add_backtest_arguments",
++    "add_mine_arguments",
+     "backtest",
+     "linkage",
+     "main",
+@@ -851,12 +860,14 @@ def run_trial() -> None:
+ # --- command line -----------------------------------------------------------------
+ 
+ 
+-def add_backtest_arguments(parser: argparse.ArgumentParser) -> None:
++def add_backtest_arguments(
++    parser: argparse.ArgumentParser, *, out_help: str = "where to write the report"
++) -> None:
+     """The options of the backtest command, for ``python -m autobook.pipeline.trial`` and
+     for ``autobook trial backtest`` alike: both build their run from :func:`_run_backtest`."""
+     parser.add_argument("--corpus", required=True, type=Path, help="a `corpus` contract file")
+     parser.add_argument("--coa", required=True, type=Path, help="a `coa` contract file")
+-    parser.add_argument("--out", required=True, type=Path, help="where to write the report")
++    parser.add_argument("--out", required=True, type=Path, help=out_help)
+     # No `type=` on the numbers: argparse's refusal would quote the value.
+     parser.add_argument("--max-distance", required=True, help="distance gate")
+     parser.add_argument("--min-margin", required=True, help="margin gate")
+@@ -885,6 +896,27 @@ def add_backtest_arguments(parser: argparse.ArgumentParser) -> None:
+     )
+ 
+ 
++def add_mine_arguments(parser: argparse.ArgumentParser) -> None:
++    """The options of ``autobook trial mine``: those of the backtest, and its own."""
++    add_backtest_arguments(parser, out_help="where to write the candidate file")
++    parser.add_argument(
++        "--rules",
++        type=Path,
++        help="the rules file (default: rules.toml in the user config directory)",
++    )
++    # No default: the bars are the user's to set. Text, as the gates above.
++    parser.add_argument(
++        "--min-precision", required=True, help="held-out precision a pre-marked rule needs"
++    )
++    parser.add_argument(
++        "--min-held-out", required=True, help="held-out rows a pre-marked rule needs"
++    )
++    parser.add_argument(
++        "--cutoff",
++        help="first day of the held-out period (default: twelve months before the newest row)",
++    )
++
++
+ def _parser() -> argparse.ArgumentParser:
+     parser = argparse.ArgumentParser(
+         prog="python -m autobook.pipeline.trial", description="Trial tooling (scenario 1)."
+@@ -943,7 +975,7 @@ _FIELD: Final = re.compile(r"(?P<root>[A-Za-z_]+)(?:\[\d+\])*(?:\.[A-Za-z_]+(?:\
+ _THRESHOLDS: Final = frozenset({"max_distance", "min_margin"})
+ 
+ # Where the mining library's refusal of a `backtest` setting can be located.
+-_MINING: Final = frozenset({"clearing_accounts", "ambiguity_flags", CORPUS_NAME})
++_MINING: Final = frozenset({"clearing_accounts", "ambiguity_flags", "rows", CORPUS_NAME})
+ 
+ # An account path as the ledger writes it (`Assets:Bank`), and as `autobook export` does.
+ _SEPARATOR: Final = ":"
+@@ -1013,22 +1045,27 @@ class _ReportFile:
+ 
+     def __init__(self, out: Path) -> None:
+         self._out = out
+-        self._new: tuple[TextIO, str] | None = None
++        self._new: tuple[BinaryIO, str] | None = None
+ 
+-    def reserve(self) -> tuple[TextIO, str]:
++    def reserve(self) -> tuple[BinaryIO, str]:
+         """Make the new file now (once), so a directory that cannot take it fails here."""
+         if self._new is None:
+             descriptor, name = tempfile.mkstemp(
+                 dir=self._out.parent, prefix=".report-", suffix=".tmp"
+             )
+-            self._new = (open(descriptor, "w", encoding="utf-8"), name)  # noqa: SIM115
++            self._new = (open(descriptor, "wb"), name)  # noqa: SIM115
+         return self._new
+ 
+-    def write(self, report: dict[str, Any]) -> None:
+-        text = json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
++    def write(self, report: dict[str, Any] | bytes) -> None:
++        """Write a report as JSON, or the bytes given as they are."""
++        if isinstance(report, bytes):
++            data = report
++        else:
++            text = json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
++            data = text.encode("utf-8")
+         stream, name = self.reserve()
+         with stream:
+-            stream.write(text)
++            stream.write(data)
+             stream.flush()
+             os.fsync(stream.fileno())
+         os.replace(name, self._out)
+@@ -1105,6 +1142,64 @@ def _run_backtest(
+     )
+ 
+ 
++def _held_rule_ids_and_flags(path: Path | None) -> tuple[set[str], tuple[str, ...]]:
++    """The IDs and the ambiguity flags of the rules file. A default rules file that is not
++    there holds none; one named with ``--rules`` must be readable."""
++    try:
++        loaded = rules.load(path)
++    except rules.RulesError:
++        if path is None and not os.path.lexists(rules.default_path()):
++            return set(), ()
++        raise
++    return {rule.id for rule in loaded.rules}, loaded.flag_words
++
++
++def _rejections() -> dict[str, tuple[int, int]]:
++    """The rejected candidates of the staging store, which is left as it is."""
++    store = staging.open_current()
++    if store is None:
++        return {}
++    try:
++        return store.rule_rejections()
++    finally:
++        store.close()
++
++
++def _run_mine(
++    args: argparse.Namespace,
++    corpus: CorpusContract,
++    normaliser: Normaliser,
++    report_file: _ReportFile,
++) -> bytes:
++    """The candidate file of ``trial mine``. Every setting is checked before it is mined."""
++    bars = rule_candidates.parse_bars(args.min_precision, args.min_held_out)
++    max_distance = _number(float, args.max_distance, KnnError, "max_distance")
++    min_margin = _number(float, args.min_margin, KnnError, "min_margin")
++    try:
++        cutoff = None if args.cutoff is None else datetime.date.fromisoformat(args.cutoff)
++    except ValueError:
++        raise rule_candidates.CandidateError("cutoff: not a date") from None
++    coa = _read_coa(args.coa)
++    _check_out(args.out, report_file)
++    os.fchmod(report_file.reserve()[0].fileno(), 0o600)  # whatever the umask is
++    held, flags = _held_rule_ids_and_flags(args.rules)
++    rows = mining.mining_rows(corpus, normaliser)
++    cutoff = mining.default_cutoff(rows) if cutoff is None else cutoff
++    mined = mining.mine(
++        rows,
++        coa=coa,
++        cutoff=cutoff,
++        max_distance=max_distance,
++        min_margin=min_margin,
++        clearing_accounts=tuple(
++            tuple(name.split(_SEPARATOR)) for name in args.clearing_account
++        ),
++        ambiguity_flags=(*args.ambiguity_flag, *flags),
++    )
++    candidates = rule_candidates.offered(mined, rule_ids=held, rejections=_rejections())
++    return rule_candidates.render(candidates, cutoff=cutoff, bars=bars)
++
++
+ def _run_linkage(
+     args: argparse.Namespace,
+     corpus: CorpusContract,
+@@ -1152,7 +1247,8 @@ def main(argv: Sequence[str] | None = None) -> int:
+ 
+ 
+ def run(args: argparse.Namespace) -> int:
+-    """Run parsed arguments: this module's own command line, or ``autobook trial backtest``."""
++    """Run parsed arguments: this module's own command line, ``autobook trial backtest``
++    or ``autobook trial mine``."""
+     report_file = _ReportFile(args.out)
+     try:
+         return _run(args, report_file)
+@@ -1161,13 +1257,20 @@ def run(args: argparse.Namespace) -> int:
+ 
+ 
+ def _run(args: argparse.Namespace, report_file: _ReportFile) -> int:  # noqa: PLR0911, PLR0912 - one per refusal
++    report: dict[str, Any] | bytes
+     try:
+         corpus = corpus_from_json(args.corpus.read_text(encoding="utf-8"))
+         normaliser = load_normaliser(args.normaliser_dir)
+         if args.command == "linkage":
+             report = _run_linkage(args, corpus, normaliser, report_file)
++        elif getattr(args, "trial_command", None) == "mine":  # `autobook trial mine`
++            report = _run_mine(args, corpus, normaliser, report_file)
+         else:
+             report = _run_backtest(args, corpus, normaliser)
++    except (rule_candidates.CandidateError, rules.RulesError, staging.StoreError) as exc:
++        return _fail(str(exc))  # none of them quotes a value
++    except sqlite3.Error:
++        return _fail("the staging store failed; nothing was written")
+     except _CoaFileError as exc:
+         if isinstance(exc.cause, ContractError):
+             return _refused("the coa file is not a valid `coa` contract", exc.cause, {COA_NAME})
+diff --git a/src/autobook/staging.py b/src/autobook/staging.py
+index 7a82519..4f083e5 100644
+--- a/src/autobook/staging.py
++++ b/src/autobook/staging.py
+@@ -9,17 +9,22 @@ package's writer records there what it applied and what undo may remove (proposa
+ section 10; designed only). **Standard library only, and never `beancount`.**
+ 
+ What is built: the SQLite store at ``$XDG_DATA_HOME/autobook/staging.sqlite3``
+-(``~/.local/share/…`` without it), ``PRAGMA user_version = 2``, with every table and
+-column of section 11. ``propose`` writes ``statements``, ``statement_lines``,
+-``proposals`` and ``correction_holds``, ``review-file`` writes ``reviews``, and ``decide``
+-writes a proposal's decision columns (:class:`DecisionColumns`);
+-``clearing_accounts``, ``transfers_pending``, ``operations`` and ``preimages`` are created
+-empty and nothing writes them yet. A version 1 store is upgraded in place when
+-:func:`open_store` opens it: columns and tables are added, and no row is dropped or
+-changed. ``decide`` opens the store with :func:`open_current`, which creates and upgrades
+-nothing, since a version 1 store holds no review it could decide. The directory is
+-mode 0700 and the file 0600; a store with group or other permissions, another owner, or an
+-unknown schema version is refused (:class:`StoreError`). The PostgreSQL URI is not built.
++(``~/.local/share/…`` without it), ``PRAGMA user_version = 3``, with every table and
++column of section 11 and the two records of the mined rules (version 3):
++``rule_acceptances`` and ``rule_rejections``, which ``rules accept`` writes and ``trial
++mine`` reads. ``propose`` writes ``statements``, ``statement_lines``, ``proposals`` and
++``correction_holds``, ``review-file`` writes ``reviews``, and ``decide`` writes a
++proposal's decision columns (:class:`DecisionColumns`); ``clearing_accounts``,
++``transfers_pending``, ``operations`` and ``preimages`` are created empty and nothing
++writes them yet. An older store is upgraded in place: columns and tables are added, and no
++row is dropped or changed. :func:`open_store` does it as it opens the store; ``rules
++accept`` opens it with :func:`open_as_is` and does it in its own transaction
++(:meth:`Store.upgrade`), so that a refusal leaves the store at the version it had.
++``decide`` and ``trial mine`` open it with :func:`open_current`, which creates and
++upgrades nothing, since a version 1 store holds no review to decide and no rejection. The
++directory is mode 0700 and the file 0600; a store with group or other permissions, another
++owner, or an unknown schema version is refused (:class:`StoreError`). The PostgreSQL URI
++is not built.
+ 
+ :func:`pending_queue` and :func:`status_counts` leave out rows dispositioned
+ ``out_of_scope`` (proposal 0005 section 8).
+@@ -60,13 +65,14 @@ __all__ = [
+     "load_splits",
+     "new_proposal_id",
+     "new_ulid",
++    "open_as_is",
+     "open_current",
+     "open_store",
+     "pending_queue",
+     "status_counts",
+ ]
+ 
+-SCHEMA_VERSION: Final = 2
++SCHEMA_VERSION: Final = 3
+ 
+ # Version 1. A new store is made as version 1 and then upgraded, so a new store and an
+ # upgraded one have the same schema.
+@@ -196,6 +202,27 @@ CREATE TABLE preimages (
+ );
+ """
+ 
++# Version 3: what `rules accept` records of the mined rules (proposal 0004 section 4).
++# Additive only: versions 2 and 3 agree on everything version 2 holds.
++_SCHEMA_3: Final = """
++CREATE TABLE rule_acceptances (
++    sequence INTEGER PRIMARY KEY,
++    rule_id TEXT NOT NULL,
++    held_out_coverage INTEGER NOT NULL,
++    held_out_correct INTEGER NOT NULL,
++    min_precision TEXT NOT NULL,
++    min_held_out INTEGER NOT NULL,
++    mined_cutoff TEXT NOT NULL,
++    accepted_ts TEXT NOT NULL
++);
++CREATE TABLE rule_rejections (
++    candidate_id TEXT NOT NULL PRIMARY KEY,
++    held_out_coverage INTEGER NOT NULL,
++    held_out_correct INTEGER NOT NULL,
++    rejected_ts TEXT NOT NULL
++);
++"""
++
+ _SELECT: Final = (
+     "SELECT checksum, source_account, status, reason, period_start, period_end,"
+     " coverage_start, closing_balance, balance_currency, closing_balance_date,"
+@@ -360,12 +387,52 @@ def default_path() -> Path:
+ 
+ def open_store(path: Path | None = None) -> Store:
+     """Create the store, or open the one at ``path`` (the default location if None),
+-    upgrading a version 1 store in place.
++    upgrading an older store in place.
++
++    Raises :class:`StoreError` for a store that is not private, is another user's, or
++    has an unknown schema version.
++    """
++    connection = _connect(default_path() if path is None else path)
++    try:
++        _check_schema(connection)
++    except BaseException:
++        connection.close()
++        raise
++    return Store(connection)
++
++
++def open_as_is(path: Path | None = None, *, create: bool) -> Store | None:
++    """Open the store at ``path`` (the default location if None) without touching its
++    schema, for a writer that upgrades it inside its own transaction
++    (:meth:`Store.upgrade`), so that a call that refuses leaves it as it was.
++
++    With ``create``, a missing store is made as an empty file, which
++    :meth:`Store.upgrade` fills; without it, None.
+ 
+     Raises :class:`StoreError` for a store that is not private, is another user's, or
+     has an unknown schema version.
+     """
+     path = default_path() if path is None else path
++    try:
++        if not create and not path.exists():
++            return None
++    except OSError as exc:
++        raise StoreError(
++            f"cannot open the staging store: {exc.strerror or 'an I/O error'}"
++        ) from None
++    connection = _connect(path)
++    try:
++        version, tables = _schema(connection)
++        if not _known(version, tables):
++            raise _unknown_version(version)
++    except BaseException:
++        connection.close()
++        raise
++    return Store(connection)
++
++
++def _connect(path: Path) -> sqlite3.Connection:
++    """Open the private store at ``path``, the directory and an empty file made if missing."""
+     directory = path.parent
+     try:
+         if not directory.exists():
+@@ -375,24 +442,19 @@ def open_store(path: Path | None = None) -> Store:
+         if not path.exists():
+             os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+         _check_private(path, "file")
+-        connection = sqlite3.connect(path, timeout=_BUSY_SECONDS, isolation_level=None)
++        return sqlite3.connect(path, timeout=_BUSY_SECONDS, isolation_level=None)
+     except OSError as exc:
+         raise StoreError(
+             f"cannot open the staging store: {exc.strerror or 'an I/O error'}"
+         ) from None
+     except sqlite3.Error:
+         raise StoreError("cannot open the staging store") from None
+-    try:
+-        _check_schema(connection)
+-    except BaseException:
+-        connection.close()
+-        raise
+-    return Store(connection)
+ 
+ 
+ def open_current(path: Path | None = None) -> Store | None:
+     """Open the store at ``path`` (the default location if None) as it is: None where
+-    there is none, or it is empty or at version 1, so that it holds no review. Unlike
++    there is none, or it is empty or at version 1, so that it holds no review and no
++    rejection. A version 2 store is opened too: it has every table of a review. Unlike
+     :func:`open_store` it creates, upgrades and writes nothing, so a command that refuses
+     leaves the store byte-identical.
+ 
+@@ -415,17 +477,35 @@ def open_current(path: Path | None = None) -> Store | None:
+     except sqlite3.Error:
+         raise StoreError("cannot open the staging store") from None
+     try:
+-        version = connection.execute("PRAGMA user_version").fetchone()[0]
+-        tables = connection.execute("SELECT count(*) FROM sqlite_master").fetchone()[0]
+-    except sqlite3.Error:
++        version, tables = _schema(connection)
++    except BaseException:
+         connection.close()
+-        raise StoreError("cannot read the staging store") from None
+-    if version == SCHEMA_VERSION:
++        raise
++    if version in (2, SCHEMA_VERSION):
+         return Store(connection)
+     connection.close()
+-    if version == 1 or (version == 0 and tables == 0):
++    if _known(version, tables):
+         return None
+-    raise StoreError(
++    raise _unknown_version(version)
++
++
++def _schema(connection: sqlite3.Connection) -> tuple[int, int]:
++    """The store's schema version and the number of objects in its schema."""
++    try:
++        version = connection.execute("PRAGMA user_version").fetchone()[0]
++        tables = connection.execute("SELECT count(*) FROM sqlite_master").fetchone()[0]
++    except sqlite3.Error:
++        raise StoreError("cannot read the staging store") from None
++    return version, tables
++
++
++def _known(version: int, tables: int) -> bool:
++    """Whether the store is empty, or of a version this code reads or upgrades."""
++    return version in range(1, SCHEMA_VERSION + 1) or (version == 0 and tables == 0)
++
++
++def _unknown_version(version: int) -> StoreError:
++    return StoreError(
+         f"the staging store has schema version {version}; Autobook uses {SCHEMA_VERSION}"
+     )
+ 
+@@ -440,31 +520,37 @@ def _check_private(path: Path, what: str) -> None:
+ 
+ 
+ def _check_schema(connection: sqlite3.Connection) -> None:
+-    """Make the schema of an empty store, or upgrade a version 1 store, each in one
+-    transaction; refuse any other version."""
+-    try:
+-        version = connection.execute("PRAGMA user_version").fetchone()[0]
+-        tables = connection.execute("SELECT count(*) FROM sqlite_master").fetchone()[0]
+-        empty = version == 0 and tables == 0
+-        if empty or version == 1:
++    """Make the schema of an empty store, or upgrade an older store, each in one
++    transaction; refuse any unknown version."""
++    version, tables = _schema(connection)
++    if _known(version, tables) and version != SCHEMA_VERSION:
++        try:
+             connection.execute("BEGIN IMMEDIATE")
+-            # Another process may have done it between the check and the lock.
+-            found = connection.execute("PRAGMA user_version").fetchone()[0]
+-            if found == 0:
+-                _run(connection, _SCHEMA_1)
+-            if found in (0, 1):
+-                _run(connection, _SCHEMA_2)
+-                connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
++            _upgrade(connection)
+             connection.execute("COMMIT")
+-            version = connection.execute("PRAGMA user_version").fetchone()[0]
+-    except sqlite3.Error:
+-        with contextlib.suppress(sqlite3.Error):
+-            connection.execute("ROLLBACK")
+-        raise StoreError("cannot read the staging store") from None
++        except sqlite3.Error:
++            with contextlib.suppress(sqlite3.Error):
++                connection.execute("ROLLBACK")
++            raise StoreError("cannot read the staging store") from None
++        version, tables = _schema(connection)
+     if version != SCHEMA_VERSION:
+-        raise StoreError(
+-            f"the staging store has schema version {version}; Autobook uses {SCHEMA_VERSION}"
+-        )
++        raise _unknown_version(version)
++
++
++def _upgrade(connection: sqlite3.Connection) -> None:
++    """Bring the schema to :data:`SCHEMA_VERSION` in the transaction already begun."""
++    # Read under the lock: another process may have done it since the check before it.
++    found, tables = _schema(connection)
++    if not _known(found, tables):
++        raise _unknown_version(found)
++    if found == SCHEMA_VERSION:
++        return
++    if found == 0:
++        _run(connection, _SCHEMA_1)
++    if found <= 1:
++        _run(connection, _SCHEMA_2)
++    _run(connection, _SCHEMA_3)
++    connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+ 
+ 
+ def _run(connection: sqlite3.Connection, script: str) -> None:
+@@ -499,6 +585,11 @@ class Store:
+             raise
+         self._db.execute("COMMIT")
+ 
++    def upgrade(self) -> None:
++        """Bring the schema to :data:`SCHEMA_VERSION` inside the transaction already
++        begun, so that it is committed, or rolled back, with what the caller records."""
++        _upgrade(self._db)
++
+     # --- reads ---------------------------------------------------------------------
+ 
+     def statement(self, checksum: str) -> StatementRow | None:
+@@ -651,6 +742,17 @@ class Store:
+         )
+         return [(r[0], r[1], r[2], r[3], datetime.date.fromisoformat(r[4])) for r in rows]
+ 
++    def rule_rejections(self) -> dict[str, tuple[int, int]]:
++        """For each rejected rule candidate, the held-out coverage and correct count it
++        was rejected at. None in a store older than version 3."""
++        version, _ = _schema(self._db)
++        if version < 3:  # noqa: PLR2004 - the version that added the table
++            return {}
++        rows = self._db.execute(
++            "SELECT candidate_id, held_out_coverage, held_out_correct FROM rule_rejections"
++        )
++        return {r[0]: (r[1], r[2]) for r in rows}
++
+     def _statements(self, query: str, args: tuple[object, ...]) -> list[StatementRow]:
+         rows = self._db.execute(query, args)
+         return [
+@@ -857,6 +959,34 @@ class Store:
+             ),
+         )
+ 
++    def record_acceptance(
++        self,
++        rule_id: str,
++        candidate_id: str,
++        *,
++        held_out: tuple[int, int],  # coverage, correct
++        bars: tuple[str, int],  # minimum precision (as given), minimum held-out rows
++        mined_cutoff: datetime.date,
++    ) -> None:
++        """Record that a mined rule was accepted. An earlier rejection of its candidate
++        no longer counts."""
++        self._db.execute(
++            "INSERT INTO rule_acceptances (rule_id, held_out_coverage, held_out_correct,"
++            " min_precision, min_held_out, mined_cutoff, accepted_ts)"
++            " VALUES (?, ?, ?, ?, ?, ?, ?)",
++            (rule_id, *held_out, *bars, mined_cutoff.isoformat(), _now()),
++        )
++        self._db.execute("DELETE FROM rule_rejections WHERE candidate_id = ?", (candidate_id,))
++
++    def record_rejection(self, candidate_id: str, coverage: int, correct: int) -> None:
++        """Record that a candidate was rejected at these held-out numbers, replacing an
++        earlier rejection of it."""
++        self._db.execute(
++            "INSERT OR REPLACE INTO rule_rejections (candidate_id, held_out_coverage,"
++            " held_out_correct, rejected_ts) VALUES (?, ?, ?, ?)",
++            (candidate_id, coverage, correct, _now()),
++        )
++
+ 
+ @dataclass(frozen=True)
+ class StagedLine:
+diff --git a/tests/test_admission.py b/tests/test_admission.py
+index eb141d9..dfefed5 100644
+--- a/tests/test_admission.py
++++ b/tests/test_admission.py
+@@ -2615,7 +2615,7 @@ def test_the_store_is_private(world: World) -> None:
+     assert stat.S_IMODE(world.store.stat().st_mode) == 0o600
+ 
+ 
+-@pytest.mark.parametrize("version", [0, 3, 99])
++@pytest.mark.parametrize("version", [0, 4, 99])
+ def test_a_store_with_another_schema_version_is_refused(world: World, version: int) -> None:
+     world.admit(JAN)
+     db = sqlite3.connect(world.store)
+@@ -2628,9 +2628,9 @@ def test_a_store_with_another_schema_version_is_refused(world: World, version: i
+     assert world.snapshot() == before
+ 
+ 
+-def test_a_new_store_has_schema_version_2(world: World) -> None:
++def test_a_new_store_has_schema_version_3(world: World) -> None:
+     world.admit(JAN)
+-    assert world.query("PRAGMA user_version") == [{"user_version": 2}]
++    assert world.query("PRAGMA user_version") == [{"user_version": 3}]
+ 
+ 
+ @pytest.mark.parametrize("mode", [0o640, 0o604, 0o644, 0o660])
+diff --git a/tests/test_rule_candidates.py b/tests/test_rule_candidates.py
+new file mode 100644
+index 0000000..8aece6e
+--- /dev/null
++++ b/tests/test_rule_candidates.py
+@@ -0,0 +1,960 @@
++"""The candidate file, ``autobook trial mine`` and ``autobook rules accept`` (#242).
++
++Proposal 0004 section 4 and R2, proposal 0005 section 4.2. The commands run over a
++synthetic corpus, ``coa`` and rules file in ``tmp_path`` (passed with ``--rules``) and a
++staging store found through ``XDG_DATA_HOME``, seeded and read back with the standard
++library's ``sqlite3``. Every memo, merchant, creditor ID and account is invented; the gates
++and bars are test inputs, not a recommendation.
++
++The names this adds are imported inside test bodies, never at module level or in a
++fixture, so that a missing one fails a test and not the collection.
++"""
++
++from __future__ import annotations
++
++import contextlib
++import datetime
++import hashlib
++import importlib
++import os
++import re
++import sqlite3
++import stat
++from collections.abc import Callable, Iterator
++from pathlib import Path
++from typing import Any
++
++import pytest
++
++from autobook import contracts
++
++CHECKING = "Assets:Checking"
++FOOD = "Expenses:Food"
++FUN = "Expenses:Fun"
++POWER = "Expenses:Power"
++BOOKS = "Expenses:Books"
++BUILD = "Expenses:Build"
++CLOSED = "Expenses:Closed"
++
++CREDITOR = "DE98ZZZ09999999999"
++POWER_MEMO = f"CRED+{CREDITOR} SVWZ+ABSCHLAG"
++# What no message may quote: a token, a memo, a creditor ID, an account.
++SECRETS = ("ZETA", "KAPPA", "OMEGA", "ABSCHLAG", CREDITOR, "Assets:", "Expenses:")
++
++CUTOFF = "2025-01-01"
++BARS = ("--min-precision", "0.9", "--min-held-out", "3")
++
++# The user's own rules file, in the user's own layout: it is only ever appended to.
++HAND_WRITTEN = """# my rules   (keep this comment)
++version=1
++[[rule]]
++id = "by-hand"
++match = { pattern = '^HANDMADE(?!\\w)' }
++target   = "Expenses:Fun"
++"""
++
++
++def _day(text: str) -> datetime.date:
++    return datetime.date.fromisoformat(text)
++
++
++def _corpus_row(memo: str, destination: str, day: str) -> contracts.CorpusRow:
++    return contracts.CorpusRow(
++        raw_memo=memo,
++        amount_cents=1290,
++        sign="out",
++        source_account=tuple(CHECKING.split(":")),
++        destination_account=tuple(destination.split(":")),
++        post_date=_day(day),
++    )
++
++
++def _monthly(memo: str, destination: str, year: int, months: range) -> list[Any]:
++    return [_corpus_row(memo, destination, f"{year}-{month:02d}-05") for month in months]
++
++
++def _history(*, zeta_held: int = 4, zeta_wrong: int = 1) -> list[Any]:
++    """Four merchants. Held out from 2025-01-01: the power supplier 3 of 3 right (meets
++    the bars), ZETA 4 of 5 (precision below), OMEGA 2 of 2 (too few rows), KAPPA none."""
++    return [
++        *_monthly(POWER_MEMO, POWER, 2024, range(1, 9)),
++        *_monthly(POWER_MEMO, POWER, 2025, range(1, 4)),
++        *_monthly("ZETA MARKT", FOOD, 2024, range(1, 13)),
++        *_monthly("ZETA MARKT", FOOD, 2025, range(1, 1 + zeta_held)),
++        *(_corpus_row("ZETA MARKT", FUN, f"2025-05-{9 + n:02d}") for n in range(zeta_wrong)),
++        *_monthly("KAPPA VERLAG", BOOKS, 2024, range(1, 9)),
++        *_monthly("OMEGA BAUHOF", BUILD, 2024, range(1, 9)),
++        *_monthly("OMEGA BAUHOF", BUILD, 2025, range(1, 3)),
++    ]
++
++
++def _digest(path: Path) -> str | None:
++    return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
++
++
++@pytest.fixture(autouse=True)
++def descriptor_1_restored() -> Iterator[None]:
++    """The commands may leave descriptor 1 on standard error; put it back."""
++    saved = os.dup(1)
++    try:
++        yield
++    finally:
++        os.dup2(saved, 1)
++        os.close(saved)
++
++
++# --- the candidate file as the user sees it ----------------------------------------------
++
++# id, status, tier, match, target, held-out coverage and precision come first.
++_LINE = re.compile(
++    r"^(?P<id>[0-9a-f]{16}) +(?P<status>\S+) +(?P<tier>[14]) +"
++    r"(?P<match>\"(?:[^\"\\]|\\.)*\") +(?P<target>\S+) +(?P<coverage>\d+) +"
++    r"(?P<precision>\S+) +(?P<rest>.*)$",
++    re.MULTILINE,
++)
++# What each merchant's match column holds.
++POWER_KEY, ZETA, KAPPA, OMEGA = CREDITOR, "ZETA", "KAPPA", "OMEGA"
++
++
++def _candidates(text: str) -> dict[str, re.Match[str]]:
++    found = {}
++    for line in _LINE.finditer(text):
++        (word,) = [w for w in (POWER_KEY, ZETA, KAPPA, OMEGA) if w in line["match"]]
++        assert word not in found
++        found[word] = line
++    return found
++
++
++def _cid(text: str, word: str) -> str:
++    return _candidates(text)[word]["id"]
++
++
++def _number(text: str, word: str) -> int:
++    """The line number of the candidate's line."""
++    return text[: _candidates(text)[word].start()].count("\n") + 1
++
++
++def _set(text: str, word: str, **columns: str) -> str:
++    """``text`` with columns of one candidate line replaced."""
++    line = _candidates(text)[word]
++    edited = line.group(0)
++    for name in sorted(columns, key=line.start, reverse=True):
++        start, end = line.start(name) - line.start(), line.end(name) - line.start()
++        edited = edited[:start] + columns[name] + edited[end:]
++    return text[: line.start()] + edited + text[line.end() :]
++
++
++# --- the world ----------------------------------------------------------------------------
++
++
++class World:
++    def __init__(self, root: Path, capsys: pytest.CaptureFixture[str]) -> None:
++        self.root = root
++        self.capsys = capsys
++        self.store = root / "data" / "autobook" / "staging.sqlite3"
++        self.rules = root / "rules.toml"
++        self.out = root / "candidates.txt"
++        self.corpus = root / "corpus.json"
++        self.coa = root / "coa.json"
++        self.normaliser = root / "normaliser"
++        self.normaliser.mkdir()
++
++        accounts: list[tuple[str, contracts.Root, str | None]] = [
++            (CHECKING, "assets", None),
++            *((name, "expenses", None) for name in (FOOD, FUN, POWER, BOOKS, BUILD)),
++            (CLOSED, "expenses", "2025-06-30"),
++        ]
++        coa = contracts.CoaContract(
++            accounts=tuple(
++                contracts.CoaAccount(
++                    tuple(name.split(":")),
++                    root_name,
++                    _day("2020-01-01"),
++                    None if close is None else _day(close),
++                    (),
++                )
++                for name, root_name, close in accounts
++            )
++        )
++        self.coa.write_text(contracts.coa_to_json(coa), encoding="utf-8")
++        self.history(_history())
++        self.write_rules(HAND_WRITTEN)
++
++    def history(self, rows: list[Any]) -> None:
++        document = contracts.corpus_to_json(contracts.CorpusContract(rows=tuple(rows)))
++        self.corpus.write_text(document, encoding="utf-8")
++
++    def write_rules(self, text: str) -> bytes:
++        self.rules.write_text(text, encoding="utf-8")
++        self.rules.chmod(0o600)
++        return self.rules.read_bytes()
++
++    def loaded(self) -> Any:
++        return importlib.import_module("autobook.pipeline.rules").load(self.rules)
++
++    def rule(self, candidate: str) -> Any:
++        (found,) = [r for r in self.loaded().rules if r.id == f"mined-{candidate}"]
++        return found
++
++    # --- staging --------------------------------------------------------------------------
++
++    def v2_store(self) -> None:
++        """A staging store as the base leaves it: schema version 2."""
++        staging = importlib.import_module("autobook.staging")
++        self.store.parent.mkdir(parents=True, mode=0o700)
++        db = sqlite3.connect(self.store)
++        try:
++            db.executescript(staging._SCHEMA_1 + staging._SCHEMA_2)
++            db.execute("PRAGMA user_version = 2")
++        finally:
++            db.close()
++        self.store.chmod(0o600)
++
++    def sql(self, query: str, *values: Any) -> list[tuple[Any, ...]]:
++        db = sqlite3.connect(self.store)
++        try:
++            with db:
++                return list(db.execute(query, values))
++        finally:
++            db.close()
++
++    def version(self) -> int:
++        return int(self.sql("PRAGMA user_version")[0][0])
++
++    def recorded(self) -> tuple[list[tuple[Any, ...]], list[tuple[Any, ...]]]:
++        """The acceptance and the rejection records; none in a version 2 store."""
++        if self.version() < 3:
++            return [], []
++        return (
++            self.sql(
++                "SELECT rule_id, held_out_coverage, held_out_correct, min_precision,"
++                " min_held_out, mined_cutoff FROM rule_acceptances ORDER BY sequence"
++            ),
++            self.sql(
++                "SELECT candidate_id, held_out_coverage, held_out_correct FROM rule_rejections"
++            ),
++        )
++
++    # --- the commands ---------------------------------------------------------------------
++
++    def run(self, *argv: str) -> tuple[int, str, str]:
++        cli = importlib.import_module("autobook.cli")
++        try:
++            code = cli.main(list(argv))
++        except SystemExit as exc:  # argparse refused the arguments
++            code = int(str(exc.code))
++        out, err = self.capsys.readouterr()
++        return code, out, err
++
++    def mine_command(
++        self, *extra: str, bars: tuple[str, ...] = BARS, cutoff: bool = True
++    ) -> tuple[int, str, str]:
++        return self.run(
++            "trial",
++            "mine",
++            "--corpus",
++            str(self.corpus),
++            "--coa",
++            str(self.coa),
++            "--out",
++            str(self.out),
++            "--rules",
++            str(self.rules),
++            "--max-distance",
++            "0.5",
++            "--min-margin",
++            "0.5",
++            "--normaliser-dir",
++            str(self.normaliser),
++            *(("--cutoff", CUTOFF) if cutoff else ()),
++            *bars,
++            *extra,
++        )
++
++    def mine(self, *extra: str, bars: tuple[str, ...] = BARS, cutoff: bool = True) -> str:
++        code, out, err = self.mine_command(*extra, bars=bars, cutoff=cutoff)
++        assert (code, out) == (0, ""), err
++        for secret in SECRETS:
++            assert secret not in err
++        return self.out.read_text(encoding="utf-8")
++
++    def accept(self, saved: str | None = None, *extra: str) -> tuple[int, str]:
++        """``rules accept`` on ``--out`` as it is, or with ``saved`` written over it."""
++        if saved is not None:
++            self.out.write_text(saved, encoding="utf-8")
++        code, out, err = self.run(
++            "rules",
++            "accept",
++            "--from",
++            str(self.out),
++            "--coa",
++            str(self.coa),
++            "--rules",
++            str(self.rules),
++            *extra,
++        )
++        assert out == ""
++        return code, err
++
++    def accepted(self, saved: str, *extra: str) -> None:
++        code, err = self.accept(saved, *extra)
++        assert code == 0, err
++
++    def refused(self, saved: str, code: int, *extra: str) -> str:
++        """``rules accept`` refuses: nothing changes, and nothing private is said."""
++        self.out.write_text(saved, encoding="utf-8")
++        before = (_digest(self.rules), _digest(self.store))
++        found, err = self.accept(None, *extra)
++        assert found == code, err
++        assert (_digest(self.rules), _digest(self.store)) == before
++        for secret in SECRETS:
++            assert secret not in err
++        return err
++
++
++@pytest.fixture
++def world(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
++) -> World:
++    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
++    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
++    (tmp_path / "data").mkdir()
++    return World(tmp_path, capsys)
++
++
++# --- A1: the round trip -------------------------------------------------------------------
++
++
++def test_trial_mine_writes_a_private_file_with_one_line_per_candidate(world: World) -> None:
++    text = world.mine()
++
++    assert stat.S_IMODE(world.out.stat().st_mode) == 0o600
++    lines = _candidates(text)
++    assert set(lines) == {POWER_KEY, ZETA, KAPPA, OMEGA}
++    assert len([x for x in text.splitlines() if not x.startswith("#")]) == 4
++    shown = {
++        word: (m["status"], m["tier"], m["target"], m["coverage"], m["precision"])
++        for word, m in lines.items()
++    }
++    assert shown == {
++        POWER_KEY: ("?", "1", POWER, "3", "1.0000"),
++        ZETA: ("?", "4", FOOD, "5", "0.8000"),
++        OMEGA: ("?", "4", BUILD, "2", "1.0000"),
++        KAPPA: ("?", "4", BOOKS, "0", "-"),  # unproven, never 1.0
++    }
++    # Every disagreeing held-out row is a comment under its candidate, and only there.
++    below = text[lines[ZETA].end() :].splitlines()[1]
++    assert below.startswith("#")
++    assert "2025-05-09" in below
++    assert FUN in below
++    assert text.count("disagrees") == 1
++
++
++def test_every_disagreeing_row_is_shown(world: World) -> None:
++    world.history(_history(zeta_wrong=3))
++    text = world.mine()
++    assert [day for day in ("2025-05-09", "2025-05-10", "2025-05-11") if day in text] == [
++        "2025-05-09",
++        "2025-05-10",
++        "2025-05-11",
++    ]
++    assert text.count("disagrees") == 3
++
++
++@pytest.mark.parametrize(
++    ("word", "memo", "target", "held_out"),
++    [(POWER_KEY, POWER_MEMO, POWER, (3, 3)), (ZETA, "ZETA MARKT", FOOD, (5, 4))],
++    ids=["creditor-id", "memo-pattern"],
++)
++def test_an_accepted_candidate_is_appended_and_fires(
++    world: World, word: str, memo: str, target: str, held_out: tuple[int, int]
++) -> None:
++    before = world.rules.read_bytes()
++    text = world.mine()
++    candidate = _cid(text, word)
++
++    world.accepted(_set(text, word, status="a"))
++
++    after = world.rules.read_bytes()
++    assert after.startswith(before)  # appended: not one of the user's bytes is rewritten
++    assert after.count(b"[[rule]]") == before.count(b"[[rule]]") + 1
++    assert stat.S_IMODE(world.rules.stat().st_mode) == 0o600
++    rule = world.rule(candidate)
++    assert (rule.created_by, rule.mined_cutoff) == ("mined", _day(CUTOFF))
++    assert (rule.held_out.coverage, rule.held_out.correct) == held_out
++    assert (":".join(rule.source), rule.sign, ":".join(rule.target)) == (
++        CHECKING,
++        "out",
++        target,
++    )
++
++    rules = importlib.import_module("autobook.pipeline.rules")
++    normaliser = importlib.import_module("autobook.pipeline.normaliser")
++    row = rules.row_from_memo(
++        memo,
++        normaliser.load(world.normaliser),
++        source_account=tuple(CHECKING.split(":")),
++        sign="out",
++        date=_day("2026-08-01"),
++        amount_cents=1290,
++        currency="EUR",
++    )
++    coa = contracts.coa_from_json(world.coa.read_text(encoding="utf-8"))
++    decided = rules.classify(row, world.loaded(), coa)
++    assert (decided.method, decided.rule_id) == ("rule", f"mined-{candidate}")
++    assert decided.account == tuple(target.split(":"))
++
++    # #32's renderer, on a row staged with that classification.
++    world.sql(
++        "INSERT INTO proposals (source_account, line_key, statement_checksum, proposal_id,"
++        " post_date, amount, currency, name, raw_memo, status, ts, disposition,"
++        " proposed_account, method, rule_id) VALUES (?, 'k', 'c0ffee',"
++        " 'AB-01JZA1B2C3D4E5F6G7H8J9K0MN', '2026-08-01', -1290, 'EUR', 'NAME', ?,"
++        " 'pending', '2026-08-02T00:00:00+00:00', 'create', ?, ?, ?)",
++        CHECKING,
++        memo,
++        target,
++        decided.method,
++        decided.rule_id,
++    )
++    code, out, err = world.run("review-file")
++    assert code == 0, err
++    assert f"rule mined-{candidate}" in out
++
++
++def test_one_accept_records_in_staging_what_was_accepted(world: World) -> None:
++    text = world.mine()
++    world.accepted(_set(_set(text, POWER_KEY, status="a"), ZETA, status="a"))
++
++    accepted, rejected = world.recorded()
++    assert world.version() == 3
++    assert sorted(accepted) == sorted(
++        [
++            (f"mined-{_cid(text, POWER_KEY)}", 3, 3, "0.9", 3, CUTOFF),
++            (f"mined-{_cid(text, ZETA)}", 5, 4, "0.9", 3, CUTOFF),
++        ]
++    )
++    assert rejected == []
++    assert stat.S_IMODE(world.store.stat().st_mode) == 0o600
++
++
++def test_a_rules_file_without_a_final_newline_still_loads(world: World) -> None:
++    before = world.write_rules("version = 1")
++    text = world.mine()
++    world.accepted(_set(text, ZETA, status="a"))
++    assert world.rules.read_bytes().startswith(before + b"\n")
++    assert [r.id for r in world.loaded().rules] == [f"mined-{_cid(text, ZETA)}"]
++
++
++def test_the_default_rules_file_is_used_without_rules(world: World) -> None:
++    default = world.root / "config" / "autobook" / "rules.toml"
++    text = world.mine()
++    world.out.write_text(_set(text, ZETA, status="a"), encoding="utf-8")
++    argv = ("rules", "accept", "--from", str(world.out), "--coa", str(world.coa))
++
++    # Autobook makes no rules file: one must be there.
++    code, _, err = world.run(*argv)
++    assert code == 2, err
++    assert not default.exists()
++
++    default.parent.mkdir(parents=True)
++    default.write_text("version = 1\n", encoding="utf-8")
++    default.chmod(0o600)
++    code, _, err = world.run(*argv)
++    assert code == 0, err
++    assert f"mined-{_cid(text, ZETA)}".encode() in default.read_bytes()
++
++
++def test_a_missing_default_rules_file_holds_no_rule(world: World) -> None:
++    code, _, err = world.run(
++        "trial",
++        "mine",
++        "--corpus",
++        str(world.corpus),
++        "--coa",
++        str(world.coa),
++        "--out",
++        str(world.out),
++        "--max-distance",
++        "0.5",
++        "--min-margin",
++        "0.5",
++        "--normaliser-dir",
++        str(world.normaliser),
++        "--cutoff",
++        CUTOFF,
++        *BARS,
++    )
++    assert code == 0, err
++    assert _candidates(world.out.read_text(encoding="utf-8"))
++    assert not (world.root / "config").exists()
++    assert not world.store.exists()  # `trial mine` makes no store
++
++
++def test_the_default_cutoff_is_twelve_months_before_the_newest_row(world: World) -> None:
++    text = world.mine(cutoff=False)
++    assert "cutoff=2024-05-09" in text.splitlines()[0]
++
++
++def test_the_rules_files_ambiguity_flags_are_never_mined(world: World) -> None:
++    world.write_rules('version = 1\nambiguity_flags = ["ZETA"]\n')
++    assert set(_candidates(world.mine())) == {POWER_KEY, KAPPA, OMEGA}
++
++
++@pytest.mark.parametrize(
++    ("option", "value", "field"),
++    [
++        ("--min-precision", "1.01", "min_precision"),
++        ("--min-precision", "-0.5", "min_precision"),
++        ("--min-precision", "nan", "min_precision"),
++        ("--min-held-out", "0", "min_held_out"),
++        ("--min-held-out", "2.5", "min_held_out"),
++    ],
++)
++def test_a_bar_out_of_range_is_a_usage_error(
++    world: World, option: str, value: str, field: str
++) -> None:
++    bars = list(BARS)
++    bars[bars.index(option) + 1] = value
++    code, out, err = world.mine_command(bars=tuple(bars))
++    assert (code, out) == (2, "")
++    assert field in err
++    assert not world.out.exists()
++
++
++@pytest.mark.parametrize("missing", ["--min-precision", "--min-held-out"])
++def test_both_bars_are_required(world: World, missing: str) -> None:
++    bars = list(BARS)
++    del bars[bars.index(missing) : bars.index(missing) + 2]
++    code, _, err = world.mine_command(bars=tuple(bars))
++    assert code == 2
++    assert missing in err
++
++
++# --- A2: rejection and the candidate ID ---------------------------------------------------
++
++
++def test_a_rejected_candidate_is_not_offered_while_its_numbers_stand(world: World) -> None:
++    before = world.rules.read_bytes()
++    text = world.mine()
++    candidate = _cid(text, ZETA)
++
++    world.accepted(_set(text, ZETA, status="x"))
++
++    assert world.rules.read_bytes() == before
++    assert world.recorded() == ([], [(candidate, 5, 4)])
++    assert set(_candidates(world.mine())) == {POWER_KEY, KAPPA, OMEGA}
++
++
++@pytest.mark.parametrize(
++    ("held", "wrong", "numbers"),
++    [(5, 1, ("6", "0.8333")), (3, 2, ("5", "0.6000"))],
++    ids=["coverage differs", "correct count differs"],
++)
++def test_a_rejected_candidate_returns_when_its_numbers_change(
++    world: World, held: int, wrong: int, numbers: tuple[str, str]
++) -> None:
++    text = world.mine()
++    world.accepted(_set(text, ZETA, status="x"))
++
++    world.history(_history(zeta_held=held, zeta_wrong=wrong))
++    again = _candidates(world.mine())[ZETA]
++
++    assert again["id"] == _cid(text, ZETA)
++    assert (again["coverage"], again["precision"]) == numbers
++
++
++def test_the_id_is_the_mined_rule_and_holds_none_of_it(world: World) -> None:
++    first = world.mine()
++    second = world.mine()
++    assert first == second
++    ids = {word: m["id"] for word, m in _candidates(first).items()}
++    assert len(set(ids.values())) == 4
++
++    world.history(_history(zeta_held=6, zeta_wrong=2))  # only held-out rows differ
++    third = _candidates(world.mine())
++    assert {word: m["id"] for word, m in third.items()} == ids
++    assert third[ZETA]["coverage"] == "8"
++
++    mined = importlib.import_module("autobook.pipeline.rule_candidates")
++    source, destination = tuple(CHECKING.split(":")), tuple(POWER.split(":"))
++    given = mined.candidate_id(1, source, "out", CREDITOR, destination)
++    assert given == ids[POWER_KEY]
++    other = mined.candidate_id(1, source, "out", CREDITOR, tuple(FUN.split(":")))
++    assert other != given
++
++
++def test_a_candidate_already_in_the_rules_file_is_not_offered(world: World) -> None:
++    text = world.mine()
++    world.accepted(_set(text, ZETA, status="a"))
++    assert set(_candidates(world.mine())) == {POWER_KEY, KAPPA, OMEGA}
++
++
++# --- A3: strict, all or nothing -----------------------------------------------------------
++
++
++def _duplicated(text: str) -> str:
++    return text + _candidates(text)[ZETA].group(0) + "\n"
++
++
++# Each edit of a file in which KAPPA is also marked `a`: what to do to it, the line that
++# is named (the candidate's, the appended one or the header) and the reason.
++_EDITS: dict[str, tuple[Callable[[str], str], str, str]] = {
++    "unknown id": (lambda t: _set(t, ZETA, id="0123456789abcdef"), ZETA, "unknown ID"),
++    "bad status": (lambda t: _set(t, ZETA, status="y"), ZETA, "unknown status"),
++    "two statuses": (lambda t: _set(t, ZETA, status="ax"), ZETA, "unknown status"),
++    "duplicated id": (_duplicated, "end", "occurs twice"),
++    "no such target": (
++        lambda t: _set(t, ZETA, target="Expenses:Nowhere"),
++        ZETA,
++        "not an open account",
++    ),
++    "closed target": (
++        lambda t: _set(t, ZETA, status="a", target=CLOSED),
++        ZETA,
++        "not an open account",
++    ),
++    "target is source": (
++        lambda t: _set(t, ZETA, status="a", target=CHECKING),
++        ZETA,
++        "the source account",
++    ),
++    "edited coverage": (lambda t: _set(t, ZETA, coverage="50"), ZETA, "was changed"),
++    "edited precision": (lambda t: _set(t, ZETA, precision="1.0000"), ZETA, "was changed"),
++    "edited correct count": (
++        lambda t: _set(t, ZETA, rest="5" + _candidates(t)[ZETA]["rest"][1:]),
++        ZETA,
++        "was changed",
++    ),
++    "edited match": (
++        lambda t: _set(t, ZETA, match=_candidates(t)[ZETA]["match"].replace("ZETA", "ZETAS")),
++        "line of ZETA",
++        "was changed",
++    ),
++    "edited cutoff": (
++        lambda t: t.replace("cutoff=2025-01-01", "cutoff=2024-01-01"),
++        "first candidate",
++        "was changed",
++    ),
++    "edited precision bar": (
++        lambda t: t.replace("min-precision=0.9", "min-precision=0.5"),
++        "first candidate",
++        "was changed",
++    ),
++    "edited held-out bar": (
++        lambda t: t.replace("min-held-out=3", "min-held-out=1"),
++        "first candidate",
++        "was changed",
++    ),
++    "malformed bar": (
++        lambda t: t.replace("min-held-out=3", "min-held-out=x"),
++        "header",
++        "malformed",
++    ),
++    "not a line": (lambda t: t + "junk\n", "end", "not a candidate line"),
++}
++
++
++@pytest.mark.parametrize("case", sorted(_EDITS))
++def test_a_bad_file_changes_nothing(world: World, case: str) -> None:
++    world.v2_store()
++    edit, where, reason = _EDITS[case]
++    text = _set(world.mine(), KAPPA, status="a")
++    saved = edit(text)
++    first = min(_number(text, w) for w in (POWER_KEY, ZETA, KAPPA, OMEGA))
++    line = {
++        "end": text.count("\n") + 1,
++        "header": 1,
++        "first candidate": first,
++        "line of ZETA": _number(text, ZETA),
++        ZETA: _number(text, ZETA),
++    }[where]
++
++    err = world.refused(saved, 5)
++
++    assert f"line {line}:" in err
++    assert reason in err
++    assert world.version() == 2
++    # The same file without the fault is accepted.
++    world.accepted(text)
++    assert world.version() == 3
++
++
++@pytest.mark.parametrize("held", ["by an earlier accept", "by hand"])
++def test_a_rule_id_already_in_the_rules_file_refuses_the_file(world: World, held: str) -> None:
++    text = world.mine()
++    saved = _set(_set(text, KAPPA, status="a"), ZETA, status="a")
++    if held == "by hand":
++        world.write_rules(
++            f'version = 1\n[[rule]]\nid = "mined-{_cid(text, ZETA)}"\n'
++            f'match = {{ pattern = "^X(?!\\\\w)" }}\ntarget = "{FUN}"\n'
++        )
++    else:
++        world.accepted(_set(text, ZETA, status="a"))
++
++    err = world.refused(saved, 5)
++
++    assert f"line {_number(saved, ZETA)}:" in err
++    assert "already holds" in err
++
++
++@pytest.mark.parametrize("mode", [0o640, 0o604, 0o660])
++def test_a_candidate_file_others_can_reach_is_refused(world: World, mode: int) -> None:
++    world.v2_store()
++    text = _set(world.mine(), ZETA, status="a")
++    world.out.write_text(text, encoding="utf-8")
++    world.out.chmod(mode)
++
++    err = world.refused(text, 5)
++
++    assert "candidate file is refused" in err
++    world.out.chmod(0o600)
++    world.accepted(text)
++
++
++def test_a_rules_file_that_cannot_take_a_table_is_left_alone(world: World) -> None:
++    world.v2_store()
++    world.write_rules("version = 1\nrule = []\n")
++    err = world.refused(_set(world.mine(), ZETA, status="a"), 2)
++    assert "cannot take a rule" in err
++
++
++def test_accept_makes_no_rules_file_and_says_what_to_make(world: World) -> None:
++    world.v2_store()
++    text = _set(world.mine(), ZETA, status="a")
++    world.rules.unlink()
++    staging_before = _digest(world.store)
++
++    code, err = world.accept(text)
++
++    assert code == 2, err
++    assert "`version = 1`" in err
++    assert not world.rules.exists()
++    assert _digest(world.store) == staging_before
++    world.write_rules("version = 1\n")
++    world.accepted(text)
++
++
++def test_a_rules_file_others_can_reach_is_refused(world: World) -> None:
++    world.v2_store()
++    text = _set(world.mine(), ZETA, status="a")
++    world.rules.chmod(0o640)
++    world.refused(text, 2)
++    world.rules.chmod(0o600)
++    world.accepted(text)
++
++
++# --- A4: unproven means auto = false ------------------------------------------------------
++
++
++def test_auto_needs_both_bars(world: World) -> None:
++    text = world.mine()
++    saved = text
++    for word in (POWER_KEY, ZETA, KAPPA, OMEGA):
++        saved = _set(saved, word, status="a")
++
++    world.accepted(saved)
++
++    auto = {w: world.rule(_cid(text, w)).auto for w in (POWER_KEY, ZETA, KAPPA, OMEGA)}
++    assert auto == {POWER_KEY: True, ZETA: False, KAPPA: False, OMEGA: False}
++    held = world.rule(_cid(text, KAPPA)).held_out
++    assert (held.coverage, held.correct) == (0, 0)
++
++
++@pytest.mark.parametrize(
++    ("precision", "rows", "auto"),
++    [
++        ("0.8", "5", True),  # exactly on both bars
++        ("0.800000000001", "5", False),
++        ("0.8", "6", False),
++        ("0", "1", True),
++    ],
++)
++def test_the_bars_are_met_exactly(world: World, precision: str, rows: str, auto: bool) -> None:
++    text = world.mine(bars=("--min-precision", precision, "--min-held-out", rows))
++    world.accepted(_set(_set(text, ZETA, status="a"), KAPPA, status="a"))
++    assert world.rule(_cid(text, ZETA)).auto is auto
++    assert world.rule(_cid(text, KAPPA)).auto is False  # unproven, whatever the bars
++
++
++def test_an_edited_open_target_is_booked_but_not_pre_marked(world: World) -> None:
++    """The held-out score measured the mined destination, not the one typed over it."""
++    text = world.mine()
++    world.accepted(_set(text, POWER_KEY, status="a", target=FUN))
++
++    rule = world.rule(_cid(text, POWER_KEY))
++    assert (":".join(rule.target), rule.auto, rule.held_out) == (FUN, False, None)
++
++
++# --- A5: privacy (every refusal above checks standard error too) --------------------------
++
++
++def test_an_unreadable_coa_is_not_quoted(world: World) -> None:
++    world.v2_store()
++    text = _set(world.mine(), ZETA, status="a")
++    world.coa.write_text('{"contract": "Expenses:ZETA"}', encoding="utf-8")
++    world.refused(text, 2)
++
++
++# --- A6: concurrency ----------------------------------------------------------------------
++
++
++@pytest.mark.parametrize("status", ["a", "x"])
++def test_a_second_accept_is_refused_while_the_first_holds_staging(
++    world: World, monkeypatch: pytest.MonkeyPatch, status: str
++) -> None:
++    staging = importlib.import_module("autobook.staging")
++    monkeypatch.setattr(staging, "_BUSY_SECONDS", 0.1)
++    world.v2_store()
++    saved = _set(world.mine(), ZETA, status=status)
++
++    first = sqlite3.connect(world.store, isolation_level=None)
++    try:
++        first.execute("BEGIN IMMEDIATE")
++        err = world.refused(saved, 2)
++        assert "in use by another run" in err
++    finally:
++        first.close()
++
++    world.accepted(saved)
++    assert sum(map(len, world.recorded())) == 1
++
++
++def test_a_rules_file_changed_before_the_append_is_refused(
++    world: World, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    staging = importlib.import_module("autobook.staging")
++    original = staging.Store.transaction
++    world.v2_store()
++    saved = _set(world.mine(), ZETA, status="a")
++    world.out.write_text(saved, encoding="utf-8")
++    edited = world.rules.read_bytes() + b"# edited meanwhile\n"
++    before = _digest(world.store)
++
++    @contextlib.contextmanager
++    def edited_meanwhile(store: Any) -> Iterator[Any]:
++        with original(store) as held:
++            world.rules.write_bytes(edited)
++            yield held
++
++    with monkeypatch.context() as patch:
++        patch.setattr(staging.Store, "transaction", edited_meanwhile)
++        code, err = world.accept()
++
++    assert code == 2, err
++    assert "changed" in err
++    assert (world.rules.read_bytes(), _digest(world.store)) == (edited, before)
++    for secret in SECRETS:
++        assert secret not in err
++    world.accepted(saved)  # the file as it now stands, unchanged: it is added to
++    assert world.rules.read_bytes().startswith(edited)
++
++
++def test_a_failed_commit_takes_the_appended_rule_back(
++    world: World, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    staging = importlib.import_module("autobook.staging")
++    original = staging.Store.transaction
++    world.v2_store()
++    saved = _set(world.mine(), ZETA, status="a")
++
++    @contextlib.contextmanager
++    def failing_commit(store: Any) -> Iterator[Any]:
++        with original(store) as held:
++            yield held
++            assert b"mined-" in world.rules.read_bytes()  # appended, not yet committed
++            raise sqlite3.OperationalError("disk I/O error")
++
++    with monkeypatch.context() as patch:
++        patch.setattr(staging.Store, "transaction", failing_commit)
++        world.refused(saved, 2)
++
++    world.accepted(saved)
++    assert world.rules.read_bytes().count(b"mined-") == 1
++
++
++# --- A7: a version 2 store ----------------------------------------------------------------
++
++
++@pytest.mark.parametrize("check", [False, True], ids=["decide", "decide --check"])
++def test_decide_works_on_a_version_2_store_and_leaves_it_so(world: World, check: bool) -> None:
++    """A regression guard: green with and without the change."""
++    (world.root / "ledger.beancount").write_text(
++        f"2020-01-01 open {CHECKING} EUR\n2020-01-01 open {FOOD}\n", encoding="utf-8"
++    )
++    config = world.root / "config.toml"
++    config.write_text(
++        '[ledger]\nmain = "ledger.beancount"\nowned = "autobook.beancount"\n'
++        '[[sources]]\naccount = ["Assets", "Checking"]\nkind = "bank"\n'
++        'bankid = "111000"\nacctid = "ACCT-0001"\naccttype = "CHECKING"\n'
++        'ids = "bank"\ncurrencies = ["EUR"]\n',
++        encoding="utf-8",
++    )
++    world.v2_store()
++    world.sql(
++        "INSERT INTO proposals (source_account, line_key, statement_checksum, proposal_id,"
++        " post_date, amount, currency, name, raw_memo, status, ts, proposed_account)"
++        " VALUES (?, 'k', 'c0ffee', 'AB-01JZA1B2C3D4E5F6G7H8J9K0MN', '2026-07-14', -4290,"
++        " 'EUR', 'NAME', 'MEMO', 'pending', '2026-07-15T00:00:00+00:00', ?)",
++        CHECKING,
++        FOOD,
++    )
++    code, review, err = world.run("review-file")
++    assert code == 0, err
++    # `review-file` upgrades the store where there is something to upgrade to: take that
++    # back, so that `decide` meets the store a version 2 run left.
++    for table in ("rule_acceptances", "rule_rejections"):
++        world.sql(f"DROP TABLE IF EXISTS {table}")
++    world.sql("PRAGMA user_version = 2")
++    saved = world.root / "review.txt"
++    saved.write_text(re.sub(r"(?m)^([0-9A-Z]+ +)\?", r"\1a", review), encoding="utf-8")
++    saved.chmod(0o600)
++    before = _digest(world.store)
++
++    code, _, err = world.run(
++        "decide", "--from", str(saved), "--config", str(config), *(["--check"] if check else [])
++    )
++
++    assert code == 0, err
++    assert world.version() == 2
++    assert (_digest(world.store) == before) is check
++    assert world.sql("SELECT status FROM proposals") == [("pending" if check else "approved",)]
++
++
++def test_review_file_upgrades_a_version_2_store(world: World) -> None:
++    world.v2_store()
++    code, _, err = world.run("review-file")
++    assert code == 1, err
++    assert world.version() == 3
++
++
++def test_trial_mine_reads_a_version_2_store_without_writing_it(world: World) -> None:
++    world.v2_store()
++    before = _digest(world.store)
++    assert set(_candidates(world.mine())) == {POWER_KEY, ZETA, KAPPA, OMEGA}
++    assert (_digest(world.store), world.version()) == (before, 2)
++
++
++@pytest.mark.parametrize("status", ["a", "x"])
++def test_checking_a_file_records_nothing(world: World, status: str) -> None:
++    world.v2_store()
++    saved = _set(world.mine(), ZETA, status=status)
++    rules, store = world.rules.read_bytes(), _digest(world.store)
++
++    world.accepted(saved, "--check")
++
++    assert (world.rules.read_bytes(), _digest(world.store)) == (rules, store)
++    assert world.version() == 2
++
++
++def test_checking_makes_no_store(world: World) -> None:
++    world.accepted(_set(world.mine(), ZETA, status="a"), "--check")
++    assert not world.store.parent.exists()
++
++
++def test_a_file_with_no_decision_records_nothing(world: World) -> None:
++    world.v2_store()
++    text = world.mine()
++    rules, store = world.rules.read_bytes(), _digest(world.store)
++    world.accepted(text)
++    assert (world.rules.read_bytes(), _digest(world.store)) == (rules, store)
+diff --git a/tests/test_skeleton.py b/tests/test_skeleton.py
+index 058152e..6f56f9a 100644
+--- a/tests/test_skeleton.py
++++ b/tests/test_skeleton.py
+@@ -31,6 +31,7 @@ IMPLEMENTED = {
+     "autobook.pipeline.paperless",
+     "autobook.pipeline.review_file",
+     "autobook.pipeline.review_parser",
++    "autobook.pipeline.rule_candidates",
+     "autobook.pipeline.rule_pattern",
+     "autobook.pipeline.rules",
+     "autobook.pipeline.statement_source",
+diff --git a/tests/test_staging.py b/tests/test_staging.py
+index aac97f2..d8fa332 100644
+--- a/tests/test_staging.py
++++ b/tests/test_staging.py
+@@ -706,6 +706,10 @@ COLUMNS = {
+     "reviews": "review_id version_tuple row_revisions ts gate_results baselines",
+     "operations": "operation_id batch operation committed_ts",
+     "preimages": "path batch operation kind sha256 kept_ts",
++    # Version 3: what `rules accept` records of the mined rules.
++    "rule_acceptances": """sequence rule_id held_out_coverage held_out_correct
++        min_precision min_held_out mined_cutoff accepted_ts""",
++    "rule_rejections": "candidate_id held_out_coverage held_out_correct rejected_ts",
+ }
+ NOT_YET_WRITTEN = (
+     "clearing_accounts",
+@@ -713,6 +717,8 @@ NOT_YET_WRITTEN = (
+     "reviews",
+     "operations",
+     "preimages",
++    "rule_acceptances",
++    "rule_rejections",
+ )
+ 
+ 
+@@ -725,8 +731,8 @@ def version(world: World) -> int:
+     return int(row["user_version"])
+ 
+ 
+-def assert_version_2(world: World) -> None:
+-    assert version(world) == 2
++def assert_version_3(world: World) -> None:
++    assert version(world) == 3
+     for table, names in COLUMNS.items():
+         assert columns(world, table) == set(names.split()), table
+     for table in NOT_YET_WRITTEN:
+@@ -750,10 +756,10 @@ INSERT_PROPOSAL = (
+ )
+ 
+ 
+-def test_a_fresh_store_has_every_table_and_column_of_version_2(world: World) -> None:
++def test_a_fresh_store_has_every_table_and_column_of_version_3(world: World) -> None:
+     admit(world, MARCH)
+     assert world.store == world.root / "autobook" / "staging.sqlite3"
+-    assert_version_2(world)
++    assert_version_3(world)
+ 
+ 
+ def test_a_line_is_staged_once_by_the_primary_key(world: World) -> None:
+@@ -843,7 +849,7 @@ def test_a_version_1_store_is_upgraded_in_place_with_every_row_kept(world: World
+     result = world.propose(world.put(again))
+     assert result.code == 0, result.err
+ 
+-    assert_version_2(world)
++    assert_version_3(world)
+     assert world.store.stat().st_ino == inode
+     for table in VERSION_1_TABLES:
+         assert set(before[table]) <= set(rows(world, table, names[table])), table
+@@ -866,7 +872,7 @@ def test_a_failed_upgrade_leaves_the_version_1_store_as_it_was(world: World) ->
+     assert world.query("SELECT type, name, sql FROM sqlite_master ORDER BY name") == before
+ 
+ 
+-@pytest.mark.parametrize("unknown", [3, 99])
++@pytest.mark.parametrize("unknown", [4, 99])
+ def test_an_unknown_version_is_refused(world: World, unknown: int) -> None:
+     admit(world, MARCH)
+     write(world, f"PRAGMA user_version = {unknown}")

@@ -1,0 +1,25 @@
+feat(review-file): write the pending queue as a review file
+
+Saving the review file is how bookings get approved, and Autobook could not
+write one yet. `autobook review-file` now writes the pending rows to
+standard output in proposal 0005's format and records that review in the
+staging store, so that a later `decide` can bind the saved file to exactly
+what was shown. It starts no editor and reads no ledger.
+
+A row is pre-marked `a` only where every check is recorded as passed;
+everything else is `?`. Nothing writes a classification or a check result to
+staging yet, so every row the command shows today is `?`. Text copied from a
+bank statement is kept on its own line and cannot forge another row. Rows
+marked out of scope are not listed until staging can show them correctly
+(#128).
+
+Until the ledger writer's lock exists (#38), only `propose` could write.
+`review-file` is now a scoped exception: it writes staging only, in one
+transaction. The review has no version tuple yet; the version gate (#46)
+must treat such a review as stale.
+
+The review-file specification now says that a match found by search on a
+line offered for foreign-exchange confirmation is not pre-marked: only `m`
+confirms it.
+
+Fixes #32

@@ -228,3 +228,101 @@ cycles; the earlier 15 were reviewed on 12-02 and 12-06.)
 - After #1119 is fixed: a patch that adds or renames files gets no false C4-ci red. Watch
   the next bundle that moves a file.
 - Earlier criteria still stand for #575, #1093, #1094 and #1095.
+
+# Act review — 2026-12-14 — cycles considered: issue_32, issue_35, issue_42, issue_126, issue_179, issue_182, issue_186, issue_194, issue_195, issue_198, issue_199, issue_203, issue_204, issue_205, issue_210, issue_239, issue_240, issue_242, issue_243, issue_245, issue_246
+
+New since the 2026-12-09 review: the 21 cycles above. The index lists 41 frozen cycles; the
+other 20 were reviewed on 12-02, 12-06 and 12-09.
+
+## What the cycles' records exposed
+- **Problems already routed keep recurring, as expected while upstream is pending:**
+  - T5/C1 prior art is NEEDS-HUMAN in every cycle with a patch (#575 open).
+  - Briefs were written against unmerged prerequisites (`PLANNED` while targeting
+    `@ main`) in issue_195, 199, 205, 240, 42 and 243. In issue_205, Do also ran without
+    `PDCA_VERIFY_BASE` and built anyway (#1093 open).
+  - The size backstop fired in 10 cycles. The human overrode it for the 5th time in
+    issue_243 (183 KB) (upstream #719, local Ralphovi/autobook-pdca#43).
+  - §10 follow-ups went unfiled for the 4th review in a row: about 25 items, only
+    issue_203's reached the tracker (#1095 open). Filed below.
+  - The plan reviewer still has no shell, because the instance is still on v0.59.0.
+- **Split children are planned without the tracker record** (7 cycles):
+  - issue_194, 195, 239 and 245 have no `notes.json` at all.
+  - issue_203, 205 and 210 got `notes.json` and `sources/` only *after* the first plan
+    review (file timestamps, e.g. issue_205: review 12-13T17:57, notes 12-14T00:40).
+  - The copy in the harness is correct (`src/pdca_harness/leaves.py:4146-4150`); the inputs
+    simply do not exist yet when the review runs. Already upstream as
+    eduralph/pdca-harness#761 (and #641), so no new filing. A stale plan finding about it
+    is carried into the final §6 (issue_210), which is local Ralphovi/autobook-pdca#42.
+- **New, local, already filed at sign-off (issue_195):**
+  - Ralphovi/autobook-pdca#40: C4-verify runs 0 tests because `run-verify.sh` filters on
+    the removed `applier` marker under `--strict-markers`. Seen in issue_195, 35, 239 and
+    240. The fix is in progress in the working tree (`engine/scripts/run-verify.sh`).
+  - #41: the headline reads "pass" over an unverifiable row.
+  - #42: resolved plan findings come back as open §6 items.
+  - #43: the size backstop counts test-design rounds.
+- **New, a gate gap: binding checker scripts no gate runs** (issue_198, 203, 210). The
+  docs-only review-file spec slices named scripts under `results/` as their binding
+  red→green proof: `check-decision-table.py`, `check-table-ownership.py`,
+  `check-pinned-cells.py` and `check-0005-anchors.py`. C4-verify said "unverifiable,
+  ships no test". The reviewer could not run the scripts and re-implemented them, so its
+  verdict was provisional. Each bundle therefore needed a human to re-run them at sign-off.
+- **Design work run through PDCA.** The review-file spec took 8 bundles (126 → 198/199 →
+  203/204/205 → 210/211), several with 3–6 rejected rounds. At issue_210 the human noted
+  "this topic will be reworked", and Ralphovi/autobook#214/#215 now change the design.
+- **Seen once, no delta:** issue_42's and issue_199's briefs cite `engine/scripts/run-verify.sh`
+  as if it were in the target. issue_32 had citations drifting about 119 lines on a stacked
+  base, which is #1093's cause.
+
+## Process deltas
+- Gate (harness-owned, filed upstream, not patched locally): a brief can declare check
+  commands. The driver runs each on BASE (red) and on BASE + patch (green) and records it as
+  a gate row with its log in `gate-logs/`. A declared check that cannot run is
+  UNVERIFIABLE, never dropped. (`templates/brief.md.tpl`, the C4 gate runner,
+  `.claude/agents/planner.md`, `.claude/agents/reviewer.md`)
+  https://github.com/eduralph/pdca-harness/issues/1241. Status: routed, pending upstream.
+- No delta for the recurring signals already routed (#575, #719/#43, #761, #1093, #1095)
+  or filed locally at sign-off (#40–#43). Asking again adds nothing.
+
+## Follow-ups routed (not process deltas — work handed to an owner)
+- Design issue, for the human to schedule outside the PDCA cycle: the review-file spec and
+  the 0005 "ledger leads" redesign (#214/#215). It needs architecture decisions settled in
+  a design phase before more slices are briefed; 8 bundles of spec iteration show PDCA is
+  the wrong tool for it. Owner: Eduard. No brief authored.
+- Bugs in Autobook, §10 follow-ups, one issue per cycle (filed in Ralphovi/autobook,
+  human approved):
+  - (a) issue_182: ch.14/ch.7 out of line with D0's result; D0 leftovers for D3:
+    https://github.com/Ralphovi/autobook/issues/252
+  - (b) issue_186: bound capturing-group memory (cap memo length or drop the groups):
+    https://github.com/Ralphovi/autobook/issues/253
+  - (c) issue_194: a clearing-account currency change approves the rest of the file; L2
+    not enforced: https://github.com/Ralphovi/autobook/issues/254
+  - (d) issue_239: `_exact_sum` depends on input order; cancellation overclaim; the #36
+    refusal decision: https://github.com/Ralphovi/autobook/issues/255
+  - (e) issue_240: settlement window outside `settlement_accounts`; order #238 after #240:
+    https://github.com/Ralphovi/autobook/issues/256
+  - (f) issue_243: five rule-staleness gaps: https://github.com/Ralphovi/autobook/issues/257
+  - (g) issue_245: four `trial mine` gaps: https://github.com/Ralphovi/autobook/issues/258
+  - (h) issue_246: three `rules accept` writer gaps:
+    https://github.com/Ralphovi/autobook/issues/259
+  - (i) issue_32: `may_premark` pre-marks on an empty currency or a shown FX hold:
+    https://github.com/Ralphovi/autobook/issues/260
+  - (j) issue_42: 0-cent lines; fixed split cents carry no currency:
+    https://github.com/Ralphovi/autobook/issues/261
+- Deliberately not filed (human decision): the review-file spec rulings in §10 of
+  issue_194 (the own-account `a` baseline, `human_correction` for rebinds), issue_203
+  (L1 FX-leg wording, the `s`/`x` reading of §10.3), issue_204 (a per-row decision counter)
+  and issue_210 (G1 reach, one-way holds). The redesign above replaces them. issue_195's
+  writer-lock item was already noted against Ralphovi/autobook#38 at sign-off.
+- Open Act item, owner Eduard, carried from 12-09: v0.60.0 is now released (2026-12-14).
+  Next step: run `copier update` to v0.60.0 and confirm it at the next review.
+- Open Act item, owner Eduard: land the Ralphovi/autobook-pdca#40 fix (uncommitted
+  `run-verify.sh` change) so C4-verify runs tests again.
+
+## How effectiveness will be judged
+- After #40 lands: no C4-verify "0 tests ran" or "Unknown marker" in the next 3 cycles.
+- After #1241 lands: a docs-only bundle with a declared checker has a gate row for it, and
+  no §6 item asks a human to re-run a brief's binding script.
+- After the 0.60.0 update: no "Bash was unavailable" in plan-reviewer output.
+- The next Act review finds issues #252–#261 triaged. Any §10 follow-up still unfiled
+  counts against #1095.
+- Earlier criteria still stand for #575, #719, #761, #1093, #1094 and #1095.

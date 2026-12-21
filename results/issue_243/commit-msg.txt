@@ -1,0 +1,27 @@
+Suspend a mined rule's auto once review corrects it
+
+An accepted mined rule kept pre-marking rows however often review
+corrected it, until someone edited the rules file by hand.
+
+decide now counts each correction a user records against a rule, in the
+same transaction that records it (staging schema v4). A mined rule whose
+count is above the count its latest acceptance saw is stale, and so is a
+mined rule with no acceptance record. rule_staleness.stale_rules()
+returns that set for rules.classify(..., not_auto=...), so the rule
+still decides the row but is no longer pre-marked, and the rules file
+stays untouched. Nothing in propose passes the set yet (#232).
+
+trial mine offers a stale rule again on a line flagged stale:N:C, with
+numbers that count each row review corrected away from the rule as a
+miss. rules accept records the new acceptance and lifts the suspension
+only when those numbers meet both bars, at bars no lower than the
+rule's last acceptance. A rule corrected before any acceptance measured
+it is never lifted, and its unflagged offer is refused. A stale rule
+that mining can no longer measure is named on standard error by its
+rule ID and stays suspended.
+
+decide refuses, with exit 2, a decision that would record a correction
+against a rule in a store older than v4. rules accept upgrades the
+store in the transaction of its records.
+
+Fixes #243

@@ -1,0 +1,23 @@
+docs: draft the review-file spec for candidate entries
+
+Autobook's review file asks the user to decide on staged bank lines,
+sometimes against entries already in the ledger. Nothing yet said how
+those entries are shown, which marks the user may set, or what gets
+recorded, so the code writing the file (#32) and the code reading it
+back (#194) would each have had to invent it.
+
+Add the first specification, as an unstable draft. It covers candidate
+lines and the `m` mark, identical and destination-account candidates,
+the record of what the user approved, the `u` ("unrelated") mark, and
+which decisions rows that must not create an entry still offer, with
+examples and conformance cases. Replacement and withdrawal of a
+decision, and `unverified` rows, are left to #199.
+
+Where the ledger proposal can be read two ways about `m` on a
+currency-exchange candidate, the draft allows it on that candidate only,
+not on every candidate of the row, and records this as its own decision
+under Open questions.
+
+Refs #126
+
+Fixes #198

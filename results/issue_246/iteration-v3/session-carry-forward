@@ -1,0 +1,6 @@
+Brief v3 is sound; production code (~55 KB) is under the 150 KB limit, so no split. Fix the review findings in src/autobook/pipeline/rule_accept.py:
+1. T5: cleanup after a failed acceptance insert (e.g. SQLITE_FULL ends the transaction) must not remove an appended rule another run has since recorded (:313, :353). Never leave an acceptance recorded without its rule. Add a two-run test that uses a real SQLITE_FULL.
+2. T3/C5: a Ctrl-C (catchable) after a short write behind an in-place save left an unloadable rules file, and replay exited 2 (:484, :532). Take the bytes back, or make replay repair it. If an uncatchable kill after a full append behind a `rule = []` save cannot be closed before #38, name that window in A7, ch.5 and ch.14. Add tests.
+3. Exit-2 message says "nothing was changed" while F still ends with B (:495-498). Decide `left` from same-file + F ending with added[:written], not file length. Add a "save after the write that keeps B" row.
+4. A8 re-run after a hand-edited accepted rule must say "already accepted": check acceptance records before the "differs" check (_additions :206 vs _refuse_accepted :304/:141). Add a test that edits the rule.
+5. A9 bad-store tests must reach the intended refusal on the red leg: seed the bad store directly instead of creating it through `rules accept` (tests/test_rules_accept.py:1961).

@@ -1,0 +1,11 @@
+{
+  "mode": "stacked-pr",
+  "branch": "enhancement/194-review-file-parser-and-decide",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/225",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-14",
+  "id_pending": false,
+  "stacks_on": []
+}

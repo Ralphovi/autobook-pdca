@@ -1,0 +1,21 @@
+# Security review (advisory): review-file-unverified-rows-and-s2-groups
+
+**Attacker-reachable inputs this diff touches:** item 5 of the threat model (*the review file as handed back*), but only as a specification. The patch is docs-only (`docs/design/specs/review-file/v1.md`), and `pipeline/review_file` is still a stub. It defines how `decide` treats the user's marks on `unverified` rows and what `review-file` pre-marks there. It changes no code, no write path and no fixture that holds real data.
+
+## Findings
+
+No finding at any severity on the threat model's scale.
+
+## What I checked (target `v1.md` as patched; 0005 §10.3 at `0005-beancount-ledger.md:1648-1676`)
+
+- **A booking reaching the ledger without approval (Critical).** None of the new `unverified` cells (patch hunk at `v1.md:840-859`) puts a row in the write batch. Every `record` outcome says "nothing is written to the ledger" and the row stays `unverified`. That matches 0005 `:1648-1658`: decisions on these rows are staging-only and never part of the write batch. G1 (`v1.md:927-946`) moves rows to `rejected` in staging only. C13, C47, C193 and C194 each say the ledger stays byte-identical.
+- **A pre-filled default standing in for consent.** The patch narrows pre-marking, which addresses the v6 "medium" item the brief carries forward. An `m` is pre-marked only where the review record that holds the approval recorded the row at its current revision (`v1.md:1076-1086`). Any revision change rules the pre-mark out: a memo change, a gate result, or `resolve`'s own increment. So a pre-marked `m` saved unchanged only re-asserts a reapproval the user typed at that same revision. C44, C188 and C189 cover the opposite cases: no reapproval happens without a mark the user typed. The unmarked held line (`v1.md:1099-1108`, R5 `:1190-1193`) only records the line. It approves nothing until the user types `m`, and that is trusted intent.
+- **Memo text forging or shifting a review row.** The new `#` comment above a pre-marked `unverified` row has fixed wording and contains no memo text. The spec states that "the parser takes nothing from it" (`v1.md:1096`, C187). Stage 1 still takes row structure from the parser. A pre-marked `m` left as written decodes like a typed one (G1, C193), so G1 cannot be bypassed by an `m` the user did not see.
+- **Claims and chosen matches (High, the match-check bullet).** G2 now also accepts a re-asserted match on an `unverified` row (`v1.md:959-961`). It still requires the row to hold the same `matched_entry` and `match_source` the review held, plus G2's identity and fingerprint checks. A different candidate (C177, C185) and an entry edited since the review (C180, C183) both exit 5. A rebind of an orphaned `unverified` row (C181) is staging-only and checked by G2.
+- **Edits.** On an `unverified` row, "Edited" now counts every account that is typed over (`v1.md:783-787`), and every decision except `x` then exits 5. This is stricter than before. No edit can ride on a reapproval.
+- **G1 reaching rows the review does not list (C194).** An `x` on one row rejects the S2 group's unresolved rows, including a row the review file does not show. Their entries are relinquished and are no longer removable by `undo` (`0005:2278`). This is 0005 §10.3's group-aware rejection (`0005:1652-1656`), not a new trust decision. Nothing is written to the ledger. A wrongly approved booking cannot result, because rejection only gives an entry up to the user's ownership. I record it as a design property for the human's awareness, not as a finding. Outside a pre-marked row, the review does not tell the user that an `x` takes a whole group with it (the group note is only in the pre-mark comment, `v1.md:1092-1094`). If the human wants the review to show group membership everywhere, that belongs to 0005 §12 or a follow-up, not to this diff.
+- **Privacy / fixtures.** E4 and C170–C194 use only synthetic IDs, placeholder merchants ("MUSTERMARKT", "ZETA MARKT") and `Muster` securities. There are no IBANs, real memos, document content or correspondents.
+- **Gates.** C4-ci passes. C4-verify is unverifiable (docs-only, as the brief expects). T2 reports that no security-relevant path is touched, which fits a spec-only change.
+
+No attacker-reachable code path changed, and no NEEDS-HUMAN item comes from this lens.
+<!-- pdca:leaf-complete -->

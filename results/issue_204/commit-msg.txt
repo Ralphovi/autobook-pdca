@@ -1,0 +1,17 @@
+docs(review-file): decide applied rows, orphan repair and re-review
+
+A review file can be read again after its rows were decided or booked. The
+draft spec still refused most of those cases, even a plain retry of a booked
+row, and saving a later review unchanged could withdraw a match the user had
+chosen.
+
+Retrying a booked row now changes nothing, and a booked row whose matched
+entry was edited can be matched again or rejected. A later review writes a
+recorded choice back as marked, or keeps it with a comment when an identical
+entry prevents the mark. New checks refuse many out-of-date files; the pull
+request lists the known gaps.
+
+This completes rows left open in
+70b4881313553de18b2e6ab795f9140f8772460b. It is documentation only.
+
+Fixes #204

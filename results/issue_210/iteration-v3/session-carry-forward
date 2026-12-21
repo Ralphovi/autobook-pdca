@@ -1,0 +1,6 @@
+Rebuild on the same brief to fill the spec gaps found at Check (the 448-cell table, the 9 pins and the anchors hold — keep them):
+- G1 group relation: say exactly which rows "hold each other" — one-way hold (A holds B but B no longer holds A), transitive chains, rows from different batches — and add the one-sided C172 variant (only 2d4f6a's amount edited) with its outcome for `x` on each row. If 0005 §10.4 doesn't settle it, record it as a numbered Open question and don't guess.
+- Rebind-kept claim: R6 / the cells at v1.md:847, :850 and :856 (C181) depend on "the claim the rebind kept", but staging only stores human_correction, which an ordinary rebind also sets (and releases, :828). Name the fact that tells them apart (a staging field or a recovery-spec rule) so c9e2d5 (C135→C162→failed resolve --keep-current) doesn't regain the orphaned claim on Q, and add that case.
+- Numbering: the new Open question is 34, not 33 (33 is #211's); don't write "C187 to C199 are not used" — C187 onwards is #211's; fix the :853 cross-reference.
+- T5: add a parser case with a `search` review-record entry as fixture data, showing `a` reapproves the unchanged match and is refused (exit 5) once it is orphaned.
+Unchanged at this sign-off: the K4 create+`m` exit-5 ruling and the base (stacked on 956a92c / #209).

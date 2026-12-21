@@ -1,0 +1,26 @@
+feat: add a private rules file and one precedence order for booking
+
+Until now booking rules existed only inside the backtest. Users can now keep
+them in a TOML file, by default ~/.config/autobook/rules.toml, and a new rule
+engine says for each statement line where it would be booked, why, and whether
+it is safe to pre-mark. No command calls the engine yet.
+
+A creditor-ID rule is asked first, then memo-pattern rules, then the guess
+from booking history. A merchant listed as ambiguous is never pre-marked
+unless a creditor-ID rule decides it. A line is left for the user when rules
+disagree, a split does not add up or leaves nothing for its remainder, or the
+target account cannot take it. Trade rules send a line to the source's
+clearing account. A report counts where rules, and rules and history, disagree
+on past lines.
+
+The loader refuses the whole file on any fault, and refuses a file that other
+users have any permission on. Its errors name the rule without quoting a
+pattern or creditor ID.
+
+This builds on the rule-pattern language added in
+d40baba57cb78068c7fd5e70d161da082b98b973 and puts it to use in the rules file
+and engine.
+
+Closes #186
+
+Fixes #42

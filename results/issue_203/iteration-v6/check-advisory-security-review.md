@@ -1,0 +1,17 @@
+# Advisory security review — review-file R4 decide table (#199)
+
+**Attacker-reachable inputs this diff touches: none.** The patch changes only `docs/design/specs/review-file/v1.md`, a design spec. No parser, `decide`, `apply`, staging or ledger code changes, so no statement file, review-file edit, memo or paperless response reaches new code. Gate T2 agrees ("no security-relevant path touched", `gate-logs/T2-threat-model.log`). The threat model (`.oss-scanner/threat_model.md`) lists the pipeline's `review_file` as a stub and apply, decide, journal and review-file behaviour as "designed only". So this patch cannot introduce a runtime finding, and the threat model does not need an update.
+
+The spec does fix how the future parser and `decide` will treat a file the user edits. That file is a "Where untrusted input enters" surface: a user mistake or a stale saved file can do harm with no attacker. So I read the new rules for the classes the rubric names under *Ledger writes*, *Idempotency* and *Double-booking*. None of them is weakened:
+
+- **Re-reading a saved file is deterministic.** `v1.md:359` and `v1.md:543`: a confirm's entry comes from `held_match`, which is frozen in the review record and is never changed afterwards. It does not come from the live `matched_entry`. So a re-saved or replayed file cannot be steered onto a different entry by a later state change. K1 (`v1.md:685`) aborts `a`, `s` and `u` under an `orphan` offer at stage 1.
+- **A retry on an applied row books nothing twice.** `v1.md:772` and the rows after it: when the same decision is seen again on an `applied` row, the outcome is a no-op. Any other decision on that row exits 5 and points to `autobook undo` (`v1.md:775`). No cell lets an `applied` row be created again. C14 covers the retry and the changed-decision variants.
+- **A create cannot slip over an existing entry.** G3 (`v1.md:826`) refuses a create over a `search` match that the review did not show as proposed (C127). G2 re-checks every match or confirm against the loaded ledger under the writer lock. It refuses identical copies, edited entries and a second claim in the same source account and currency (C120, C124, C136). A claim that `x`, `s` or a create released is taken again only through G2 (K2).
+- **No row is approved without a decision.** `keep`/`omitted` never moves a row to `approved`. The one place a `?` leaves a row `approved` is `v1.md:740`: a `chosen` or `rebound` match whose claim is orphaned. That row stays `approved` with its earlier approval, `decide` reports it, and `apply` queues it because matching in that account is paused. It is a match, so no new posting is written. The spec states the conflict with 0005 §10.3 as an Open question (`v1.md:1622`, cases C123 and C140), so it is not a finding here.
+- **Privacy and fixtures:** example E6 and cases C116–C149 use synthetic names and accounts only (Mustermarkt, Zeta Markt, `Aktiva:Bank:*`). They contain no IBAN, no real memo and no document content. No money in the spec is a float: amounts are `amount_cents` or display text.
+
+**Test coverage:** this is a spec, so there is no unit test. C4-verify is `unverifiable` because no test ships. The conformance cases do cover the hostile or mistaken path, not only the friendly one: stale files (C121, C133), files replayed after apply (C14), identical copies (C124, C136) and orphaned claims (C118, C140, C145, C148). When #32 and #194 are built, they must turn these cases into tests. That belongs to their scope, not this diff.
+
+No findings.
+
+<!-- pdca:leaf-complete -->

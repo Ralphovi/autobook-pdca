@@ -1,0 +1,5 @@
+Human overrode the size backstop: the slice stays as one; do not re-plan or split it.
+Fix the two remaining findings in this round:
+- C5/T5: a clean load where a plugin adds a balanced transaction with an unset flag or narration must not abort the whole `existing` request (reader.py `_existing_entry`, contracts.py ExistingEntry). Add clean-load regressions with each field unset, asserting listing, matching, screening and round-trip.
+- Pin `ExistingPosting.moves` (contracts.py:339): add an entry with a single negative posting in the searched account and assert it moves, so `!= 0` vs `> 0` is distinguished.
+Optional, small: give the A3b cost leg a label (e.g. {64.00 EUR, "lot-1"}) so `label=cost.label` is pinned.

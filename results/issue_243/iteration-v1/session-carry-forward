@@ -1,0 +1,6 @@
+Rejected because re-acceptance can lift a suspension on numbers that were never measured. Human decision at sign-off (option A, supplements B3): `trial mine` writes the rule's current correction count C into the stale flag (`stale:N:C`, covered by the check value); `rules accept` refuses the whole file (exit 5, line number, OLD_OFFER-style reason, no account named, both files byte-identical) when the live correction count differs from C. Add a test: offer saved, a further correction, accept refuses.
+On the stale path, refuse a rule whose rules-file entry differs from the mined candidate in any field except auto/held_out/mined_cutoff (today `rule_accept.py` `_offered` compares only the target; `trial.py` offer filter likewise); an edited creditor/pattern must not be re-accepted on the original numbers.
+Per B3, `trial mine` must still write a target-edited stale line so `rules accept` refuses it with TARGET_CHANGED, rather than silently dropping it (`trial.py:1254`, `tests/test_rule_staleness.py:614-621`).
+Add a test for the unchanged-`saved` guard (`decide.py:581`): typed-over reject to X on a rebound row, then decide `a` to X counts once, not twice.
+Update the threat model's lines on re-offers after acceptance and rule IDs in acceptance messages.
+Size is fine (49 KB production code, under the 150 KB limit); do not split.

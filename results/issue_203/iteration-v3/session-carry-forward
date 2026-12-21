@@ -1,0 +1,8 @@
+Slice is too big (size backstop tripped: 2 rounds, ~47 KB single-file patch, depth-2 split of #199) and its gates test table shape only, so cell-semantics findings recur every round.
+Re-plan should:
+- Split the held_match / R1 decoding record fix out as its own slice.
+- Make the success criterion falsifiable on owned cells: pin specific (state, decision) -> outcome rows for every settled (S1) item, not just partition/ownership.
+- Restate inherited labels (K1, K2, (c), (d), A4, G2, G3, v5/v6 decisions) inline in the brief instead of pointing at results/issue_199/brief.md.
+- Decide up front whether G4 (file-wide evidence-only refusal) and the human_correction column change belong here or in a 0005 amendment; decide the step-1 vs step-2 precedence order (or make it an Open question).
+- Fix the brief's internal conflicts: (A) amendment list must include v1.md:747, :1196, :1333 for (P); give real tracker issue numbers for #204/#205 link targets.
+- Address reviewer contradictions: closed-destination live check under the lock; R5 u-on-orphan refusal for applied/unverified interim rows; re-saved `a` on an already-applied row aborting the whole file vs 0005 skip; G3 bypass via two saves.

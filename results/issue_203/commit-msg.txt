@@ -1,0 +1,19 @@
+docs(review-file): say what a later decide does to an earlier one
+
+A row can be decided again when a saved review file is read a second time,
+or when another current review lists it. The draft spec left that open, so
+the code writing the file and the code reading it back could not tell what
+the user's marks would do to a decision already recorded.
+
+Specify this as section R4. A file is first decoded from its own text and
+its review record; `decide` then picks each row's outcome from one table,
+using the row's state at that moment, plus checks on the ledger and on the
+file as a whole. The review record now names the line of the proposed match,
+so `a` on a saved file reads the same way every time.
+
+Rows that are unverified, applied or repaired have interim outcomes only,
+mostly refusing the file, until their own revisions decide them. This
+completes parts of the draft added in
+aa45ca355bf1fd9bfc29d8ff7a6f23ddba29f65c.
+
+Fixes #203

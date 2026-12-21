@@ -1,0 +1,21 @@
+feat: define one checked language for rule match patterns
+
+A rule decides how to book a statement line by matching a pattern against
+its cleaned-up memo. The rules file will let users write these patterns by
+hand, so what a pattern may contain and what it matches has to be settled
+first. The form in proposal 0004, ^TOKEN\b, never matches a memo ending in
+punctuation such as "MUSTER GMBH.", and an unrestricted regular expression
+can stall a run through catastrophic backtracking.
+
+Mined, hand-written and LLM-drafted patterns and the ambiguity flags now
+share one definition: Python regular expressions limited to a safe subset,
+anchored at the start of the memo. A pattern outside it is refused when it
+is loaded, with an error that names the rule and never quotes the pattern or
+a memo. The miner uses the same code, and the patterns it proposes and what
+they match are unchanged, so each can be written to the rules file and loaded
+back as it is.
+
+The language is written down in proposal 0005 section 6.1. Using it in the
+rule engine and the rules-file parser is left to #42.
+
+Refs #186

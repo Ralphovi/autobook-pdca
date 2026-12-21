@@ -1,0 +1,6 @@
+Six builds (three at opus/max) and one re-plan did not converge: open items 18→18→18→27→32→32, patch 45→70 KB. The v4 re-plan's shape works — the two-stage model, the decide-table format, check-decision-table.py (59 rows, 3360 cells, exact partition) and the precedence order are sound; keep them as the base, do not rebuild them.
+What fails each round is cell *semantics* vs 0005: every pass surfaces a fresh handful of wrong outcomes. The slice is too big — split it in Plan (`autobook-pdca split 199`), e.g.:
+ (a) pending/approved rows + claims: G2 must require exact-one live resolution at decide time (§8.2/§18.1); a `chosen` match when the orphan has gone (reverted edit) must exit 5 or be an Open question.
+ (b) creates on proposed matches: `held_match: search` applies to EVERY match_existing/search match, not only trade matches (v1.md appositive at :150/:544/:853) — else ordinary matched rows abort; limit G3 to pending/approved with Edited=no (skipped/rejected and typed-over creates must not be exit 5; R3 "refuses no file").
+ (c) unverified rows, pre-marking and reapproval: make C145's fresh reapproval reachable (held_match vs unmarked line after re-propose), E4.
+Also: precedence step 0 must come after 0005 §12's handed-back-file checks (lstat/fstat/fstatfs → exit 5), not start at the writer lock.

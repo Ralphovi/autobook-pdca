@@ -1,0 +1,11 @@
+{
+  "mode": "stacked-pr",
+  "branch": "enhancement/42-rules-file-and-precedence",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/202",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-10",
+  "id_pending": false,
+  "stacks_on": []
+}

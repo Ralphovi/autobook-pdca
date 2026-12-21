@@ -1,0 +1,8 @@
+Rebuild on the same brief; the core fix holds (no wrong `a` reachable today), but fix these review-safety gaps found at Check:
+- I1 (T5): preserve an existing `u` mark on covered settlement evidence when the separate deferral flag is unset — today it renders `-` (offer `full`), so an unchanged save ends coverage and can reopen a closing-balance deferral (review_file.py:300, :364; v1.md:1128 R5).
+- I2: give each pre-mark bar in `may_premark` its own single-cause test case so deleting any bar turns the suite red: `out_of_scope=True` with gates passed and `multi_currency=False`; `fx_ground=True`; `trade_queued=True`; a settlement screen whose entry is on the confirmed `search` line without `deferring_evidence` (tests/test_review_file.py:218-251).
+- I3 (C5): do not pre-mark `a` when escaping changes the shown currency — add `_column(row.currency) == row.currency` to the pre-mark condition (review_file.py:283, :429).
+- I4: do not pre-mark `a` (or refuse the row) when the destination equals a renderer placeholder: `(none)`, `(split)`, `(orphaned match)` (review_file.py:493-499).
+- Optional D3: include the proposal ID (not memo/name/account/amount) in the "a staged row cannot be shown" exit-2 message.
+Not a size problem: production code is ~42 KB (tests/docs make up the rest of the 107 KB), so do NOT split.
+Keep everything else as built (row-ID form, layout, escaping, v1.md:373-377 FX-provisional rule, all-`?` command output, #128 out_of_scope deferral); `unverified` pre-marking still follows the brief pending #205/#211.

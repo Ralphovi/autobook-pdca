@@ -1,0 +1,6 @@
+Fix the five spec findings from round 4; keep everything else as built (earlier rounds' fixes hold). Human chose iterate-do over the size-backstop's iterate-plan.
+- C5 / R3 edited destination: compare the searches the edit affects (account+currency exact-hit predicates), not just the set of named accounts. Swapping E2 row e7f8a9's +60/+40 EUR destination accounts must queue the row with no approval carried forward; add a case.
+- T5 / R5 unrelated judgement: specify what happens to a saved `u` when the row's offer stops allowing `u` (e.g. rule fix turns an E5-style row into ordinary no_chosen_match): stored-but-not-rendered or expired. A fresh unedited review must parse; add a case.
+- Define "§7 FX confirmation" in Conventions item 4: any candidate with movements in more than one currency, or a gate-held row resolving against an existing entry. Add a case: single-currency Girokonto row −80,00 EUR whose sole candidate is −80,00 EUR Girokonto / +68,40 GBP Pfundkonto → offer `full`, `m` recorded with match_source `chosen`.
+- E3 row 3e4f5a backstory: name its source account so that offer `full` actually holds (e.g. a settlement account); file lines and C40–C43 unchanged.
+- R3 typed-over "the file is not refused": scope it to rows whose offer allows `a` (full, no_chosen_match), so it no longer reads against R6's no-create abort (C51/C52).

@@ -102,5 +102,101 @@
     "status": "open",
     "applied_date": null,
     "location": ""
+  },
+  {
+    "signal": "validation \u2014 fitness-to-purpose \u2014 decide whether the rendered",
+    "raw": "Validation \u2014 fitness-to-purpose \u2014 Decide whether the rendered intake and ledger-triage wording let reporters route OFX problems correctly and triagers preserve the integrity priority \u2014 the local checks establish the wording change and regressions, not GitHub rendering or a live triage judgment (`.github/ISSUE_TEMPLATE/config.yml:4\u20139`, `.github/ISSUE_TEMPLATE/bug.yml:42\u201353`, `.github/triage/prompt.md:16\u201317,52`).",
+    "first_seen": "2026-12-14",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "confirm the close disposition 'split' (no patch was",
+    "raw": "Confirm the close disposition 'split' (no patch was built). Override to a fix path (iterate-to-Do) if the close is wrong.",
+    "first_seen": "2026-12-14",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "plan advisory: 8 finding(s); brief revised: yes (plan-advisory-*.md)",
+    "raw": "Plan advisory: 8 finding(s); brief revised: yes (plan-advisory-*.md)",
+    "first_seen": "2026-12-14",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "**there is no tracker record to check the",
+    "raw": "**There is no tracker record to check the problem statement against.** The sandbox holds only `brief.md` and `dependency-state.json`: no `notes.json` and no `sources/`. So the brief's framing (\"missing functionality\", the 2026-12-10 binding decision that the parser is pure and covers every row kind, the \"lesson of #27\") cannot be checked against the thread. The code side holds up: `cli.py:95-151` has only `export`/`propose`/`trial`, `review_file.py:13-18` is a stub, and `cli.py:54-66` has no code 5. Before sign-off, confirm that the thread record really is empty and was not just left out of the bundle.",
+    "first_seen": "2026-12-14",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "c4 autobook gate: nox -s gate (fmt/lint/types/test/typos/docs) failed",
+    "raw": "C4 Autobook gate: nox -s gate (fmt/lint/types/test/typos/docs) FAILED (gating) \u2014 nox > * docs: failed, took a second",
+    "first_seen": "2026-12-14",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "plan advisory: 4 finding(s); brief revised: yes (plan-advisory-*.md)",
+    "raw": "Plan advisory: 4 finding(s); brief revised: yes (plan-advisory-*.md)",
+    "first_seen": "2026-12-14",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "external dependency: pdca_verify_base \u2014 unset in the do",
+    "raw": "external dependency: PDCA_VERIFY_BASE \u2014 unset in the Do leaf, and the brief's precondition command cannot exit 0 on BASE; Do used stack-base-tip 956a92c as BASE and built despite the stop rule. Accept the departure or iterate-plan.",
+    "first_seen": "2026-12-14",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "**the k4 \"create with `m` \u2192 exit 5\"",
+    "raw": "**The K4 \"create with `m` \u2192 exit 5\" cell rests on a premise that 0005 \u00a710.3 contradicts, and a pin locks it in.** The brief says (:49-55): \"`decide` cannot hold a decision while it waits, so the file is refused\". But 0005 says `decide` *does* hold staging-only decisions on `unverified` rows until `resolve` acts. At `0005-beancount-ledger.md:1648-1659`, \"any decision (`a`, `m`, `x` \u2026) on an `unverified` row, which is staging-only \u2026 recorded before batch selection and never part of the write batch (after an `a` or `m` the row stays `unverified` until `resolve` passes)\". So there is another reading of \u00a718.1 `:3097-3098` (\"an `m` on an `unverified` create waits until its write is verifiably gone\"): record the `m` staging-only and let it wait. That reading is at least as well supported as \"refuse with exit 5\". The pin at :36 (`Match=none; \u2026 Decision=match \u2026 => exit 5`) makes the exit-5 reading binding, and Do \"never edits a pin\" (:183-185). The human should settle this reading at sign-off rather than leave it to Do's report.",
+    "first_seen": "2026-12-14",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "**the tracker record is missing, so the problem",
+    "raw": "**The tracker record is missing, so the problem statement and the \"Settled at Plan (human, 2026-12-15)\" block cannot be checked against the thread.** There is no `notes.json` or `sources/` in the inputs. The brief rests on facts only the thread or the parent bundle can confirm: \"#26 is closed\", three rejected attempts in `results/issue_35/iteration-v1..v3`, \"the `*`/`!` eligibility allowlist they used is rejected\", and the human-settled eligibility and number rules. I could not confirm or refute any of these. Either the driver failed to stage the inputs, or the brief relies on context the bundle does not carry. A human should confirm the Settled block before Do treats it as binding.",
+    "first_seen": "2026-12-14",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "t5 judgment \u2014 confirm the recorded path-based prior-art",
+    "raw": "T5 Judgment \u2014 Confirm the recorded path-based prior-art search covers merged and closed/rejected work for the affected surfaces \u2014 the supplied repository contains only a synthetic base commit and no remote, so the brief\u2019s historical conclusions cannot be independently settled here (`brief.md:26`; local path-filtered history returned only `656f775`).",
+    "first_seen": "2026-12-14",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "t5 judgment \u2014 confirm prior-art coverage for the",
+    "raw": "T5 Judgment \u2014 Confirm prior-art coverage for the changed test and documentation paths, and record #238\u2019s ordering edge when it is briefed \u2014 both slices bump the same contract version. `brief.md:54`, `brief.md:106`",
+    "first_seen": "2026-12-14",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "plan advisory: 9 finding(s); brief revised: yes (plan-advisory-*.md)",
+    "raw": "Plan advisory: 9 finding(s); brief revised: yes (plan-advisory-*.md)",
+    "first_seen": "2026-12-14",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
   }
 ]

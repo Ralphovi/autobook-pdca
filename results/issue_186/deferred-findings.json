@@ -1,0 +1,5 @@
+{
+ "items": [
+  "C3 Change — Decide whether to add the new 100-level nesting cap to the public grammar before #42 adopts it. A synthetic pattern nested 101 levels compiled and matched in CPython 3.14 but was refused by the patch, so this is a compatibility choice beyond the brief’s compile-failure rule (`brief.md:109`, `src/autobook/pipeline/rule_pattern.py:476`, `docs/design/proposals/draft/0005-beancount-ledger.md:909`)."
+ ]
+}

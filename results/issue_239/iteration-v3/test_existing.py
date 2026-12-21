@@ -1,0 +1,774 @@
+"""The ``existing`` contract: what one load of the ledger already holds.
+
+Design: proposal 0005 sections 4.4 (the contract) and 8.2 (which entry matches).
+Every ledger here is invented and written to a temporary directory.
+"""
+
+from __future__ import annotations
+
+import datetime
+import decimal
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+from beancount.core import data
+
+from autobook import contracts
+from autobook.book import identity, reader
+
+GIRO = ("Aktiva", "Girokonto")
+ZWEIT = ("Aktiva", "Zweitkonto")
+DEPOT = ("Aktiva", "Depot")
+FOOD = ("Ausgaben", "Lebensmittel")
+SOURCES = (GIRO, ZWEIT)
+
+ID_A = "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKA"
+ID_B = "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKB"
+ID_C = "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKC"
+ID_D = "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKD"
+ID_E = "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKE"
+
+HEADER = """\
+option "name_assets" "Aktiva"
+option "name_liabilities" "Passiva"
+option "name_equity" "Eigenkapital"
+option "name_income" "Einnahmen"
+option "name_expenses" "Ausgaben"
+2020-01-01 open Aktiva:Girokonto
+2020-01-01 open Aktiva:Zweitkonto
+2020-01-01 open Aktiva:Depot
+2020-01-01 open Ausgaben:Lebensmittel
+2020-01-01 open Ausgaben:Gebuehren
+2020-01-01 open Eigenkapital:Anfang
+"""
+
+MARCH = (datetime.date(2026, 3, 1), datetime.date(2026, 3, 31))
+
+
+def entry(
+    amount: str = "-10.00",
+    *,
+    autobook_id: str | None = None,
+    date: str = "2026-03-02",
+    flag: str = "*",
+    narration: str = "BEISPIELMARKT",
+    currency: str = "EUR",
+) -> str:
+    """A two-posting transaction moving the Girokonto by ``amount``."""
+    other = amount[1:] if amount.startswith("-") else f"-{amount}"
+    meta = "" if autobook_id is None else f'  autobook-id: "{autobook_id}"\n'
+    return (
+        f'{date} {flag} "{narration}"\n{meta}'
+        f"  Aktiva:Girokonto  {amount} {currency}\n"
+        f"  Ausgaben:Lebensmittel  {other} {currency}\n"
+    )
+
+
+def read(tmp_path: Path, body: str) -> reader.Reading:
+    main = tmp_path / "main.beancount"
+    main.write_text(HEADER + body, encoding="utf-8")
+    return reader.read(main, SOURCES)
+
+
+def clean(tmp_path: Path, body: str) -> reader.Reading:
+    reading = read(tmp_path, body)
+    assert reading.errors == ()
+    return reading
+
+
+def search(
+    cents: int,
+    account: tuple[str, ...] = GIRO,
+    currency: str = "EUR",
+    window: tuple[datetime.date, datetime.date] = MARCH,
+) -> contracts.ExistingSearch:
+    return contracts.ExistingSearch(account, currency, cents, *window)
+
+
+def screen(
+    sign: contracts.ScreenSign,
+    account: tuple[str, ...] = GIRO,
+    currency: str = "EUR",
+) -> contracts.ScreenWindow:
+    return contracts.ScreenWindow(account, currency, sign, *MARCH)
+
+
+def ask(
+    reading: reader.Reading,
+    *searches: contracts.ExistingSearch,
+    windows: tuple[contracts.ScreenWindow, ...] = (),
+) -> contracts.ExistingContract:
+    return reading.existing(contracts.ExistingRequest(searches, windows))
+
+
+def candidates(
+    reading: reader.Reading, one: contracts.ExistingSearch
+) -> tuple[contracts.Candidate, ...]:
+    (result,) = ask(reading, one).candidates
+    assert result.search == one
+    return result.candidates
+
+
+def loaded_hashes(tmp_path: Path) -> dict[str, str]:
+    """The content hash of each loaded transaction, by narration."""
+    entries, _, _ = reader.load(tmp_path / "main.beancount")
+    return {
+        str(e.narration): identity.content_hash(e)
+        for e in entries
+        if isinstance(e, data.Transaction)
+    }
+
+
+def movements(candidate: contracts.Candidate) -> dict[tuple[tuple[str, ...], str], str]:
+    return {(m.account, m.currency): m.amount for m in candidate.net_movements}
+
+
+def line_of(tmp_path: Path, start: str) -> int:
+    lines = (tmp_path / "main.beancount").read_text(encoding="utf-8").splitlines()
+    (number,) = [i for i, line in enumerate(lines, 1) if line.startswith(start)]
+    return number
+
+
+def round_trips(existing: contracts.ExistingContract) -> None:
+    assert contracts.parse_existing(contracts.serialise_existing(existing)) == existing
+    assert contracts.existing_from_json(contracts.existing_to_json(existing)) == existing
+
+
+# --- A1 to A5: candidates, claim keys and IDs ---------------------------------------
+
+
+def test_a_hand_written_and_an_autobook_entry_are_both_candidates(tmp_path: Path) -> None:
+    reading = clean(
+        tmp_path,
+        entry(narration="von Hand") + entry(narration="gebucht", autobook_id=ID_A),
+    )
+    hashes = loaded_hashes(tmp_path)
+
+    existing = ask(reading, search(-1000))
+
+    by_hand, booked = existing.candidates[0].candidates
+    assert (by_hand.entry.narration, booked.entry.narration) == ("von Hand", "gebucht")
+    assert by_hand.claim_key == by_hand.content_hash == hashes["von Hand"]
+    assert booked.claim_key == ID_A
+    assert booked.content_hash == hashes["gebucht"]
+    for candidate in (by_hand, booked):
+        assert candidate.review_fingerprint == candidate.content_hash
+        assert movements(candidate) == {(GIRO, "EUR"): "-10.00", (FOOD, "EUR"): "10.00"}
+    (found,) = existing.ids
+    assert (found.autobook_id, found.count, found.entry) == (ID_A, 1, booked.entry)
+    assert found.file == str(tmp_path / "main.beancount")
+    assert found.line == line_of(tmp_path, '2026-03-02 * "gebucht"')
+
+
+def test_the_contract_carries_the_loads_root_names_and_files(tmp_path: Path) -> None:
+    reading = clean(tmp_path, entry())
+
+    existing = ask(reading)
+
+    assert existing.root_names == contracts.ExistingRootNames(
+        "Aktiva", "Passiva", "Eigenkapital", "Einnahmen", "Ausgaben"
+    )
+    assert [(f.path, f.sha256) for f in existing.files] == [
+        (str(f.path), f.sha256) for f in reading.files
+    ]
+    assert existing.errors == ()
+    assert (existing.candidates, existing.screen, existing.ids) == ((), (), ())
+
+
+def test_lines_added_above_move_the_line_but_not_the_identity(tmp_path: Path) -> None:
+    body = entry(narration="von Hand") + entry(narration="gebucht", autobook_id=ID_A)
+    before = ask(clean(tmp_path, body), search(-1000))
+
+    after = ask(clean(tmp_path, "; eins\n; zwei\n\n" + body), search(-1000))
+
+    line = before.ids[0].line
+    assert line is not None
+    assert after.ids[0].line == line + 3
+    keys = [(c.content_hash, c.claim_key) for c in before.candidates[0].candidates]
+    assert len(keys) == 2
+    assert [(c.content_hash, c.claim_key) for c in after.candidates[0].candidates] == keys
+
+
+def test_another_currency_date_or_net_movement_is_no_candidate(tmp_path: Path) -> None:
+    net_of_two = """\
+2026-03-04 * "netto"
+  Aktiva:Girokonto       -100.00 EUR
+  Aktiva:Girokonto         20.00 EUR
+  Ausgaben:Lebensmittel    80.00 EUR
+"""
+    reading = clean(
+        tmp_path,
+        entry(currency="USD", narration="dollar")
+        + entry(date="2026-02-28", narration="davor")
+        + entry(date="2026-03-01", narration="erster")
+        + entry(date="2026-03-31", narration="letzter")
+        + entry(date="2026-04-01", narration="danach")
+        + net_of_two,
+    )
+
+    found = candidates(reading, search(-1000))
+
+    assert [c.entry.narration for c in found] == ["erster", "letzter"]
+    assert candidates(reading, search(-10000)) == ()
+    assert [c.entry.narration for c in candidates(reading, search(-8000))] == ["netto"]
+    assert candidates(reading, search(-1000, account=ZWEIT)) == ()
+
+
+def test_security_and_sub_cent_legs_are_carried_as_exact_text(tmp_path: Path) -> None:
+    reading = clean(
+        tmp_path,
+        """\
+2026-03-02 * "Broker" "Kauf"
+  Aktiva:Girokonto      -100.00 EUR
+  Aktiva:Depot              1.5 ACME {64.00 EUR}
+  Ausgaben:Gebuehren       4.00 EUR
+  Aktiva:Depot            0.004 USD
+  Eigenkapital:Anfang    -0.004 USD
+""",
+    )
+
+    existing = ask(reading, search(-10000))
+
+    (candidate,) = existing.candidates[0].candidates
+    assert movements(candidate) == {
+        (GIRO, "EUR"): "-100.00",
+        (DEPOT, "ACME"): "1.5",
+        (("Ausgaben", "Gebuehren"), "EUR"): "4.00",
+        (DEPOT, "USD"): "0.004",
+        (("Eigenkapital", "Anfang"), "USD"): "-0.004",
+    }
+    security = candidate.entry.postings[1]
+    assert security.units == contracts.ExistingAmount("1.5", "ACME")
+    assert security.cost == contracts.ExistingCost(
+        "64.00", "EUR", datetime.date(2026, 3, 2), None
+    )
+    round_trips(existing)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        '"AB-123"',
+        f'"{ID_A.lower()}"',
+        f'"{ID_A}X"',
+        f'"{ID_A}\\n"',
+        f'"x{ID_A}"',
+        '"AB-01JZ8M3Q6T5W9X2C4V7B1N0PKI"',
+        "42",
+    ],
+)
+def test_an_id_that_is_not_autobooks_leaves_the_entry_to_the_user(
+    tmp_path: Path, value: str
+) -> None:
+    body = entry().replace("\n", f"\n  autobook-id: {value}\n", 1)
+    reading = clean(tmp_path, body)
+
+    existing = ask(reading, search(-1000), windows=(screen("debit"),))
+
+    (candidate,) = existing.candidates[0].candidates
+    assert candidate.claim_key == candidate.content_hash
+    assert existing.ids == ()
+    assert existing.screen[0].occurrences == ()
+
+
+def test_two_entries_with_one_id_both_appear_with_a_count_of_two(tmp_path: Path) -> None:
+    reading = clean(
+        tmp_path,
+        entry(narration="eins", autobook_id=ID_A) + entry(narration="zwei", autobook_id=ID_A),
+    )
+
+    existing = ask(reading, search(-1000))
+
+    assert [(f.autobook_id, f.count, f.entry.narration) for f in existing.ids] == [
+        (ID_A, 2, "eins"),
+        (ID_A, 2, "zwei"),
+    ]
+    assert [c.claim_key for c in existing.candidates[0].candidates] == [ID_A, ID_A]
+
+
+# --- A6: which transactions are eligible --------------------------------------------
+
+
+def test_hand_written_transactions_of_any_flag_are_listed(tmp_path: Path) -> None:
+    reading = clean(
+        tmp_path,
+        entry(flag="#", narration="raute", autobook_id=ID_A)
+        + entry(flag="P", narration="pe", autobook_id=ID_B)
+        + entry(flag="!", narration="merke", autobook_id=ID_C)
+        + entry(flag="#", narration="ohne ID"),
+    )
+
+    existing = ask(reading, search(-1000))
+
+    assert [(f.autobook_id, f.entry.flag) for f in existing.ids] == [
+        (ID_A, "#"),
+        (ID_B, "P"),
+        (ID_C, "!"),
+    ]
+    found = existing.candidates[0].candidates
+    assert [c.entry.flag for c in found] == ["#", "P", "!", "#"]
+    assert found[3].claim_key == found[3].content_hash
+
+
+def test_the_loaders_padding_entry_is_in_no_section(tmp_path: Path) -> None:
+    # The pad directive's metadata is copied to the transaction it generates.
+    reading = clean(
+        tmp_path,
+        f"""\
+2026-03-02 pad Aktiva:Girokonto Eigenkapital:Anfang
+  autobook-id: "{ID_A}"
+2026-03-03 balance Aktiva:Girokonto -10.00 EUR
+""",
+    )
+    entries, _, _ = reader.load(tmp_path / "main.beancount")
+    assert [e.flag for e in entries if isinstance(e, data.Transaction)] == ["P"]
+
+    existing = ask(
+        reading,
+        search(-1000),
+        search(1000, account=("Eigenkapital", "Anfang")),
+        windows=(screen("debit"),),
+    )
+
+    assert existing.ids == ()
+    assert [result.candidates for result in existing.candidates] == [(), ()]
+    assert existing.screen[0].occurrences == ()
+
+
+def with_plugin(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    *legs: tuple[str, str],
+    position: tuple[object, object] = ("<plugin>", 0),
+) -> reader.Reading:
+    """Load a ledger whose plugin adds one transaction with ``legs``, under ``ID_A``.
+
+    ``position`` is the file name and line the plugin gives it.
+    """
+    filename, lineno = position
+    (tmp_path / f"{name}.py").write_text(
+        f"""\
+import datetime
+from decimal import Decimal
+
+from beancount.core import amount, data
+
+__plugins__ = ["add"]
+
+
+def add(entries, options_map):
+    postings = [
+        data.Posting(account, amount.Amount(Decimal(number), "EUR"), None, None, None, None)
+        for account, number in {legs!r}
+    ]
+    added = data.Transaction(
+        {{"filename": {filename!r}, "lineno": {lineno!r}, "autobook-id": "{ID_A}"}},
+        datetime.date(2026, 3, 2),
+        "*",
+        None,
+        "vom Plugin",
+        data.EMPTY_SET,
+        data.EMPTY_SET,
+        postings,
+    )
+    return [*entries, added], []
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, name, raising=False)
+    return clean(tmp_path, f'plugin "{name}"\n')
+
+
+@pytest.mark.parametrize(
+    ("position", "listed_at"),
+    [
+        (("<plugin>", 0), ("<plugin>", 0)),
+        # Beancount's own convention for an entry with no line in any file.
+        (("<plugin>", -1), ("<plugin>", -1)),
+        # A plugin may give no position at all, and the load is still clean.
+        ((None, None), (None, None)),
+        (("<plugin>", "7"), ("<plugin>", None)),
+    ],
+)
+def test_a_transaction_a_plugin_adds_is_listed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    position: tuple[object, object],
+    listed_at: tuple[str | None, int | None],
+) -> None:
+    reading = with_plugin(
+        tmp_path,
+        monkeypatch,
+        "autobook_test_existing_plugin",
+        ("Aktiva:Girokonto", "-10.00"),
+        ("Ausgaben:Lebensmittel", "10.00"),
+        position=position,
+    )
+
+    existing = ask(reading, search(-1000), windows=(screen("debit"),))
+
+    (found,) = existing.ids
+    assert (found.autobook_id, found.file, found.line) == (ID_A, *listed_at)
+    (candidate,) = existing.candidates[0].candidates
+    assert (candidate.claim_key, candidate.entry.narration) == (ID_A, "vom Plugin")
+    assert [o.autobook_id for o in existing.screen[0].occurrences] == [ID_A]
+    round_trips(existing)
+
+
+# --- A7: numbers --------------------------------------------------------------------
+
+# Two postings in one account, so that the net movement is a sum that a short
+# decimal context would round. The amounts are -(2**63) and +2**63 cents.
+EXTREME = f"""\
+2026-03-02 * "gross"
+  autobook-id: "{ID_A}"
+  Aktiva:Girokonto   -92233720368547758.00 EUR
+  Aktiva:Girokonto                   -0.08 EUR
+  Aktiva:Zweitkonto   92233720368547758.08 EUR
+"""
+
+
+def test_the_extreme_amounts_are_found_in_any_decimal_context(tmp_path: Path) -> None:
+    reading = clean(tmp_path, EXTREME)
+
+    with decimal.localcontext(prec=6):
+        existing = ask(
+            reading,
+            search(-(2**63)),
+            search(2**63, account=ZWEIT),
+            windows=(screen("debit"), screen("credit", account=ZWEIT)),
+        )
+        round_trips(existing)
+
+    for result in existing.candidates:
+        (candidate,) = result.candidates
+        assert movements(candidate) == {
+            (GIRO, "EUR"): "-92233720368547758.08",
+            (ZWEIT, "EUR"): "92233720368547758.08",
+        }
+    assert [len(result.occurrences) for result in existing.screen] == [1, 1]
+
+
+@pytest.mark.parametrize("cents", [0, 2**63 + 1, -(2**63) - 1])
+def test_a_search_amount_out_of_range_is_refused(tmp_path: Path, cents: int) -> None:
+    with pytest.raises(contracts.ContractError, match="amount_cents: must be non-zero"):
+        search(cents)
+    document = contracts.serialise_existing(ask(clean(tmp_path, ""), search(-1000)))
+    document["candidates"][0]["search"]["amount_cents"] = cents
+    with pytest.raises(contracts.ContractError, match="amount_cents: must be non-zero"):
+        contracts.parse_existing(document)
+
+
+def test_a_movement_that_is_not_whole_cents_is_no_candidate(tmp_path: Path) -> None:
+    reading = clean(tmp_path, entry("-10.005") + entry("-10.000", narration="genau"))
+
+    assert candidates(reading, search(-1001)) == ()
+    assert [c.entry.narration for c in candidates(reading, search(-1000))] == ["genau"]
+
+
+def test_a_sum_far_beyond_any_context_is_exact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Longer than any number a ledger file can spell; a plugin can still compute it.
+    # The Girokonto nets to exactly one cent, which no fixed precision would keep.
+    reading = with_plugin(
+        tmp_path,
+        monkeypatch,
+        "autobook_test_existing_huge",
+        # In this order the load's own balance check comes out at zero.
+        ("Aktiva:Girokonto", "1E+2000"),
+        ("Ausgaben:Lebensmittel", "-1E+2000"),
+        ("Aktiva:Girokonto", "0.01"),
+        ("Ausgaben:Lebensmittel", "-0.01"),
+        ("Aktiva:Girokonto", "-1E+2000"),
+        ("Ausgaben:Lebensmittel", "1E+2000"),
+    )
+
+    with decimal.localcontext(prec=6):
+        existing = ask(reading, search(1), windows=(screen("credit"),))
+        round_trips(existing)
+
+    (candidate,) = existing.candidates[0].candidates
+    assert candidate.claim_key == ID_A
+    assert movements(candidate) == {(GIRO, "EUR"): "0.01", (FOOD, "EUR"): "-0.01"}
+    assert [o.autobook_id for o in existing.screen[0].occurrences] == [ID_A]
+
+
+def test_a_number_of_any_exponent_is_exact_and_round_trips(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reading = with_plugin(
+        tmp_path,
+        monkeypatch,
+        "autobook_test_existing_tiny",
+        ("Aktiva:Girokonto", "-0.01"),
+        ("Ausgaben:Lebensmittel", "0.01"),
+        # Cancelling in the searched account: the exact sum has more digits than
+        # Python turns into an integer from text (4300), and is still one cent.
+        ("Aktiva:Girokonto", "1E-5000"),
+        ("Aktiva:Girokonto", "-1E-5000"),
+        # A seven-digit exponent in two other accounts.
+        ("Aktiva:Depot", "1E-1000001"),
+        ("Ausgaben:Gebuehren", "-1E-1000001"),
+    )
+
+    existing = ask(reading, search(-1))
+    round_trips(existing)
+
+    (candidate,) = existing.candidates[0].candidates
+    moved = movements(candidate)
+    assert decimal.Decimal(moved[(GIRO, "EUR")]) == decimal.Decimal("-0.01")
+    assert decimal.Decimal(moved[(GIRO, "EUR")]).as_tuple().exponent == -5000
+    assert moved[(DEPOT, "EUR")] == "1E-1000001"
+    assert moved[(("Ausgaben", "Gebuehren"), "EUR")] == "-1E-1000001"
+    assert candidate.entry.postings[4].units.number == "1E-1000001"
+
+
+# --- A8 and "moves" -----------------------------------------------------------------
+
+
+def test_the_entry_carries_every_field_the_content_hash_covers(tmp_path: Path) -> None:
+    reading = clean(
+        tmp_path,
+        f"""\
+2026-03-02 ! "Markt" "Einkauf" #urlaub #essen ^rechnung-7
+  autobook-id: "{ID_A}"
+  ! Aktiva:Girokonto       -10.00 EUR
+  Ausgaben:Lebensmittel      5.00 USD @ 2.00 EUR
+""",
+    )
+
+    existing = ask(reading, search(-1000))
+
+    assert existing.ids[0].entry == contracts.ExistingEntry(
+        date=datetime.date(2026, 3, 2),
+        flag="!",
+        payee="Markt",
+        narration="Einkauf",
+        tags=("essen", "urlaub"),
+        links=("rechnung-7",),
+        postings=(
+            contracts.ExistingPosting(
+                GIRO, "!", contracts.ExistingAmount("-10.00", "EUR"), None, None
+            ),
+            contracts.ExistingPosting(
+                FOOD,
+                None,
+                contracts.ExistingAmount("5.00", "USD"),
+                None,
+                contracts.ExistingAmount("2.00", "EUR"),
+            ),
+        ),
+    )
+    assert existing.candidates[0].candidates[0].entry == existing.ids[0].entry
+    round_trips(existing)
+
+
+def test_only_a_non_zero_posting_moves_an_account(tmp_path: Path) -> None:
+    reading = clean(
+        tmp_path,
+        f"""\
+2026-03-02 * "hin und her"
+  autobook-id: "{ID_A}"
+  Aktiva:Girokonto    100.00 EUR
+  Aktiva:Girokonto   -100.00 EUR
+  Aktiva:Zweitkonto     0.00 EUR
+""",
+    )
+
+    existing = ask(reading, windows=(screen("debit"), screen("credit")))
+
+    found = existing.ids[0].entry
+    assert found.moves(GIRO)
+    assert not found.moves(ZWEIT)
+    assert not found.moves(FOOD)
+    # A net of zero is neither a debit nor a credit.
+    assert [result.occurrences for result in existing.screen] == [(), ()]
+
+
+# --- A9: the screen, one load and transactions only ---------------------------------
+
+
+def test_the_screen_lists_autobooks_movements_at_any_amount(tmp_path: Path) -> None:
+    reading = clean(
+        tmp_path,
+        entry(autobook_id=ID_A, narration="Kopie")
+        + entry(autobook_id=ID_A, narration="Kopie")
+        + entry("-77.77", autobook_id=ID_B, narration="irgendein Betrag")
+        + entry("10.00", autobook_id=ID_C, narration="Eingang")
+        + entry(autobook_id=ID_C, narration="Dollar", currency="USD")
+        + entry(autobook_id=ID_C, narration="April", date="2026-04-01")
+        + entry(autobook_id=ID_C, narration="Februar", date="2026-02-28")
+        + entry(narration="ohne ID")
+        + entry(autobook_id="AB-nein", narration="falsche ID")
+        # Both dates of the window are in it.
+        + entry(autobook_id=ID_D, narration="erster", date="2026-03-01")
+        + entry(autobook_id=ID_E, narration="letzter", date="2026-03-31"),
+    )
+    hashes = loaded_hashes(tmp_path)
+
+    existing = ask(reading, search(-1000), windows=(screen("debit"), screen("credit")))
+
+    debit, credit = existing.screen
+    copy = contracts.Occurrence(ID_A, hashes["Kopie"], 2)
+    assert debit.occurrences == (
+        contracts.Occurrence(ID_D, hashes["erster"], 1),
+        copy,
+        copy,
+        contracts.Occurrence(ID_B, hashes["irgendein Betrag"], 1),
+        contracts.Occurrence(ID_E, hashes["letzter"], 1),
+    )
+    # ID_C is on four entries, so its count is ledger-wide, not the window's.
+    assert credit.occurrences == (contracts.Occurrence(ID_C, hashes["Eingang"], 4),)
+    round_trips(existing)
+
+
+def test_the_contract_is_built_from_the_one_load(tmp_path: Path) -> None:
+    reading = clean(tmp_path, entry(autobook_id=ID_A))
+    (tmp_path / "main.beancount").write_text(HEADER, encoding="utf-8")
+
+    first = ask(reading, search(-1000))
+    second = ask(reading, windows=(screen("debit"),))
+
+    assert [c.claim_key for c in first.candidates[0].candidates] == [ID_A]
+    assert [o.autobook_id for o in second.screen[0].occurrences] == [ID_A]
+    assert [f.autobook_id for f in first.ids] == [f.autobook_id for f in second.ids] == [ID_A]
+    assert first.files == second.files
+
+
+def test_only_transactions_are_listed_and_counted(tmp_path: Path) -> None:
+    others = f"""\
+2020-01-01 open Aktiva:Extra
+  autobook-id: "{ID_A}"
+2026-03-02 custom "autobook-test" "x"
+  autobook-id: "{ID_A}"
+2026-03-02 note Aktiva:Girokonto "x"
+  autobook-id: "{ID_A}"
+"""
+    reading = clean(tmp_path, others + entry(autobook_id=ID_A))
+
+    existing = ask(reading, search(-1000), windows=(screen("debit"),))
+
+    assert [(f.autobook_id, f.count) for f in existing.ids] == [(ID_A, 1)]
+    assert len(existing.candidates[0].candidates) == 1
+    assert [o.count for o in existing.screen[0].occurrences] == [1]
+
+
+# --- A10: the wire shape and refusals -----------------------------------------------
+
+
+def full_document(tmp_path: Path) -> dict[str, Any]:
+    """A document with every section filled; the second search finds nothing."""
+    reading = clean(tmp_path, entry(autobook_id=ID_A))
+    existing = ask(reading, search(-1000), search(-999), windows=(screen("debit"),))
+    assert [len(result.candidates) for result in existing.candidates] == [1, 0]
+    assert len(existing.screen[0].occurrences) == 1
+    round_trips(existing)
+    return contracts.serialise_existing(existing)
+
+
+def test_the_document_names_the_contract_and_its_version(tmp_path: Path) -> None:
+    document = full_document(tmp_path)
+
+    assert document["contract"] == contracts.EXISTING_NAME
+    assert document["version"] == contracts.EXISTING_VERSION
+
+
+CANDIDATE = ("candidates", 0, "candidates", 0)
+POSTING = (*CANDIDATE, "entry", "postings", 0)
+
+
+@pytest.mark.parametrize(
+    ("path", "value", "message"),
+    [
+        (("version",), 99, "unsupported version"),
+        (("version",), True, "unsupported version"),
+        (("candidates", 1, "search", "amount_cents"), -999.0, "expected an integer"),
+        (("candidates", 1, "search", "amount_cents"), True, "expected an integer"),
+        ((*POSTING, "units", "number"), -10.0, "number: expected a string"),
+        ((*POSTING, "units", "number"), "NaN", "not a decimal number"),
+        ((*CANDIDATE, "net_movements", 0, "amount"), -10.0, "amount: expected a string"),
+        ((*CANDIDATE, "net_movements", 0, "amount"), "-10.01", "does not move"),
+        ((*CANDIDATE, "review_fingerprint"), "0" * 64, "differs from the content hash"),
+        ((*CANDIDATE, "claim_key"), "1" * 64, "not an Autobook ID"),
+        ((*CANDIDATE, "claim_key"), ID_B, "not the ID of an entry listed in ids"),
+        ((*CANDIDATE, "entry", "narration"), "anders", "not the ID of an entry listed"),
+        (("ids", 0, "line"), True, "line: expected an integer or null"),
+        (("ids", 0, "line"), "3", "line: expected an integer or null"),
+        (("ids", 0, "file"), 3, "file: expected a string"),
+        (("candidates", 0, "search", "account"), ["Aktiva:Girokonto"], "may not contain"),
+        ((*POSTING, "account"), ["Aktiva", "Giro:konto"], "may not contain"),
+        ((*POSTING, "account"), ["Aktiva", ""], "must not be empty"),
+        (("screen", 0, "window", "sign"), "out", "expected one of"),
+        (("screen", 0, "window", "date_to"), "2026-02-01", "is before date_from"),
+        (("screen", 0, "occurrences", 0, "autobook_id"), ID_B, "not as in ids"),
+        (("screen", 0, "occurrences", 0, "count"), 2, "not as in ids"),
+        (("ids", 0, "count"), 2, "not the number of entries"),
+        (("ids", 0, "autobook_id"), f"{ID_A}\n", "not an Autobook ID"),
+        (("ids", 0, "surprise"), 1, "unknown field"),
+        (("errors",), ["main.beancount:3: boom"], "only from a load with no errors"),
+    ],
+)
+def test_parse_refuses(
+    tmp_path: Path, path: tuple[str | int, ...], value: object, message: str
+) -> None:
+    document = full_document(tmp_path)
+    target: Any = document
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
+
+    with pytest.raises(contracts.ContractError, match=message):
+        contracts.parse_existing(document)
+
+
+# An exponent beyond what Decimal can hold (about 10**18): the text pattern allows it.
+UNHOLDABLE = "1E+99999999999999999999"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        (*CANDIDATE, "net_movements", 0, "amount"),
+        (*CANDIDATE, "net_movements", 1, "amount"),
+        (*POSTING, "units", "number"),
+        ("ids", 0, "entry", "postings", 0, "units", "number"),
+    ],
+)
+@pytest.mark.parametrize("traps", [True, False])
+def test_a_number_decimal_cannot_hold_is_refused_in_any_context(
+    tmp_path: Path, path: tuple[str | int, ...], traps: bool
+) -> None:
+    document = full_document(tmp_path)
+    target: Any = document
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = UNHOLDABLE
+
+    # Whether the caller's context raises on such text or makes it NaN, the
+    # answer is the same refusal.
+    context = decimal.Context(traps=[decimal.InvalidOperation] if traps else [])
+    with (
+        decimal.localcontext(context),
+        pytest.raises(contracts.ContractError, match="not a number Decimal can hold"),
+    ):
+        contracts.parse_existing(document)
+
+
+def test_a_ledger_with_a_load_error_refuses_to_build_the_contract(tmp_path: Path) -> None:
+    unbalanced = """\
+2026-03-03 * "schief"
+  Aktiva:Girokonto       -10.00 EUR
+  Ausgaben:Lebensmittel    9.00 EUR
+"""
+    reading = read(tmp_path, entry(autobook_id=ID_A) + unbalanced)
+
+    assert reading.errors
+    assert [f.path for f in reading.files] == [tmp_path / "main.beancount"]
+    assert reading.root_names.assets == "Aktiva"
+    with pytest.raises(reader.LedgerLoadError, match="load error"):
+        ask(reading, search(-1000))

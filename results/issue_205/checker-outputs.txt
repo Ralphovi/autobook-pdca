@@ -1,0 +1,130 @@
+# issue 205, iteration 4: binding checker outputs
+# Run from the harness root (/home/eddie/development/autobook/autobook-pdca) on 2026-12-13T23:04Z, python3 -I, scripts unedited.
+# BASE = v1.md at 956a92c09d5bf5385349429f160af652dd01b4a0 (stack-base-tip, the worktree HEAD), fed through process substitution.
+# PATCHED = /home/eddie/development/autobook/autobook.pdca-wt/docs/design/specs/review-file/v1.md (BASE + patch.diff).
+
+$ check-table-ownership.py --interim BASE --own Status=unverified   (precondition; human ruling: the 112 Match=repaired cells are not a stop condition)
+interim: 3360 cells, 560 deferred to later children, 112 problems
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=keep, Same=yes, Edited=yes
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=keep, Same=yes, Edited=no
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=keep, Same=no, Edited=yes
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=keep, Same=no, Edited=no
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=omitted, Same=yes, Edited=yes
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=omitted, Same=yes, Edited=no
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=omitted, Same=no, Edited=yes
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=omitted, Same=no, Edited=no
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=create, Same=yes, Edited=yes
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=create, Same=yes, Edited=no
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=create, Same=no, Edited=yes
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=create, Same=no, Edited=no
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=confirm, Same=yes, Edited=yes
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=confirm, Same=yes, Edited=no
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=confirm, Same=no, Edited=yes
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=confirm, Same=no, Edited=no
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=match, Same=yes, Edited=yes
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=match, Same=yes, Edited=no
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=match, Same=no, Edited=yes
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=match, Same=no, Edited=no
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=skip, Same=yes, Edited=yes
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=skip, Same=yes, Edited=no
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=skip, Same=no, Edited=yes
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=skip, Same=no, Edited=no
+  owned-by-a-later-child cell is not interim (line 860): Status=unverified, Match=repaired, Orphaned=yes, Offer=orphan, Decision=reject, Same=yes, Edited=yes
+  … and 87 more
+exit 1
+
+$ check-decision-table.py BASE   (T)
+63 rows, 3360 cells: 0 uncovered, 0 with more than one outcome
+exit 0
+
+$ check-decision-table.py PATCHED   (T)
+78 rows, 3360 cells: 0 uncovered, 0 with more than one outcome
+exit 0
+
+$ check-table-ownership.py --diff BASE BASE --own Status=unverified   (R, red)
+diff: 3360 cells, 560 owned (0 changed), 448 problems
+  owned cell still interim (line 844): Status=unverified, Match=none, Orphaned=yes, Offer=orphan, Decision=keep, Same=yes, Edited=yes
+  owned cell still interim (line 844): Status=unverified, Match=none, Orphaned=yes, Offer=orphan, Decision=keep, Same=yes, Edited=no
+  owned cell still interim (line 844): Status=unverified, Match=none, Orphaned=yes, Offer=orphan, Decision=keep, Same=no, Edited=yes
+  owned cell still interim (line 844): Status=unverified, Match=none, Orphaned=yes, Offer=orphan, Decision=keep, Same=no, Edited=no
+  owned cell still interim (line 844): Status=unverified, Match=none, Orphaned=yes, Offer=orphan, Decision=omitted, Same=yes, Edited=yes
+  owned cell still interim (line 844): Status=unverified, Match=none, Orphaned=yes, Offer=orphan, Decision=omitted, Same=yes, Edited=no
+  owned cell still interim (line 844): Status=unverified, Match=none, Orphaned=yes, Offer=orphan, Decision=omitted, Same=no, Edited=yes
+  owned cell still interim (line 844): Status=unverified, Match=none, Orphaned=yes, Offer=orphan, Decision=omitted, Same=no, Edited=no
+  owned cell still interim (line 847): Status=unverified, Match=none, Orphaned=yes, Offer=orphan, Decision=create, Same=yes, Edited=yes
+  owned cell still interim (line 847): Status=unverified, Match=none, Orphaned=yes, Offer=orphan, Decision=create, Same=yes, Edited=no
+  owned cell still interim (line 847): Status=unverified, Match=none, Orphaned=yes, Offer=orphan, Decision=create, Same=no, Edited=yes
+  owned cell still interim (line 847): Status=unverified, Match=none, Orphaned=yes, Offer=orphan, Decision=create, Same=no, Edited=no
+  owned cell still interim (line 847): Status=unverified, Match=none, Orphaned=yes, Offer=orphan, Decision=confirm, Same=yes, Edited=yes
+  owned cell still interim (line 847): Status=unverified, Match=none, Orphaned=yes, Offer=orphan, Decision=confirm, Same=yes, Edited=no
+  owned cell still interim (line 847): Status=unverified, Match=none, Orphaned=yes, Offer=orphan, Decision=confirm, Same=no, Edited=yes
+  owned cell still interim (line 847): Status=unverified, Match=none, Orphaned=yes, Offer=orphan, Decision=confirm, Same=no, Edited=no
+  owned cell still interim (line 847): Status=unverified, Match=none, Orphaned=yes, Offer=orphan, Decision=match, Same=yes, Edited=yes
+  owned cell still interim (line 847): Status=unverified, Match=none, Orphaned=yes, Offer=orphan, Decision=match, Same=yes, Edited=no
+  owned cell still interim (line 847): Status=unverified, Match=none, Orphaned=yes, Offer=orphan, Decision=match, Same=no, Edited=yes
+  owned cell still interim (line 847): Status=unverified, Match=none, Orphaned=yes, Offer=orphan, Decision=match, Same=no, Edited=no
+  owned cell still interim (line 846): Status=unverified, Match=none, Orphaned=yes, Offer=orphan, Decision=skip, Same=yes, Edited=yes
+  owned cell still interim (line 846): Status=unverified, Match=none, Orphaned=yes, Offer=orphan, Decision=skip, Same=yes, Edited=no
+  owned cell still interim (line 846): Status=unverified, Match=none, Orphaned=yes, Offer=orphan, Decision=skip, Same=no, Edited=yes
+  owned cell still interim (line 846): Status=unverified, Match=none, Orphaned=yes, Offer=orphan, Decision=skip, Same=no, Edited=no
+  owned cell still interim (line 847): Status=unverified, Match=none, Orphaned=yes, Offer=orphan, Decision=reject, Same=yes, Edited=yes
+  … and 423 more
+exit 1
+
+$ check-table-ownership.py --diff BASE PATCHED --own Status=unverified   (R, green)
+diff: 3360 cells, 560 owned (448 changed), 0 problems
+exit 0
+
+$ check-pinned-cells.py --pins-from results/issue_205/brief.md BASE   (K, red)
+FAIL `pin: Status=unverified; Match=none,search,chosen,rebound; Edited=yes; Decision=reject => record`  (32 cells, 32 wrong)
+        {'Status': 'unverified', 'Match': 'chosen', 'Orphaned': 'no', 'Offer': 'orphan', 'Decision': 'reject', 'Same': 'no', 'Edited': 'yes'} -> line 847: "exit 5 — interim: R6's part on unverified rows decides these ([#205][i205])"
+        {'Status': 'unverified', 'Match': 'chosen', 'Orphaned': 'no', 'Offer': 'orphan', 'Decision': 'reject', 'Same': 'yes', 'Edited': 'yes'} -> line 847: "exit 5 — interim: R6's part on unverified rows decides these ([#205][i205])"
+        {'Status': 'unverified', 'Match': 'chosen', 'Orphaned': 'no', 'Offer': 'other', 'Decision': 'reject', 'Same': 'no', 'Edited': 'yes'} -> line 847: "exit 5 — interim: R6's part on unverified rows decides these ([#205][i205])"
+        {'Status': 'unverified', 'Match': 'chosen', 'Orphaned': 'no', 'Offer': 'other', 'Decision': 'reject', 'Same': 'yes', 'Edited': 'yes'} -> line 847: "exit 5 — interim: R6's part on unverified rows decides these ([#205][i205])"
+        {'Status': 'unverified', 'Match': 'chosen', 'Orphaned': 'yes', 'Offer': 'orphan', 'Decision': 'reject', 'Same': 'no', 'Edited': 'yes'} -> line 847: "exit 5 — interim: R6's part on unverified rows decides these ([#205][i205])"
+FAIL `pin: Status=unverified; Match=none,search,chosen,rebound; Offer=other; Edited=yes; Decision=create,confirm,match,skip,keep => exit 5`  (80 cells, 32 wrong)
+        {'Status': 'unverified', 'Match': 'chosen', 'Orphaned': 'no', 'Offer': 'other', 'Decision': 'keep', 'Same': 'no', 'Edited': 'yes'} -> line 844: 'no-op — interim: an unverified row the file omits keeps its match, its claim and its state'
+        {'Status': 'unverified', 'Match': 'chosen', 'Orphaned': 'no', 'Offer': 'other', 'Decision': 'keep', 'Same': 'yes', 'Edited': 'yes'} -> line 844: 'no-op — interim: an unverified row the file omits keeps its match, its claim and its state'
+        {'Status': 'unverified', 'Match': 'chosen', 'Orphaned': 'no', 'Offer': 'other', 'Decision': 'skip', 'Same': 'no', 'Edited': 'yes'} -> line 845: 'no-op — interim: s on an unverified row keeps its state and claim ([§10.3][s103])'
+        {'Status': 'unverified', 'Match': 'chosen', 'Orphaned': 'no', 'Offer': 'other', 'Decision': 'skip', 'Same': 'yes', 'Edited': 'yes'} -> line 845: 'no-op — interim: s on an unverified row keeps its state and claim ([§10.3][s103])'
+        {'Status': 'unverified', 'Match': 'chosen', 'Orphaned': 'yes', 'Offer': 'other', 'Decision': 'keep', 'Same': 'no', 'Edited': 'yes'} -> line 844: 'no-op — interim: an unverified row the file omits keeps its match, its claim and its state'
+ok   `pin: Status=unverified; Match=none,search,chosen,rebound; Offer=other; Edited=no; Decision=skip,keep,omitted => no-op`  (48 cells, 0 wrong)
+FAIL `pin: Status=unverified; Match=none,search,chosen,rebound; Edited=no; Decision=reject => record`  (32 cells, 32 wrong)
+        {'Status': 'unverified', 'Match': 'chosen', 'Orphaned': 'no', 'Offer': 'orphan', 'Decision': 'reject', 'Same': 'no', 'Edited': 'no'} -> line 847: "exit 5 — interim: R6's part on unverified rows decides these ([#205][i205])"
+        {'Status': 'unverified', 'Match': 'chosen', 'Orphaned': 'no', 'Offer': 'orphan', 'Decision': 'reject', 'Same': 'yes', 'Edited': 'no'} -> line 847: "exit 5 — interim: R6's part on unverified rows decides these ([#205][i205])"
+        {'Status': 'unverified', 'Match': 'chosen', 'Orphaned': 'no', 'Offer': 'other', 'Decision': 'reject', 'Same': 'no', 'Edited': 'no'} -> line 847: "exit 5 — interim: R6's part on unverified rows decides these ([#205][i205])"
+        {'Status': 'unverified', 'Match': 'chosen', 'Orphaned': 'no', 'Offer': 'other', 'Decision': 'reject', 'Same': 'yes', 'Edited': 'no'} -> line 847: "exit 5 — interim: R6's part on unverified rows decides these ([#205][i205])"
+        {'Status': 'unverified', 'Match': 'chosen', 'Orphaned': 'yes', 'Offer': 'orphan', 'Decision': 'reject', 'Same': 'no', 'Edited': 'no'} -> line 847: "exit 5 — interim: R6's part on unverified rows decides these ([#205][i205])"
+ok   `pin: Status=unverified; Match=search,chosen,rebound; Orphaned=yes; Offer=other; Decision=confirm,match; Edited=no => exit 5`  (12 cells, 0 wrong)
+ok   `pin: Status=unverified; Match=search,chosen,rebound; Orphaned=no; Offer=other; Decision=confirm,match; Same=no; Edited=no => exit 5`  (6 cells, 0 wrong)
+FAIL `pin: Status=unverified; Match=search,chosen,rebound; Orphaned=no; Offer=other; Decision=confirm,match; Same=yes; Edited=no => record`  (6 cells, 6 wrong)
+        {'Status': 'unverified', 'Match': 'chosen', 'Orphaned': 'no', 'Offer': 'other', 'Decision': 'confirm', 'Same': 'yes', 'Edited': 'no'} -> line 847: "exit 5 — interim: R6's part on unverified rows decides these ([#205][i205])"
+        {'Status': 'unverified', 'Match': 'chosen', 'Orphaned': 'no', 'Offer': 'other', 'Decision': 'match', 'Same': 'yes', 'Edited': 'no'} -> line 847: "exit 5 — interim: R6's part on unverified rows decides these ([#205][i205])"
+        {'Status': 'unverified', 'Match': 'rebound', 'Orphaned': 'no', 'Offer': 'other', 'Decision': 'confirm', 'Same': 'yes', 'Edited': 'no'} -> line 847: "exit 5 — interim: R6's part on unverified rows decides these ([#205][i205])"
+        {'Status': 'unverified', 'Match': 'rebound', 'Orphaned': 'no', 'Offer': 'other', 'Decision': 'match', 'Same': 'yes', 'Edited': 'no'} -> line 847: "exit 5 — interim: R6's part on unverified rows decides these ([#205][i205])"
+        {'Status': 'unverified', 'Match': 'search', 'Orphaned': 'no', 'Offer': 'other', 'Decision': 'confirm', 'Same': 'yes', 'Edited': 'no'} -> line 847: "exit 5 — interim: R6's part on unverified rows decides these ([#205][i205])"
+ok   `pin: Status=unverified; Match=none; Orphaned=no; Offer=other; Decision=match; Same=no; Edited=no => exit 5`  (1 cells, 0 wrong)
+FAIL `pin: Status=unverified; Match=none; Orphaned=no; Offer=other; Decision=create; Same=yes; Edited=no => record`  (1 cells, 1 wrong)
+        {'Status': 'unverified', 'Match': 'none', 'Orphaned': 'no', 'Offer': 'other', 'Decision': 'create', 'Same': 'yes', 'Edited': 'no'} -> line 847: "exit 5 — interim: R6's part on unverified rows decides these ([#205][i205])"
+9 pins, 5 failing
+exit 1
+
+$ check-pinned-cells.py --pins-from results/issue_205/brief.md PATCHED   (K, green)
+ok   `pin: Status=unverified; Match=none,search,chosen,rebound; Edited=yes; Decision=reject => record`  (32 cells, 0 wrong)
+ok   `pin: Status=unverified; Match=none,search,chosen,rebound; Offer=other; Edited=yes; Decision=create,confirm,match,skip,keep => exit 5`  (80 cells, 0 wrong)
+ok   `pin: Status=unverified; Match=none,search,chosen,rebound; Offer=other; Edited=no; Decision=skip,keep,omitted => no-op`  (48 cells, 0 wrong)
+ok   `pin: Status=unverified; Match=none,search,chosen,rebound; Edited=no; Decision=reject => record`  (32 cells, 0 wrong)
+ok   `pin: Status=unverified; Match=search,chosen,rebound; Orphaned=yes; Offer=other; Decision=confirm,match; Edited=no => exit 5`  (12 cells, 0 wrong)
+ok   `pin: Status=unverified; Match=search,chosen,rebound; Orphaned=no; Offer=other; Decision=confirm,match; Same=no; Edited=no => exit 5`  (6 cells, 0 wrong)
+ok   `pin: Status=unverified; Match=search,chosen,rebound; Orphaned=no; Offer=other; Decision=confirm,match; Same=yes; Edited=no => record`  (6 cells, 0 wrong)
+ok   `pin: Status=unverified; Match=none; Orphaned=no; Offer=other; Decision=match; Same=no; Edited=no => exit 5`  (1 cells, 0 wrong)
+ok   `pin: Status=unverified; Match=none; Orphaned=no; Offer=other; Decision=create; Same=yes; Edited=no => record`  (1 cells, 0 wrong)
+9 pins, 0 failing
+exit 0
+
+$ check-0005-anchors.py PATCHED 0005   (8)
+14 fragments, 0 unresolved
+exit 0
+
+$ grep -ciE '#199|i199|#204|i204|#205|i205|next revision|later revision|interim'   (P)
+BASE: 16  PATCHED: 0  table rows with interim, PATCHED: 0

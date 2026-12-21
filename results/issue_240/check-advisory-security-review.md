@@ -1,0 +1,21 @@
+# Advisory security review — reader-existing-trade-evidence (#240)
+
+**Attacker-reachable inputs touched: none.** The diff changes only the reader's `existing` contract (`src/autobook/book/reader.py`, `src/autobook/contracts.py`). This code reads the loaded ledger, which the threat model trusts once the load guards pass (`.oss-scanner/threat_model.md:568-571`; plugins count as the user's own configuration, item 4 at `:533-552`). It also reads an `ExistingRequest` that the pipeline builds in process. No pipeline caller exists yet: `ExistingRequest` and `parse_existing` are used only in `contracts.py`, `reader.py` and the tests. No OFX text, review file, paperless data, model output or rule pack reaches the changed lines, and nothing is written. The harm the threat model counts here is accidental: a trade leg that the flag misses could be matched by a cash line. So I checked that path for correctness.
+
+## What I checked (no finding)
+
+- **The flag's branches use the movement rule, so a zero posting does not count** (`src/autobook/book/reader.py:182-203` in the patch, `_TradeRules.flags`). `ExistingPosting.moves` is a `@property` (`src/autobook/contracts.py:383-387`), so `posting.moves` without a call is correct. If it were a bound method it would always be truthy and every branch would count zero legs. `Decimal(text) != 0` treats `0.00` and `-0` as not moving.
+- **A security declaration wins over a known currency.** `currencies = known_currencies - securities`, where `securities` comes from `_securities` (`reader.py:673-688`), as the brief requires. A price whose currency is a declared security, or any currency the request did not list, sets the flag. When a currency is unlisted, the check errs toward checking more (§11.3).
+- **Cost and price reach the flag.** `_existing_posting` (`reader.py:1011-1036`) carries `cost` and `price` without dropping either. A plugin's unbooked `CostSpec` still raises `TypeError`, which now also covers settlement entries. That is fail-closed, and the patch documents it (05-building-block-view.md hunk).
+- **The settlement section's filter matches the contract's own check.** `_settlement` keeps a row when `any(numbers)` holds for the account's Beancount Decimals. `SettlementResult.__post_init__` rechecks the same thing with `entry.moves(account)` and the window dates. Pad-generated entries are already removed by `_existing_rows` (`reader.py:798-810`). Self-cancelling `+100/−100` entries are kept, which errs toward more evidence.
+- **The claim-key binding is extended to settlement entries.** In `ExistingContract.__post_init__`, an `autobook-id` claim key on a settlement entry must name an entry that `ids` lists. So a hand-written entry cannot borrow an ID through the new section.
+- **Parse strictness.** `trade_evidence` goes through `_flag` (`contracts.py:688-691`, `type(value) is not bool`), so `0`, `1` and `1.0` are refused. The version is bumped and only that version is accepted. `settlement` and `trade_evidence` are required keys.
+- **No defaults on the request.** The four new `ExistingRequest` fields have no default, and their shape is checked (`_accounts`, `_currencies`, `_items`). Leaving a clearing or settlement list out raises an error instead of quietly flagging fewer trades.
+- **Money.** Net movements still go through `_exact_sum` and `identity.number_text`. No float is introduced.
+- **Privacy.** The settlement section carries ledger payee and narration to the pipeline in process. The threat-model reader paragraph now says so (`.oss-scanner/threat_model.md:463-469`, T2 gate passes). No log, export or adapter path is added.
+- **Resource use.** The work is O(settlement windows × transactions), driven by a request the pipeline builds, so it is not out of proportion to any untrusted input.
+- **Tests** (`tests/ledger/test_existing_evidence.py`) cover each branch on its own (active and retired clearing accounts), the zero-leg negatives, a declared security against a known currency, each of the three security markers, all settlement inclusions and exclusions, and parse refusals. C4-verify shows the tests red without the fix (148 of 148) and green with it.
+
+No findings.
+
+<!-- pdca:leaf-complete -->

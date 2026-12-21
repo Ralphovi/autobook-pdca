@@ -1,0 +1,3344 @@
+diff --git a/AGENTS.md b/AGENTS.md
+index 1ff5e61..bf588e5 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -209,12 +209,13 @@ one does not produce an error — it produces a wrong ledger.
+   updated. Without it, two runs can both pass the compare and the second
+   overwrites the first. A run that cannot take the lock writes nothing.
+   *Not yet built (2026-12-07, #160, D4):* the writer lock, the journal and the pre-image
+-  checks are #38's. Until it lands, `propose` and `review-file` are the only commands that
+-  write, and they write staging only: each holds SQLite's `BEGIN IMMEDIATE` from before its
+-  first staging read to one commit at the end, so a second run is refused rather than
+-  interleaved and a failing call records nothing. `review-file` is a scoped exception (#32):
+-  it records the review its file's header names, which the review loop needs and which is
+-  built before the writer. No other command may write before #38.
++  checks are #38's. Until it lands, `propose`, `review-file` and `decide` are the only
++  commands that write, and they write staging only: each holds SQLite's `BEGIN IMMEDIATE`
++  from before its first staging read to one commit at the end, so a second run is refused
++  rather than interleaved and a failing call records nothing. `review-file` (#32) and
++  `decide` (#194) are scoped exceptions: they record the review a file's header names and
++  the saved file's decisions, which the review loop needs and which is built before the
++  writer. No other command may write before #38.
+ - **Read back, then report.** After the replace, load the ledger again. A row
+   is reported applied — in `apply-out` and as `applied` in staging — only after
+   the read-back and every assertion have passed. For a created row the
+diff --git a/docs/design/architecture/05-building-block-view.md b/docs/design/architecture/05-building-block-view.md
+index 5f83474..871e4ea 100644
+--- a/docs/design/architecture/05-building-block-view.md
++++ b/docs/design/architecture/05-building-block-view.md
+@@ -19,16 +19,16 @@ tags:
+ All under `src/autobook/`, one module per building block. Each stub module sets
+ `__all__` to the one name of its entry point; a block that has been built
+ (`normaliser`, `classifier`, `trial`, `contracts`, `paperless`, `bill_matcher`,
+-`statement_source`, `admission`, `review_file`, `staging`, `config`)
+-exports its real API instead.
++`statement_source`, `admission`, `review_file`, `review_parser`, `decide`, `staging`,
++`config`) exports its real API instead.
+ 
+ | Path | Block |
+ |------|-------|
+ | `contracts.py` | The versioned contracts (section 5.1). Standard library only. |
+-| `staging.py` | The staging store (section 5.1). Its own top-level block, because both the pipeline and the ledger package use it. Standard library only. Built as far as `propose` and `review-file` need it (*Staging store*, below). |
++| `staging.py` | The staging store (section 5.1). Its own top-level block, because both the pipeline and the ledger package use it. Standard library only. Built as far as `propose`, `review-file` and `decide` need it (*Staging store*, below). |
+ | `config.py` | The configuration file (proposal 0005 §4.5): `[ledger]` and `[[sources]]`, read with `tomllib`. Standard library only. |
+-| `cli.py` | The `autobook` command (section 5.5), one for the whole program, declared as a console script in `pyproject.toml`. Of its commands `export`, `propose` and `review-file` are built. It reaches the ledger only through `book.reader` and the contracts; never imports `beancount`. |
+-| `pipeline/` | `statement_source`, `admission`, `normaliser`, `correlator`, `bill_matcher`, `paperless`, `classifier`, `model_adapter`, `disposition`, `batch_gate`, `review_file`, `trial` (section 5.2). Never imports `beancount`. `pipeline/profiles/` is package data, not a block: the normaliser's shipped profiles. |
++| `cli.py` | The `autobook` command (section 5.5), one for the whole program, declared as a console script in `pyproject.toml`. Of its commands `export`, `propose`, `review-file`, `decide` and `trial backtest` are built. It reaches the ledger only through `book.reader` and the contracts; never imports `beancount`. |
++| `pipeline/` | `statement_source`, `admission`, `normaliser`, `correlator`, `bill_matcher`, `paperless`, `classifier`, `model_adapter`, `disposition`, `batch_gate`, `review_file` with its parser `review_parser` and `decide`, `trial` (section 5.2). Never imports `beancount`. `pipeline/profiles/` is package data, not a block: the normaliser's shipped profiles. |
+ | `book/` | The **ledger package** (section 5.3): reader, writer, read-back, assertions, undo. The only package that may import `beancount`. The directory name is historical: it dates from the earlier design, which booked into a GnuCash book. |
+ 
+ The modules under `book/` are still the stubs of that earlier design today
+@@ -1336,6 +1336,68 @@ fixes is fixed here:
+   object per FX leg the file shows: `{"account": […], "currency": "…", "result": "…"}`;
+   `[]` where none is shown. `reviews.baselines` is the specification's (R3).
+ 
++**As built (#194).** `autobook decide --from FILE [--check] [--config PATH]` loads the main
++ledger as `propose` does, for its chart of accounts, reads the file, and records its
++decisions to staging in one `BEGIN IMMEDIATE` transaction begun before the first staging
++read. It writes no ledger. `--check` does everything but the write. It exits 0 when the
++decisions are recorded; 3 for a file with no header, with a header that names no recorded
++review, or with a row that is not in that review or was proposed again since; 5 for a file
++that does not parse or a decision R4 refuses, with the line number (the row ID where the
++refusal is of a row the file does not list); 2 for a configuration, ledger, store or
++read error. Every refusal records nothing, and no message quotes the file.
++
++- `pipeline/review_parser.py` is the parser: a pure function from the file's bytes and the
++  typed facts of staging, the review record and the chart of accounts to one decision for
++  each listed row, or the first error. It reads every row kind of proposal 0005 section 12
++  and the specification: split posting lines, candidate lines and `m`, trade lines,
++  `unverified` rows and `u`.
++- `pipeline/decide.py` applies the specification's decide table (R4, with `s`, `x`, `a`
++  and `?` on `unverified` rows) and writes `status`, `approved_account`,
++  `approved_splits`, `human_correction`, `revision`, `matched_entry`, `match_source` and,
++  for a rebind, `applied_entry`. A row the file omits, or no longer marks, is withdrawn
++  only where it is `approved`.
++- `human_correction` is NULL where the saved destination is the proposed one, else
++  `{"proposed": …, "saved": …}`, each an account's path components, a split's posting
++  list, or `null`. A rebind adds `matched_entry`, `match_source` and `applied_entry`, the
++  match it replaced.
++- `proposals.proposed_splits` and `approved_splits` hold the destination postings of a
++  split, `[{"account": […], "amount_cents": 1250}, …]`, with the ledger's sign, in the
++  row's currency. `review-file` shows a split stored in this form. Nothing writes
++  `proposed_splits` yet.
++- `decide.corrected_rows` gives the `approved` and `applied` rows whose saved destination
++  is not the proposed one as kNN index rows with provenance `corrected`. A split has no
++  one destination and gives none. Nothing feeds an index with them yet.
++
++**Framing and encoding**, which neither proposal 0005 nor the specification fixes: the file
++is UTF-8 without a byte order mark; every line ends with LF, the last one included (CRLF is
++refused); it holds at most 4 MiB, and a line at most 8192 bytes; no control or format
++character (NUL, tab, CR and the bidi controls included), surrogate or line or paragraph
++separator stands anywhere in it, in the description and comments too, as the renderer
++writes none. Line 1 is the header. Columns are separated by one or more spaces. A line
++starting with `#` and a blank line are skipped. A posting number is 0 or up to four digits
++without a leading zero. Accounts, IDs, dates and amounts are compared byte for byte, as
++`review-file` writes them: nothing is normalised, so a homoglyph is another account.
++
++**What `decide` does not do yet.**
++
++- It refuses (exit 5) a file with a candidate line, so no `m` or `u`: no review written
++  from staging shows one before correlation is built, and the approved candidate set (R3)
++  and the judgement (R5) that `reviews.baselines` would hold are not written.
++  `decide.record` takes typed decisions and records a match or a rebind.
++- No version gate (#46): `version_tuple` is NULL and nothing is compared.
++- The checks that need the ledger's entries are not made: no claim is found orphaned, a
++  match's entry is not looked up (G2 checks the claims in staging only), and rejecting an
++  `unverified` row takes no other row with it (G1). The rejection of an S2 trade group's
++  unresolved rows together (proposal 0005 section 10.3) is the extension the S2 step must
++  add.
++- R3's *A destination typed over* applies where the review record holds `shown` for the
++  row. A review written from staging ran no search, so `a` on an account typed over there
++  is recorded as usual; proposal 0005 section 10.3 has `apply`, not built yet, search the
++  destination again.
++- The refusal while a batch journal exists (exit 4) comes with the journal (#38), and the
++  privacy check of the file handed back (proposal 0005 section 12) is not built: the file
++  is read plainly.
++
+ ### Trial tooling (scenario 1)
+ 
+ Never writes to a ledger; it reads one only through the reader's contracts
+@@ -1634,7 +1696,8 @@ staged twice. `propose` writes `statements`, `statement_lines`, `proposals` (the
+ `name`, `raw_memo`, `status = pending`, `proposal_id` = `AB-` and a ULID made from the
+ standard library, `revision` 0 and `ts`; no disposition yet) and `correction_holds` (its
+ `hold_id` is derived from the kind, the file and the identity, so a hold raised again is the
+-same row). `review-file` writes one `reviews` row per run (*Review file*, above).
++same row). `review-file` writes one `reviews` row per run, and `decide` writes the decision
++columns of the listed `proposals` (*Review file*, above).
+ `clearing_accounts`, `transfers_pending`, `operations` and `preimages` are created empty and
+ nothing writes them yet, and no assertion is recorded.
+ 
+@@ -1655,7 +1718,7 @@ or others can reach, or whose schema version is unknown, is refused (exit 2). Th
+ PostgreSQL URI below is not built yet.
+ 
+ **One transaction per call (D4).** The writer lock, the journal and the pre-image checks are
+-#38's. Until then a `propose` or `review-file` call holds SQLite's `BEGIN IMMEDIATE` from before its first
++#38's. Until then a `propose`, `review-file` or `decide` call holds SQLite's `BEGIN IMMEDIATE` from before its first
+ staging read to one commit at the end, so a call that fails anywhere (a seam in staging that
+ raises after the first file was written, a ledger that does not load) leaves every table as it
+ was, and a second run waits, then is refused, instead of interleaving.
+@@ -1820,7 +1883,7 @@ editor or another program (proposal 0005 §4.2).
+ | `autobook propose [--config PATH] [--producer FILE STRING]… [--originals-from -] [--json] FILE…` | Attach a producer string to the named `FILE`; original checksums are read from standard input, never from the arguments, which other users can see (proposal 0005 §4.2). Admit the statements, dedup, correlate, classify, dispose, run the batch gate, stage | read |
+ | `autobook pending` | Count and list pending proposals; exit 1 when there are none | none |
+ | `autobook review-file` | Write the review file of the pending queue to standard output and record the review in staging | none: reads staging only (*Review file*, *No account list read*) |
+-| `autobook decide --from FILE` | Parse a saved review file and record its decisions to staging; `--check` parses only | read (account list) |
++| `autobook decide --from FILE [--check] [--config PATH]` | Parse a saved review file and record its decisions to staging; `--check` validates and records nothing | read (account list) |
+ | `autobook apply --from FILE` | `decide`, then book the approved rows: write, read back, assert | **write** |
+ | `autobook undo BATCH` | Remove what a batch created; asks for confirmation unless `--yes` — except a batch holding an S1 trade create, whose confirmation `--yes` cannot bypass (proposal 0005 §18.1): non-interactively it refuses without writing | **write** |
+ | `autobook forget PATH` | Remove the staging record of a pre-image the user has deleted; refuses while the file exists | writes staging (under the writer lock) |
+diff --git a/docs/design/architecture/14-threat-model.md b/docs/design/architecture/14-threat-model.md
+index 62ab09b..fbf3d5a 100644
+--- a/docs/design/architecture/14-threat-model.md
++++ b/docs/design/architecture/14-threat-model.md
+@@ -151,8 +151,12 @@ driver hands over.
+   `PAPERLESS_AUDIT_LOG_ENABLED` (default true), which D0 confirms.
+ - **[OPEN]** Paperless permissions: whether every other document has an owner,
+   checked in D0.
+-- **[OPEN]** Abuse-case tests for the review-file parser and the adapter boundary,
+-  to be written with the components.
++- Abuse-case tests for the review-file parser: built, in `tests/test_decide.py`
++  (a file or line over the limit, malformed and duplicated IDs, posting numbers
++  out of range, accounts not in the chart, encoding tricks, a split that does not
++  sum to zero).
++- **[OPEN]** Abuse-case tests for the adapter boundary, to be written with the
++  component.
+ - **[OPEN]** Path handling for the owned file. The design requires the owned
+   file to be among the files the main ledger loads, and refuses the run
+   otherwise (exit 4). It does not say what happens when the configured path is
+diff --git a/docs/design/specs/review-file/v1.md b/docs/design/specs/review-file/v1.md
+index e10b9de..ae25c7b 100644
+--- a/docs/design/specs/review-file/v1.md
++++ b/docs/design/specs/review-file/v1.md
+@@ -681,7 +681,9 @@ orphaned when `decide` runs: R4 decides those rows.
+ This rule refuses no file: the file's other decisions are recorded (C91,
+ C96). The checks [§7][s7] and [§12][s12] make on an account typed over still
+ abort the parse where they fail. An edit between two accounts that are not
+-the user's own changes no search, and `a` is recorded as usual. What the file
++the user's own changes no search, and `a` is recorded as usual. So is `a` on
++a row for which the review record holds no `shown`: the review ran no search
++for it, so there is no approved set that an edit could leave behind. What the file
+ does to an approval an earlier `decide` recorded for the row is R4's.
+ 
+ **Empty is not none.**
+diff --git a/src/autobook/cli.py b/src/autobook/cli.py
+index 45d6110..24124aa 100644
+--- a/src/autobook/cli.py
++++ b/src/autobook/cli.py
+@@ -4,10 +4,12 @@ Built so far: ``autobook export``, which prints the reader's ``coa`` and
+ ``corpus`` contracts and is read-only, ``autobook propose``, which admits OFX
+ statements into the staging store (:mod:`autobook.pipeline.admission`), ``autobook
+ review-file``, which writes the review file of the pending queue and records the review
+-in staging (:mod:`autobook.pipeline.review_file`), and ``autobook trial backtest``, the
+-rolling-origin backtest of an exported corpus (:mod:`autobook.pipeline.trial`), which
+-reads two contract files and writes one report file. ``export`` and ``propose`` reach the
+-ledger only through :mod:`autobook.book.reader` and :mod:`autobook.contracts`;
++in staging (:mod:`autobook.pipeline.review_file`), ``autobook decide``, which parses a
++saved review file and records its decisions to staging (:mod:`autobook.pipeline.decide`),
++and ``autobook trial backtest``, the rolling-origin backtest of an exported corpus
++(:mod:`autobook.pipeline.trial`), which reads two contract files and writes one report
++file. ``export``, ``propose`` and ``decide`` reach the ledger only through
++:mod:`autobook.book.reader` and :mod:`autobook.contracts`, and only read it;
+ ``review-file`` and ``trial`` open no ledger.
+ 
+ Standard output carries what was asked for, ``export``'s contracts, ``propose``'s report
+@@ -45,7 +47,7 @@ from autobook.contracts import (
+     coa_to_json,
+     corpus_to_json,
+ )
+-from autobook.pipeline import admission, review_file
++from autobook.pipeline import admission, decide, review_file, review_parser
+ 
+ __all__ = ["main"]
+ 
+@@ -58,10 +60,15 @@ _EXIT_NOTHING: Final = 1
+ # code 4. The numbering of section 4.3 is fixed now that ``propose`` returns 7.
+ _EXIT_USAGE: Final = 2
+ 
+-# "The batch gate or the version gate refused" (section 4.3). Built of the two so far:
+-# the refusal of a changed periodless setting (section 9.3), which records nothing.
++# "The batch gate or the version gate refused" (section 4.3). Built so far: the refusal
++# of a changed periodless setting (section 9.3), and `decide`'s of a review file that is
++# not of a current review (section 10.3). Both record nothing.
+ _EXIT_GATE: Final = 3
+ 
++# "The review file did not parse" (section 4.3): the line number and the reason are on
++# standard error, and nothing of the file is recorded.
++_EXIT_REVIEW_FILE: Final = 5
++
+ # "A statement was rejected at admission" (section 4.3): the reason is reported per
+ # file, and the other files of the call proceed.
+ _EXIT_REJECTED: Final = 7
+@@ -146,6 +153,26 @@ def _parser(*, trial_options: bool = False) -> argparse.ArgumentParser:
+         "review-file",
+         help="write the review file of the pending rows; writes staging, never the ledger",
+     )
++    decide_command = commands.add_parser(
++        "decide",
++        help="record a saved review file's decisions; writes staging, never the ledger",
++    )
++    decide_command.add_argument(
++        "--from",
++        dest="review_file",
++        required=True,
++        type=Path,
++        metavar="FILE",
++        help="the saved review file",
++    )
++    decide_command.add_argument(
++        "--check", action="store_true", help="parse and validate only; record nothing"
++    )
++    decide_command.add_argument(
++        "--config",
++        type=Path,
++        help="the configuration file (default: $XDG_CONFIG_HOME/autobook)",
++    )
+     trial_command = commands.add_parser(
+         "trial", help="trial tooling over an exported corpus; writes only its report file"
+     )
+@@ -413,6 +440,55 @@ def _review_file() -> int:
+         return _write(text, stdout)
+ 
+ 
++# --- decide ---------------------------------------------------------------------------
++
++
++def _decide(args: argparse.Namespace) -> int:  # noqa: PLR0911 - one per refusal
++    try:
++        config = configuration.load(args.config)
++    except configuration.ConfigError as exc:
++        return _fail(str(exc))
++    # Loading runs the ledger's plugins; `decide` writes nothing to standard output.
++    with _stdout_kept():
++        try:
++            coa, _ = _read_ledger(config.main, [source.account for source in config.sources])
++        except _Refused as exc:
++            return _fail(str(exc))
++        try:
++            # A plain read, no longer than the parser needs to refuse the file.
++            with open(args.review_file, "rb") as handed_back:
++                data = handed_back.read(review_parser.MAX_FILE_BYTES + 1)
++        except OSError as exc:
++            return _fail(f"cannot read the review file: {exc.strerror or 'an I/O error'}")
++        try:
++            store = staging.open_store()
++        except staging.StoreError as exc:
++            return _fail(str(exc))
++        try:
++            # `propose`'s stopgap until the writer lock of #38: BEGIN IMMEDIATE before
++            # the first staging read, one commit at the end.
++            with store.transaction():
++                notices = decide.decide(store, data, coa, check=args.check)
++        except review_parser.StaleReviewError as exc:
++            return _fail(str(exc), _EXIT_GATE)
++        except review_parser.ReviewFileError as exc:
++            return _fail(str(exc), _EXIT_REVIEW_FILE)
++        except staging.StoreError as exc:
++            return _fail(str(exc))
++        except sqlite3.Error:
++            return _fail("the staging store failed; nothing was recorded")
++        except (TypeError, ValueError, KeyError):
++            # The exception's words may quote a row, so they are not passed on.
++            return _fail(
++                "staging holds a row or a review that cannot be read; nothing was recorded"
++            )
++        finally:
++            store.close()
++    for notice in notices:
++        _say(f"note: {notice}\n", sys.stderr)
++    return 0
++
++
+ # --- shared ---------------------------------------------------------------------------
+ 
+ 
+@@ -652,11 +728,13 @@ def main(argv: Sequence[str] | None = None) -> int:
+     0 on success, 1 when ``review-file`` finds no pending row, 2 on a usage,
+     configuration, staging or ledger-load failure (for ``trial backtest``, a refusal,
+     with no report written), 3 when ``propose`` is refused for a
+-    changed periodless setting, 7 when it rejected a statement, 130 when interrupted
+-    (Ctrl-C, :func:`_interrupted`).
+-    Arguments argparse refuses raise ``SystemExit(2)``. For ``export``, ``propose`` and
+-    ``review-file``, descriptor 1 is left pointing at standard error, or at os.devnull if
+-    that is closed (:func:`_stdout_kept`); ``trial`` writes no standard output.
++    changed periodless setting or ``decide`` for a review file that is not of a current
++    review, 5 when ``decide`` cannot parse the review file, 7 when ``propose`` rejected a
++    statement, 130 when interrupted (Ctrl-C, :func:`_interrupted`).
++    Arguments argparse refuses raise ``SystemExit(2)``. For ``export``, ``propose``,
++    ``review-file`` and ``decide``, descriptor 1 is left pointing at standard error, or at
++    os.devnull if that is closed (:func:`_stdout_kept`); ``trial`` writes no standard
++    output.
+     """
+     try:
+         # The trial tooling loads numpy and scikit-learn. With standard error closed
+@@ -669,6 +747,8 @@ def main(argv: Sequence[str] | None = None) -> int:
+             return _propose(args)
+         if args.command == "review-file":
+             return _review_file()
++        if args.command == "decide":
++            return _decide(args)
+         if args.command == "trial":
+             from autobook.pipeline import trial  # noqa: PLC0415 - see above
+ 
+diff --git a/src/autobook/pipeline/decide.py b/src/autobook/pipeline/decide.py
+new file mode 100644
+index 0000000..fc9afff
+--- /dev/null
++++ b/src/autobook/pipeline/decide.py
+@@ -0,0 +1,604 @@
++"""``decide``: what a saved review file's decisions do to staging — building block of
++ch.5 section 5.2.
++
++Design: `docs/design/architecture/05-building-block-view.md` (*Review file*), proposal
++0005 sections 10.3 and 12, and the review-file specification
++(``docs/design/specs/review-file/v1.md``; R4 is its decide table).
++
++:func:`decide` reads the facts from staging, has
++:func:`~autobook.pipeline.review_parser.parse_review_file` decode the file over them and
++records every decision. The caller holds the store's one transaction from before the
++first read, so no ``propose`` can change a row between the check and the write, and any
++error leaves the store as it was. Nothing here reads or writes a ledger.
++
++:func:`record` is the second half, over typed decisions. It records what no review
++written from staging can show yet (a match, a rebind), which :func:`decide` refuses.
++
++Not built: the version gate (no ``version_tuple`` is recorded while there is none), the
++checks that need the loaded ledger's entries (whether a claim is orphaned, a matched
++entry's identity and predicate, the rows an ``unverified`` rejection takes with it), and
++R3's ``approved`` and R5's ``unrelated`` in ``reviews.baselines``.
++
++Pipeline module: must never import `gnucash`.
++"""
++
++from __future__ import annotations
++
++import json
++from collections.abc import Mapping, Sequence
++from dataclasses import replace
++from typing import TYPE_CHECKING, Any
++
++from autobook import staging
++from autobook.contracts import CoaContract, Sign
++from autobook.pipeline.review_parser import (
++    Account,
++    Decision,
++    ListedRow,
++    ReviewFacts,
++    ReviewFileError,
++    SplitPosting,
++    StagedRow,
++    StaleReviewError,
++    parse_review_file,
++    read_review_id,
++)
++
++if TYPE_CHECKING:
++    from autobook.pipeline.classifier import IndexRow
++    from autobook.pipeline.normaliser import Normaliser
++
++__all__ = ["corrected_rows", "decide", "load_facts", "record"]
++
++# What `human_correction` keeps of the match a rebind replaced (the spec, R4).
++_REBIND = ("matched_entry", "match_source", "applied_entry")
++
++# The outcomes after which the row holds a claim that must be its alone (the spec, G2).
++_CLAIMS = frozenset(
++    {
++        "confirm",
++        "chosen",
++        "reapprove",
++        "reapprove_match",
++        "reapprove_rebind",
++        "rebind",
++        "rebind_again",
++        "rebind_unverified",
++        "withdraw",
++        "withdraw_repair",
++    }
++)
++
++
++def _path(account: str | None) -> Account | None:
++    return None if account is None else tuple(account.split(":"))
++
++
++def _splits(text: str | None) -> tuple[SplitPosting, ...]:
++    return tuple(SplitPosting(a, cents) for a, cents in staging.load_splits(text))
++
++
++def _staged(record: staging.ProposalRecord, clearing: set[tuple[str, str, str]]) -> StagedRow:
++    columns = record.columns
++    # What `review-file` shows as proposed: no one account where a split is stored.
++    proposed = None if record.proposed_splits is not None else record.proposed_account
++    trade = (proposed, record.source_account, record.currency) in clearing
++    return StagedRow(
++        proposal_id=record.proposal_id,
++        date=record.post_date,
++        amount=record.amount,
++        currency=record.currency,
++        source_account=tuple(record.source_account.split(":")),
++        status=columns.status,
++        revision=columns.revision,
++        destination=_path(proposed),
++        splits=_splits(record.proposed_splits),
++        clearing_destination=_path(proposed) if trade else None,
++        approved_account=_path(columns.approved_account),
++        approved_splits=_splits(columns.approved_splits),
++        matched_entry=columns.matched_entry,
++        match_source=columns.match_source,
++        applied_entry=columns.applied_entry,
++        human_correction=columns.human_correction,
++    )
++
++
++def load_facts(store: staging.Store, review_id: str, coa: CoaContract) -> ReviewFacts:
++    """What staging holds for the review ``review_id``, read in the caller's transaction.
++
++    :raises StaleReviewError: no review of that ID is recorded.
++    """
++    review = store.review(review_id)
++    if review is None:
++        raise StaleReviewError("the header names no recorded review", 1)
++    listed = {
++        proposal: ListedRow(shown["row_id"], shown["revision"], review.baselines.get(proposal))
++        for proposal, shown in review.row_revisions.items()
++    }
++    clearing = store.clearing_accounts()
++    return ReviewFacts(
++        review_id=review_id,
++        listed=listed,
++        staged={p: _staged(r, clearing) for p, r in store.proposals(listed).items()},
++        coa=coa,
++        unlisted=frozenset(store.proposal_ids() - set(listed)),
++        claims=tuple(
++            (tuple(source.split(":")), currency, entry, proposal)
++            for source, currency, entry, proposal in store.claims()
++        ),
++    )
++
++
++# --- the decide table ---------------------------------------------------------------------
++
++
++def _rebind(row: StagedRow) -> dict[str, Any]:
++    """The match a rebind replaced, where ``human_correction`` holds one."""
++    kept = {} if row.human_correction is None else json.loads(row.human_correction)
++    if "matched_entry" not in kept:
++        return {}
++    return {key: kept.get(key) for key in _REBIND}
++
++
++def _source(row: StagedRow) -> str:
++    """The spec's *Match* column."""
++    if row.matched_entry is None:
++        return "none"
++    repaired = (
++        row.match_source == "rebound"
++        and row.status == "approved"
++        and row.applied_entry is None
++        and _rebind(row).get("applied_entry") is not None
++    )
++    return "repaired" if repaired else str(row.match_source)
++
++
++def _entry(decision: Decision) -> str | None:
++    return None if decision.match is None else decision.match.identity
++
++
++def _recorded(row: StagedRow) -> object:
++    """The destination a created row holds."""
++    return (
++        row.approved_splits
++        or row.approved_account
++        or row.splits
++        or row.clearing_destination
++        or row.destination
++    )
++
++
++def _as_recorded(row: StagedRow, decision: Decision) -> bool:
++    """Whether the decision is the one an ``unverified`` or ``applied`` row holds."""
++    source = _source(row)
++    if decision.kind == "create":
++        return source == "none" and (decision.splits or decision.destination) == _recorded(row)
++    if decision.kind == "confirm" and source != "search":
++        return False
++    return _entry(decision) == row.matched_entry
++
++
++class _Table:
++    """One row's state and decoded decision, and the outcome R4 gives the pair."""
++
++    def __init__(self, row: StagedRow, decision: Decision, listed: ListedRow) -> None:
++        self.row = row
++        self.decision = decision
++        self.listed = listed
++        baseline = listed.baseline or {}
++        self.orphan_offer = baseline.get("offer") == "orphan"
++        self.orphaned_claim = baseline.get("orphaned_claim")
++        self.source = _source(row)
++
++    def refuse(self, reason: str) -> ReviewFileError:
++        return ReviewFileError(reason, self.decision.line, self.listed.row_id)
++
++    def shown_orphan(self) -> None:
++        """L3: on an applied or repaired row, only the orphan the review showed."""
++        if self.row.orphaned and self.orphaned_claim != self.row.matched_entry:
++            raise self.refuse("the review showed another orphaned match of the row")
++
++    def only_orphan_decisions(self) -> None:
++        """K1."""
++        if self.orphan_offer and self.decision.kind in ("create", "confirm", "skip"):
++            raise self.refuse("an orphaned row takes only `x` or `m`")
++
++    def outcome(self) -> str:
++        if self.row.status == "unverified":
++            return self.unverified()
++        if self.row.status == "applied":
++            return self.applied()
++        if self.source == "repaired":
++            return self.repaired()
++        return self.unapplied()
++
++    def unapplied(self) -> str:  # noqa: PLR0911, PLR0912 - one per cell of R4's table
++        """``pending``, ``approved``, ``skipped`` and ``rejected``."""
++        row, decision, kind = self.row, self.decision, self.decision.kind
++        chosen = self.source in ("chosen", "rebound")
++        if kind in ("keep", "omitted"):
++            if row.status != "approved":
++                return "noop"
++            return "kept_orphan" if row.orphaned and chosen else "withdraw"
++        if kind == "reject":
++            return "noop" if row.status == "rejected" else "reject"
++        same = row.status != "pending" and _entry(decision) == row.matched_entry
++        if row.orphaned:
++            if not self.orphan_offer:
++                raise self.refuse("the row's match was orphaned after the review was written")
++            self.only_orphan_decisions()
++            if self.source in ("search", "chosen") and not same:
++                return "rebind"
++            raise self.refuse("this candidate cannot rebind the orphaned row")
++        if self.orphan_offer:
++            self.only_orphan_decisions()
++            if self.source == "chosen":
++                return "chosen"
++            if self.source == "rebound" and same:
++                return "reapprove_rebind"
++            raise self.refuse("the orphaned match the review showed has gone")
++        if kind == "match":
++            if self.source != "rebound":
++                return "chosen"
++            if same:
++                return "reapprove_rebind"
++            raise self.refuse("a different candidate under a rebound row")
++        if self.source == "rebound" and row.status in ("pending", "approved"):
++            raise self.refuse("this would clear a rebind and restore an orphaned claim")
++        if kind == "skip":
++            return "noop" if row.status == "skipped" else "skip"
++        if decision.searches_changed:
++            return "typed_over"
++        if kind == "confirm":
++            return "confirm"
++        unshown = decision.held_source != "search" and not decision.typed_over
++        if row.status in ("pending", "approved") and self.source == "search" and unshown:
++            raise self.refuse("a create over a match the review did not show as proposed")
++        return "queued" if decision.queued else "create"
++
++    def unverified(self) -> str:
++        row, decision, kind = self.row, self.decision, self.decision.kind
++        if kind == "reject":
++            return "reject_unverified"
++        if decision.typed_over:
++            raise self.refuse("only `x` goes with an edit on an unverified row")
++        if kind in ("keep", "omitted"):
++            return "noop"
++        self.only_orphan_decisions()
++        if kind == "skip":
++            return "noop"
++        if kind == "match":
++            if self.source == "none":
++                raise self.refuse("a row is never both matched and created")
++            if row.orphaned:
++                new = _entry(decision) != row.matched_entry
++                if self.orphan_offer and self.source in ("search", "chosen") and new:
++                    return "rebind_unverified"
++                raise self.refuse("this candidate cannot rebind the orphaned row")
++        elif row.orphaned and self.source != "none":
++            raise self.refuse("the row's match was orphaned after the review was written")
++        if not _as_recorded(row, decision):
++            raise self.refuse("an unverified row is reapproved only as it stands")
++        if kind == "match":
++            return "reapprove_match"
++        return "noop" if decision.queued else "reapprove"
++
++    def applied(self) -> str:
++        kind = self.decision.kind
++        if kind in ("keep", "omitted"):
++            return "noop"
++        needs_undo = "another decision on an applied row needs `autobook undo`"
++        if self.orphan_offer:
++            self.only_orphan_decisions()
++            if kind == "match" and _entry(self.decision) == self.row.matched_entry:
++                return "noop"
++            if not self.row.orphaned:
++                raise self.refuse(needs_undo)
++            self.shown_orphan()
++            return "rebind" if kind == "match" else "reject"
++        if kind in ("create", "confirm", "match") and _as_recorded(self.row, self.decision):
++            return "noop"
++        raise self.refuse(needs_undo)
++
++    def repaired(self) -> str:
++        """An ``approved`` row whose rebind repaired an applied row and is not applied."""
++        row, decision, kind = self.row, self.decision, self.decision.kind
++        unseen = "the row's match was orphaned after the review was written"
++        if kind in ("keep", "omitted"):
++            if row.orphaned:
++                if self.orphan_offer:
++                    return "kept_orphan"
++                raise self.refuse(unseen)
++            if decision.held_source != "rebound":
++                raise self.refuse("the review did not show the repair it would withdraw")
++            return "withdraw_repair"
++        self.only_orphan_decisions()
++        if row.orphaned and not self.orphan_offer:
++            raise self.refuse(unseen)
++        if kind == "reject":
++            self.shown_orphan()
++            return "reject"
++        if kind != "match":
++            raise self.refuse("this would clear a rebind and restore an orphaned claim")
++        same = _entry(decision) == row.matched_entry
++        if row.orphaned:
++            if same:
++                raise self.refuse("this candidate cannot rebind the orphaned row")
++            self.shown_orphan()
++            return "rebind_again"
++        if same:
++            return "reapprove_rebind"
++        raise self.refuse("a different candidate under a rebound row")
++
++
++# --- what an outcome records ---------------------------------------------------------------
++
++
++def _plain(destination: Account | None, splits: Sequence[SplitPosting]) -> object:
++    """A destination as ``human_correction`` holds it."""
++    if splits:
++        return [{"account": list(p.account), "amount_cents": p.amount} for p in splits]
++    return None if destination is None else list(destination)
++
++
++def _correction(row: StagedRow, decision: Decision) -> dict[str, Any] | None:
++    """What was proposed and what was saved, None where they are the same."""
++    if not decision.typed_over:
++        return None
++    proposed = _plain(row.clearing_destination or row.destination, row.splits)
++    return {"proposed": proposed, "saved": _plain(decision.destination, decision.splits)}
++
++
++def _changes(  # noqa: PLR0912, PLR0915 - one case per outcome
++    outcome: str, row: StagedRow, decision: Decision
++) -> dict[str, Any]:
++    """The columns ``outcome`` sets, as typed values."""
++    source = _source(row)
++    kept = _rebind(row)
++    unmatched = {"matched_entry": None, "match_source": None}
++    unapproved: dict[str, Any] = {"approved_account": None, "approved_splits": ()}
++    saved = {"approved_account": decision.destination, "approved_splits": decision.splits}
++    rebound = {
++        "matched_entry": _entry(decision),
++        "match_source": "rebound",
++        "applied_entry": None,
++    }
++    replaced = {
++        "matched_entry": row.matched_entry,
++        "match_source": row.match_source,
++        "applied_entry": row.applied_entry,
++    }
++    changes: dict[str, Any]
++    match outcome:
++        case "noop" | "kept_orphan":
++            return {}
++        case "withdraw":
++            changes = {"status": "pending", **unapproved, "human_correction": None}
++            if source == "rebound":
++                if not kept.get("matched_entry"):
++                    raise ValueError("a rebound row holds no record of its former match")
++                changes["matched_entry"] = kept["matched_entry"]
++                changes["match_source"] = kept["match_source"] or "search"
++            elif source == "chosen":
++                changes.update(unmatched)
++        case "withdraw_repair":
++            changes = {"status": "applied", **unapproved, "human_correction": None, **kept}
++        case "create" | "queued":
++            changes = {
++                "status": "approved",
++                **saved,
++                "human_correction": _correction(row, decision),
++                **unmatched,
++            }
++            if outcome == "queued":
++                changes.update(status="pending", **unapproved)
++        case "typed_over":
++            changes = {
++                "status": "pending",
++                **unapproved,
++                "human_correction": _correction(row, decision),
++            }
++            if source != "search" or row.status in ("skipped", "rejected"):
++                changes.update(unmatched)
++        case "confirm" | "chosen":
++            changes = {
++                "status": "approved",
++                **unapproved,
++                "human_correction": None,
++                "matched_entry": _entry(decision),
++                "match_source": "search" if outcome == "confirm" else "chosen",
++            }
++        case "reapprove_rebind":
++            changes = {"status": "approved", **unapproved}
++        case "rebind":
++            changes = {
++                "status": "approved",
++                **unapproved,
++                **rebound,
++                "human_correction": replaced,
++            }
++        case "rebind_again":
++            changes = {"status": "approved", **unapproved, **rebound}
++        case "skip":
++            changes = {
++                "status": "skipped",
++                **unapproved,
++                "human_correction": _correction(row, decision),
++            }
++            if row.status == "approved" and source == "chosen":
++                changes.update(unmatched)
++        case "reject":
++            # A rebind the row carries stays on record beside what was saved.
++            correction = {**kept, **(_correction(row, decision) or {})}
++            changes = {
++                "status": "rejected",
++                **unapproved,
++                "human_correction": correction or None,
++            }
++        case "reject_unverified":
++            # A new revision: no saved review can turn it back into a write approval.
++            changes = {"status": "rejected", "revision": row.revision + 1, **unapproved}
++        case "reapprove":
++            changes = dict(saved) if decision.kind == "create" else {}
++        case "reapprove_match":
++            changes = {"match_source": "chosen"} if source == "search" else {}
++        case "rebind_unverified":
++            changes = {**rebound, "human_correction": replaced}
++        case _:
++            raise AssertionError(outcome)
++    return changes
++
++
++def _current(row: StagedRow, column: str) -> object:
++    if column == "human_correction":
++        return None if row.human_correction is None else json.loads(row.human_correction)
++    return getattr(row, column)
++
++
++def _stored(column: str, value: Any) -> Any:
++    """A typed value as the column holds it."""
++    if column == "approved_account":
++        return None if value is None else ":".join(value)
++    if column == "approved_splits":
++        return staging.dump_splits((p.account, p.amount) for p in value) if value else None
++    if column == "human_correction":
++        return None if value is None else json.dumps(value)
++    return value
++
++
++def _check_claims(
++    facts: ReviewFacts,
++    planned: Mapping[str, Mapping[str, Any]],
++    taking: Sequence[Decision],
++) -> None:
++    """G2, over staging: once the whole file is recorded, an entry a row takes, keeps or
++    restores is claimed by no other row of its source account and currency."""
++    claims = {
++        proposal: (source, currency, entry)
++        for source, currency, entry, proposal in facts.claims
++    }
++    for proposal, changes in planned.items():
++        row = facts.staged[proposal]
++        status = changes.get("status", row.status)
++        entry = changes.get("matched_entry", row.matched_entry)
++        claims.pop(proposal, None)
++        if entry is not None and status not in ("skipped", "rejected"):
++            claims[proposal] = (row.source_account, row.currency, entry)
++    for decision in taking:
++        claim = claims.get(decision.proposal_id)
++        if claim is not None and list(claims.values()).count(claim) > 1:
++            raise ReviewFileError(
++                "another row already claims the matched entry",
++                decision.line,
++                facts.listed[decision.proposal_id].row_id,
++            )
++
++
++def _plan(
++    facts: ReviewFacts, decisions: Sequence[Decision]
++) -> tuple[dict[str, dict[str, Any]], list[str]]:
++    """For each row the decisions change, the columns that change, and what to tell the
++    user; raises where the decide table or a claim refuses the file."""
++    planned: dict[str, dict[str, Any]] = {}
++    taking: list[Decision] = []
++    notices: list[str] = []
++    for decision in decisions:
++        row = facts.staged[decision.proposal_id]
++        listed = facts.listed[decision.proposal_id]
++        outcome = _Table(row, decision, listed).outcome()
++        changes = {
++            column: value
++            for column, value in _changes(outcome, row, decision).items()
++            if value != _current(row, column)
++        }
++        if changes:
++            planned[decision.proposal_id] = changes
++        # A withdrawal takes a claim only where it restores the entry a rebind replaced.
++        if outcome in _CLAIMS and (outcome != "withdraw" or changes.get("matched_entry")):
++            taking.append(decision)
++        if outcome == "kept_orphan":
++            notices.append(f"row {listed.row_id}: its orphaned match was not cleared")
++        if outcome == "queued":
++            notices.append(f"row {listed.row_id}: queued, its clearing account is not open")
++    _check_claims(facts, planned, taking)
++    return planned, notices
++
++
++def _write(store: staging.Store, planned: Mapping[str, Mapping[str, Any]]) -> None:
++    records = store.proposals(planned)
++    for proposal, changes in planned.items():
++        columns = replace(
++            records[proposal].columns,
++            **{column: _stored(column, value) for column, value in changes.items()},
++        )
++        store.decide_row(proposal, columns)
++
++
++def record(
++    store: staging.Store, facts: ReviewFacts, decisions: Sequence[Decision]
++) -> list[str]:
++    """Record the typed ``decisions`` over ``facts`` (:func:`load_facts`), all of them or,
++    where one is refused, none; what to tell the user. The caller holds the store's
++    transaction, the one the facts were read in.
++
++    :raises ReviewFileError: the decide table (R4) or a claim refuses a decision.
++    """
++    planned, notices = _plan(facts, decisions)
++    _write(store, planned)
++    return notices
++
++
++def decide(
++    store: staging.Store, data: bytes, coa: CoaContract, *, check: bool = False
++) -> list[str]:
++    """Parse the saved review file ``data`` and record its decisions; with ``check``,
++    validate them and record nothing. The caller holds the store's transaction.
++
++    :raises ReviewFileError: the file does not parse, or a decision is refused (exit 5).
++    :raises StaleReviewError: the file is not of a current review (exit 3).
++    """
++    # deferred: #46 - the version gate compares `reviews.version_tuple` here
++    facts = load_facts(store, read_review_id(data), coa)
++    decisions = parse_review_file(data, facts)
++    for decision in decisions:
++        # No review written from staging shows a candidate before correlation is built,
++        # and there is nowhere yet to keep an approved candidate set or a judgement.
++        if decision.candidate_lines or decision.match is not None or decision.unrelated:
++            raise ReviewFileError(
++                "decisions on candidate lines cannot be recorded yet",
++                decision.line,
++                facts.listed[decision.proposal_id].row_id,
++            )
++    planned, notices = _plan(facts, decisions)
++    if not check:
++        _write(store, planned)
++    return notices
++
++
++# --- what the index learns -----------------------------------------------------------------
++
++
++def corrected_rows(store: staging.Store, normaliser: Normaliser) -> list[IndexRow]:
++    """The rows the user corrected, as ``corrected`` rows of the kNN index (ch.5,
++    *Staging store*): approved or applied, with a saved destination that is not the
++    proposed one. They are never rows of the ``corpus`` contract."""
++    # numpy and scikit-learn are imported only where an index is fed.
++    from autobook.pipeline.classifier import IndexRow  # noqa: PLC0415
++
++    rows: list[IndexRow] = []
++    for memo, source, amount, destination, day in store.corrected():
++        account = tuple(source.split(":"))
++        normalised = normaliser.normalise(memo, account)
++        sign: Sign = "out" if amount < 0 else "in"
++        rows.append(
++            IndexRow(
++                token=normalised.token,
++                source_account=account,
++                sign=sign,
++                destination_account=tuple(destination.split(":")),
++                post_date=day,
++                provenance="corrected",
++                normaliser_version=normalised.version,
++            )
++        )
++    return rows
+diff --git a/src/autobook/pipeline/review_file.py b/src/autobook/pipeline/review_file.py
+index b301b64..98b0608 100644
+--- a/src/autobook/pipeline/review_file.py
++++ b/src/autobook/pipeline/review_file.py
+@@ -735,9 +735,13 @@ def _from_staging(pending: staging.PendingProposal) -> ReviewRow:
+         currency=pending.currency,
+         source_account=pending.source_account,
+         description=pending.name,
+-        # A proposed split has no stored form yet: one account would not be what is
+-        # booked, so none is shown.
++        # Where a split is proposed, one account would not be what is booked, so none is
++        # shown; a stored value that is not the split form shows nothing.
+         destination=None if pending.proposed_splits is not None else pending.proposed_account,
++        splits=tuple(
++            Posting(":".join(account), amount, pending.currency)
++            for account, amount in staging.load_splits(pending.proposed_splits)
++        ),
+         method=method,
+         rule_id=pending.rule_id,
+         knn=knn,
+diff --git a/src/autobook/pipeline/review_parser.py b/src/autobook/pipeline/review_parser.py
+new file mode 100644
+index 0000000..6e6b6b0
+--- /dev/null
++++ b/src/autobook/pipeline/review_parser.py
+@@ -0,0 +1,877 @@
++"""Review-file parser — building block of ch.5 section 5.2.
++
++Design: `docs/design/architecture/05-building-block-view.md` (*Review file*), proposal
++0005 sections 10.3 and 12, and the review-file specification
++(``docs/design/specs/review-file/v1.md``, "the spec" below; R1 to R6 name its
++requirements).
++
++:func:`parse_review_file` is a pure function: the bytes of a saved file and the typed
++facts staging, the review record and the chart of accounts hold in; one typed
++:class:`Decision` per listed row out, or the first error, with its line number. It reads
++and writes nothing. What a decision does to a row is
++:mod:`autobook.pipeline.decide`'s (the spec, R4, stage 2).
++
++No error quotes the file: a line number and a fixed reason, so a memo, a description or a
++typed account never reaches standard error.
++
++Pipeline module: must never import `gnucash`.
++"""
++
++from __future__ import annotations
++
++import datetime
++import re
++import unicodedata
++from collections import Counter
++from collections.abc import Mapping, Sequence
++from dataclasses import dataclass, field
++from typing import Any, Final, Literal
++
++from autobook.contracts import CoaAccount, CoaContract
++
++# The renderer's own formatting, so that what the parser compares cannot drift from it.
++from autobook.pipeline.review_file import _UNSHOWABLE, _column, _money
++
++__all__ = [
++    "MAX_FILE_BYTES",
++    "MAX_LINE_BYTES",
++    "Account",
++    "Decision",
++    "ListedRow",
++    "MatchChoice",
++    "Refusal",
++    "ReviewFacts",
++    "ReviewFileError",
++    "SplitPosting",
++    "StagedRow",
++    "StaleReviewError",
++    "parse_review_file",
++    "read_review_id",
++]
++
++# The limits of a saved file (ch.5, *Review file*).
++MAX_FILE_BYTES: Final = 4 * 1024 * 1024
++MAX_LINE_BYTES: Final = 8192
++
++Account = tuple[str, ...]
++Kind = Literal["keep", "omitted", "create", "confirm", "match", "skip", "reject"]
++
++_HEADER: Final = re.compile(r"# autobook-review ([0-9A-HJKMNP-TV-Z]{26}) *")
++# A row's ID, then for a candidate line its kind and fingerprint, then a posting number,
++# whose length is bounded so that it can always be read as one.
++_ID: Final = re.compile(
++    r"(?P<row>[^. ]+)(?:\.(?P<candidate>[me][0-9a-f]{12}))?(?:\.(?P<number>0|[1-9][0-9]{0,3}))?"
++)
++_ROW_ID: Final = re.compile(r"[0-9A-HJKMNP-TV-Z]{6,26}")
++_TOKEN: Final = re.compile(r"[^ ]+")
++
++_NONE: Final = "(none)"
++_SPLIT: Final = "(split)"
++_ORPHANED: Final = "(orphaned match)"
++
++# The row statuses each offer allows (the spec, *Offer*, R4 K1, R5, R6). ``m`` is never
++# one: it goes on a candidate line.
++_STATUSES: Final[dict[str, str]] = {
++    "full": "a?sx",
++    "fx_confirmation": "a?sx",
++    "no_chosen_match": "a?sx",
++    "orphan": "?x",
++    "evidence_only": "?x",
++    "no_create": "?",
++    "no_create_multi": "?sx",
++}
++# The offers under which `a` creates, so a typed-over destination can change the searches.
++_CREATING: Final = ("full", "fx_confirmation", "no_chosen_match")
++
++
++class Refusal(ValueError):
++    """The file is refused and nothing of it is recorded. ``line`` is its line number;
++    a refusal of a row the file does not list names the row's ID instead."""
++
++    def __init__(self, reason: str, line: int | None = None, row: str | None = None) -> None:
++        self.reason = reason
++        self.line = line
++        if line is not None:
++            where = f"review file line {line}"
++        else:
++            where = "review file" if row is None else f"review file, row {row} (not listed)"
++        super().__init__(f"{where}: {reason}; nothing was recorded")
++
++
++class ReviewFileError(Refusal):
++    """The file did not parse (exit 5)."""
++
++
++class StaleReviewError(Refusal):
++    """The file's review is unknown, or a row of it is not in it or was re-proposed since
++    (proposal 0005 section 10.3; exit 3)."""
++
++
++# --- the facts ---------------------------------------------------------------------------
++
++
++@dataclass(frozen=True)
++class SplitPosting:
++    """One destination posting of a split, in integer cents with the ledger's sign."""
++
++    account: Account
++    amount: int
++
++
++@dataclass(frozen=True)
++class StagedRow:
++    """What staging holds of a row. ``destination`` and ``splits`` are what was proposed,
++    so what the review showed; no memo and no name is here."""
++
++    proposal_id: str
++    date: datetime.date
++    amount: int  # integer cents, the source posting's
++    currency: str
++    source_account: Account
++    status: str
++    revision: int
++    destination: Account | None = None
++    splits: tuple[SplitPosting, ...] = ()
++    clearing_destination: Account | None = None  # a recognised trade line's, fixed
++    approved_account: Account | None = None
++    approved_splits: tuple[SplitPosting, ...] = ()
++    matched_entry: str | None = None
++    match_source: str | None = None
++    applied_entry: str | None = None
++    human_correction: str | None = None
++    orphaned: bool = False  # its claim is orphaned (proposal 0005 section 8.2)
++
++
++@dataclass(frozen=True)
++class ListedRow:
++    """A row as the review record holds it: the ID shown, the revision it was shown at,
++    and its object in ``reviews.baselines``, where it has one (the spec, R3)."""
++
++    row_id: str
++    revision: int
++    baseline: Mapping[str, Any] | None = None
++
++
++@dataclass(frozen=True)
++class ReviewFacts:
++    """Everything the parser knows besides the file. ``listed`` and ``staged`` are keyed
++    by proposal ID; ``unlisted`` are the IDs staging holds that the review does not list;
++    ``claims`` are the claims in force, as (source account, currency, entry, proposal)."""
++
++    review_id: str
++    listed: Mapping[str, ListedRow]
++    staged: Mapping[str, StagedRow]
++    coa: CoaContract
++    unlisted: frozenset[str] = frozenset()
++    claims: tuple[tuple[Account, str, str, str], ...] = ()
++
++
++# --- the decisions -----------------------------------------------------------------------
++
++
++@dataclass(frozen=True)
++class MatchChoice:
++    """The entry a match or a confirm names: the candidate line (None for a held match),
++    its canonical identity, review fingerprint and count."""
++
++    line: str | None
++    identity: str
++    fingerprint: str
++    count: int = 1
++
++
++@dataclass(frozen=True)
++class Decision:
++    """One listed row's decoded decision (the spec, R4, stage 1).
++
++    ``destination`` or ``splits`` is the destination as saved; ``typed_over`` says it
++    differs from what was proposed, and ``searches_changed`` that the edit changes the
++    searches the review ran (R3). ``unrelated`` is what the file marks ``u`` (R5), in the
++    shape of one screen of ``shown``. ``approval`` and ``approved_set`` are R3's.
++    ``queued`` marks a create that records no approval: a trade line's fixed destination
++    that has stopped being open.
++    """
++
++    proposal_id: str
++    kind: Kind
++    line: int | None = None  # the row line's number; None for a row the file omits
++    destination: Account | None = None
++    splits: tuple[SplitPosting, ...] = ()
++    typed_over: bool = False
++    searches_changed: bool = False
++    queued: bool = False
++    match: MatchChoice | None = None
++    held_source: str | None = None  # the review's held_match, its match_source
++    candidate_lines: tuple[str, ...] = ()
++    judgement_lines: tuple[str, ...] = ()
++    unrelated: tuple[Mapping[str, Any], ...] = ()
++    approval: Mapping[str, Any] | None = None
++    approved_set: Mapping[str, Any] | None = None
++
++
++# --- framing -----------------------------------------------------------------------------
++
++
++def _decode(data: bytes) -> list[str]:
++    """The lines of the file, or the first breach of the framing limits."""
++    if len(data) > MAX_FILE_BYTES:
++        over = data[:MAX_FILE_BYTES].count(b"\n") + 1
++        raise ReviewFileError(f"the file is larger than {MAX_FILE_BYTES} bytes", over)
++    if data.startswith(b"\xef\xbb\xbf"):
++        raise ReviewFileError("the file starts with a byte order mark", 1)
++    raw = data.split(b"\n")
++    for number, line in enumerate(raw, 1):
++        if len(line) > MAX_LINE_BYTES:
++            raise ReviewFileError(f"the line is longer than {MAX_LINE_BYTES} bytes", number)
++    try:
++        text = data.decode("utf-8")
++    except UnicodeDecodeError as exc:
++        line_number = data[: exc.start].count(b"\n") + 1
++        raise ReviewFileError("the file is not UTF-8", line_number) from None
++    lines = text.split("\n")  # not splitlines(), which also ends a line at U+2028
++    for number, line_text in enumerate(lines, 1):
++        if any(unicodedata.category(c) in _UNSHOWABLE for c in line_text):
++            raise ReviewFileError(
++                "a control or format character (a tab, CR and bidi controls included)",
++                number,
++            )
++    if lines[-1]:
++        raise ReviewFileError("the last line does not end with a line feed", len(lines))
++    return lines[:-1]
++
++
++def _review_id(lines: Sequence[str]) -> str:
++    header = _HEADER.fullmatch(lines[0]) if lines else None
++    if header is None:
++        raise StaleReviewError("no `# autobook-review <ULID>` header", 1)
++    return header[1]
++
++
++def read_review_id(data: bytes) -> str:
++    """The review the file's header names; raises for a file without one, or whose
++    framing is refused."""
++    return _review_id(_decode(data))
++
++
++# --- the lines ---------------------------------------------------------------------------
++
++
++@dataclass(frozen=True)
++class _Text:
++    """The columns of one line. ``money`` is the amount and its currency."""
++
++    number: int
++    status: str
++    money: str
++    account: str
++    date: str = ""
++
++
++@dataclass
++class _Block:
++    """The lines of one row, by ID, so their order in the file says nothing."""
++
++    row: _Text | None = None
++    postings: dict[int, _Text] = field(default_factory=dict)
++    candidates: dict[str, _Text] = field(default_factory=dict)
++    candidate_postings: dict[str, dict[int, _Text]] = field(default_factory=dict)
++
++
++# The columns a posting line has, and those a row or candidate line has before its
++# description: with `(split)` in place of the amount and currency, one fewer.
++_POSTING_COLUMNS: Final = 5
++_COLUMNS: Final = 6
++
++
++def _posting_columns(number: int, tokens: Sequence[str]) -> _Text:
++    if len(tokens) != _POSTING_COLUMNS:
++        raise ReviewFileError("a posting line has an ID, `>`, amount and account", number)
++    if tokens[1] != ">":
++        raise ReviewFileError("unknown status on a posting line", number)
++    return _Text(number, ">", f"{tokens[2]} {tokens[3]}", tokens[4])
++
++
++def _check_status(number: int, status: str, *, candidate: bool) -> None:
++    if candidate:
++        if status not in ("-", "m", "u"):
++            raise ReviewFileError("unknown mark on a candidate line", number)
++    elif status == "m":
++        raise ReviewFileError("`m` goes on a candidate line, not a row line", number)
++    elif status not in ("a", "?", "s", "x"):
++        raise ReviewFileError("unknown status", number)
++
++
++def _columns(number: int, tokens: Sequence[str], *, candidate: bool) -> _Text:
++    """The columns of a row or candidate line; the description is not read."""
++    if len(tokens) < _COLUMNS - 1:
++        raise ReviewFileError("a column is missing", number)
++    status, day = tokens[1], tokens[2]
++    _check_status(number, status, candidate=candidate)
++    if candidate and tokens[3] == _SPLIT:
++        return _Text(number, status, _SPLIT, tokens[4], day)
++    if len(tokens) < _COLUMNS:
++        raise ReviewFileError("a column is missing", number)
++    account = tokens[5]
++    if account == "(orphaned" and tokens[6:7] == ["match)"]:
++        account = _ORPHANED
++    return _Text(number, status, f"{tokens[3]} {tokens[4]}", account, day)
++
++
++def _proposal(row_id: str, rows: Mapping[str, str], facts: ReviewFacts, number: int) -> str:
++    """The listed proposal a line's row ID names, at the revision the review showed."""
++    proposal = rows.get(row_id)
++    if proposal is None:
++        if not _ROW_ID.fullmatch(row_id):
++            raise ReviewFileError("malformed ID", number)
++        # Staged, but not in this review: a line pasted from another one.
++        if any(other.endswith(row_id) for other in facts.unlisted):
++            raise StaleReviewError("a row that is not in this review", number)
++        raise ReviewFileError("unknown ID", number)
++    staged = facts.staged.get(proposal)
++    if staged is None or staged.revision != facts.listed[proposal].revision:
++        raise StaleReviewError("the row was proposed again since this review", number)
++    return proposal
++
++
++def _blocks(lines: Sequence[str], facts: ReviewFacts) -> dict[str, _Block]:
++    """Every line under its row, by proposal ID, or the first line that has no place."""
++    rows = {listed.row_id: proposal for proposal, listed in facts.listed.items()}
++    blocks: dict[str, _Block] = {}
++    seen: set[tuple[str, str | None, str | None]] = set()
++    for number, line in enumerate(lines[1:], 2):
++        if line.startswith("#"):
++            continue
++        tokens = _TOKEN.findall(line)
++        if not tokens:
++            continue
++        parts = _ID.fullmatch(tokens[0])
++        if parts is None:
++            raise ReviewFileError("malformed ID", number)
++        candidate, posting = parts["candidate"], parts["number"]
++        proposal = _proposal(parts["row"], rows, facts, number)
++        if (proposal, candidate, posting) in seen:
++            raise ReviewFileError("the ID occurs twice", number)
++        seen.add((proposal, candidate, posting))
++        text = (
++            _columns(number, tokens, candidate=candidate is not None)
++            if posting is None
++            else _posting_columns(number, tokens)
++        )
++        block = blocks.setdefault(proposal, _Block())
++        if candidate is None and posting is None:
++            block.row = text
++        elif candidate is None:
++            block.postings[int(posting)] = text
++        elif posting is None:
++            block.candidates[candidate] = text
++        else:
++            block.candidate_postings.setdefault(candidate, {})[int(posting)] = text
++    _check_parents(blocks)
++    return blocks
++
++
++def _check_parents(blocks: Mapping[str, _Block]) -> None:
++    parentless: list[int] = []
++    for block in blocks.values():
++        if block.row is None:
++            parentless += [line.number for line in block.postings.values()]
++            parentless += [line.number for line in block.candidates.values()]
++        for candidate, postings in block.candidate_postings.items():
++            if block.row is None or candidate not in block.candidates:
++                parentless += [line.number for line in postings.values()]
++    if parentless:
++        raise ReviewFileError("a line with no parent line", min(parentless))
++
++
++# --- one row -----------------------------------------------------------------------------
++
++
++class _Chart:
++    def __init__(self, coa: CoaContract) -> None:
++        self.accounts: dict[Account, CoaAccount] = {a.path: a for a in coa.accounts}
++        # The user's own accounts, whose postings are searched as transfers.
++        self.own = {a.path for a in coa.accounts if a.root in ("assets", "liabilities")}
++
++    def bookable(self, account: Account, row: StagedRow) -> str | None:
++        """Why the row cannot book a posting to ``account``, or None."""
++        entry = self.accounts.get(account)
++        if entry is None:
++            return "no such account in the ledger"
++        if row.date < entry.open or (entry.close is not None and row.date > entry.close):
++            return "the account is not open on the row's date"
++        if entry.currencies and row.currency not in entry.currencies:
++            return "the account does not allow the row's currency"
++        return None
++
++    def searches(
++        self, row: StagedRow, destination: Account | None, splits: Sequence[SplitPosting]
++    ) -> set[tuple[Account, int]]:
++        """The destination searches the postings give (the spec, R3)."""
++        postings = [(p.account, p.amount) for p in splits]
++        if not splits and destination is not None:
++            postings = [(destination, -row.amount)]
++        legs: Counter[Account] = Counter()
++        for account, amount in postings:
++            if account in self.own:
++                legs[account] += amount
++        return set(legs.items())
++
++
++def _parsed(column: str) -> Account:
++    return tuple(column.split(":"))
++
++
++def _shown_account(account: Account | None) -> str:
++    return _NONE if account is None else _column(":".join(account))
++
++
++def _typed(chart: _Chart, column: str, shown: str, number: int) -> tuple[Account | None, bool]:
++    """The account a destination column holds, and whether it was typed over. An account
++    typed in must be one the ledger has, byte for byte."""
++    typed_over = column != shown
++    if column == _NONE:
++        return None, typed_over
++    account = _parsed(column)
++    if typed_over and account not in chart.accounts:
++        raise ReviewFileError("no such account in the ledger", number)
++    return account, typed_over
++
++
++def _source_as_destination(
++    account: Account | None, row: StagedRow, *, approving: bool, number: int
++) -> None:
++    """A typed or approved destination is never the source account (proposal 0005
++    section 12). One proposed so and left unapproved refuses no file."""
++    if approving and account == row.source_account:
++        raise ReviewFileError("the destination is the source account", number)
++
++
++def _destinations(
++    chart: _Chart, row: StagedRow, block: _Block, offer: str
++) -> tuple[Account | None, tuple[SplitPosting, ...], bool]:
++    """The row line and its split posting lines against staging: the saved destination,
++    or split, and whether it was typed over."""
++    line = block.row
++    assert line is not None  # noqa: S101 - `_check_parents` and the caller see to it
++    if line.date != row.date.isoformat():
++        raise ReviewFileError("the date differs from staging", line.number)
++    if line.money != _money(row.amount, row.currency):
++        raise ReviewFileError("the amount or currency differs from staging", line.number)
++    orphan = offer == "orphan"
++    split = bool(row.splits) and not orphan
++    if block.postings and not split:
++        first = min(posting.number for posting in block.postings.values())
++        raise ReviewFileError("a posting line on a row that has none", first)
++    if orphan or split:
++        if line.account != (_ORPHANED if orphan else _SPLIT):
++            raise ReviewFileError("this account column cannot be edited", line.number)
++        if not split:
++            return None, (), False
++        saved, edited = _split_postings(chart, row, block, line)
++        return None, saved, edited
++
++    proposed = _shown_account(row.clearing_destination or row.destination)
++    if row.clearing_destination is not None and line.account != proposed:
++        raise ReviewFileError("a trade line's clearing account is fixed", line.number)
++    account, typed_over = _typed(chart, line.account, proposed, line.number)
++    approving = typed_over or line.status == "a"
++    _source_as_destination(account, row, approving=approving, number=line.number)
++    return account, (), typed_over
++
++
++def _split_postings(
++    chart: _Chart, row: StagedRow, block: _Block, line: _Text
++) -> tuple[tuple[SplitPosting, ...], bool]:
++    """A split's posting lines, the source posting first: the saved destination postings,
++    and whether an account was typed over. Every amount and the source account are
++    staging's, and all of them sum to exactly zero."""
++    for number, posting in sorted(block.postings.items()):
++        if number > len(row.splits):
++            raise ReviewFileError("posting number out of range", posting.number)
++    if len(block.postings) != len(row.splits) + 1:
++        raise ReviewFileError("a split row is missing a posting line", line.number)
++    source = block.postings[0]
++    if source.money != _money(row.amount, row.currency):
++        raise ReviewFileError("the amount or currency differs from staging", source.number)
++    if source.account != _shown_account(row.source_account):
++        raise ReviewFileError("the source account cannot be edited", source.number)
++    saved: list[SplitPosting] = []
++    edited = False
++    for number, proposal in enumerate(row.splits, 1):
++        posting = block.postings[number]
++        if posting.money != _money(proposal.amount, row.currency):
++            raise ReviewFileError("the amount or currency differs from staging", posting.number)
++        account, typed_over = _typed(
++            chart, posting.account, _shown_account(proposal.account), posting.number
++        )
++        if account is None:
++            raise ReviewFileError("a posting needs an account", posting.number)
++        approving = typed_over or line.status == "a"
++        _source_as_destination(account, row, approving=approving, number=posting.number)
++        edited = edited or typed_over
++        saved.append(SplitPosting(account, proposal.amount))
++    if row.amount + sum(p.amount for p in saved) != 0:
++        raise ReviewFileError("the split does not sum to zero", line.number)
++    return tuple(saved), edited
++
++
++def _recorded_money(record: Mapping[str, Any]) -> str:
++    """An amount of the review record (R3) as the file shows it."""
++    if record.get("currency") is None:
++        return _SPLIT
++    amount = record["units"] if "units" in record else record["amount_cents"]
++    return _money(amount, record["currency"])
++
++
++def _recorded_account(path: Sequence[str] | None) -> str:
++    return _SPLIT if path is None else ":".join(path)
++
++
++def _check_candidates(block: _Block, records: Mapping[str, Mapping[str, Any]]) -> None:
++    """The candidate lines against the review record: all of them, read-only but for the
++    mark (R1)."""
++    line = block.row
++    assert line is not None  # noqa: S101 - `_check_parents` and the caller see to it
++    for name, candidate in block.candidates.items():
++        if name not in records:
++            raise ReviewFileError("a candidate the review did not show", candidate.number)
++    for name, record in records.items():
++        shown = block.candidates.get(name)
++        if shown is None:
++            raise ReviewFileError("a candidate line of the row is missing", line.number)
++        if shown.date != record["date"]:
++            raise ReviewFileError("the date differs from the review", shown.number)
++        if shown.money != _recorded_money(record):
++            raise ReviewFileError(
++                "the amount or currency differs from the review", shown.number
++            )
++        if shown.account != _recorded_account(record["account"]):
++            raise ReviewFileError("the account differs from the review", shown.number)
++        _check_candidate_postings(
++            shown, block.candidate_postings.get(name, {}), record.get("postings") or []
++        )
++
++
++def _check_candidate_postings(
++    shown: _Text, postings: Mapping[int, _Text], records: Sequence[Mapping[str, Any]]
++) -> None:
++    for number, posting in sorted(postings.items()):
++        if number >= len(records):
++            raise ReviewFileError("posting number out of range", posting.number)
++    if len(postings) != len(records):
++        raise ReviewFileError("a candidate is missing a posting line", shown.number)
++    for number, record in enumerate(records):
++        posting = postings[number]
++        if posting.money != _recorded_money(record):
++            raise ReviewFileError(
++                "the amount or currency differs from the review", posting.number
++            )
++        if posting.account != _recorded_account(record["account"]):
++            raise ReviewFileError("the account differs from the review", posting.number)
++
++
++def _pairs(entries: Sequence[Mapping[str, Any]]) -> Counter[tuple[str, str]]:
++    found: Counter[tuple[str, str]] = Counter()
++    for entry in entries:
++        found[entry["identity"], entry["fingerprint"]] += entry["count"]
++    return found
++
++
++def _check_shown(baseline: Mapping[str, Any], number: int) -> None:
++    """R3, *Every shown entry is on a line*: an approval binds only to what was shown."""
++    on_lines = [_pairs(line["entries"]) for line in baseline.get("lines", [])]
++    for screen in baseline.get("shown", {}).values():
++        for searched in screen:
++            for pair, count in _pairs(searched["entries"]).items():
++                holding = [line[pair] for line in on_lines if pair in line]
++                if len(holding) != 1 or holding[0] < count:
++                    raise ReviewFileError(
++                        "the review records an entry that no line shows", number
++                    )
++
++
++def _allows_u(offer: str, name: str, record: Mapping[str, Any], evidence: set[Any]) -> bool:
++    """Whether R5 allows ``u`` on the candidate line as a judgement."""
++    if offer in ("orphan", "no_chosen_match", "fx_confirmation"):
++        return False
++    if evidence & set(_pairs(record["entries"])):
++        return True
++    return name[0] == "m" and offer in ("no_create", "no_create_multi", "evidence_only")
++
++
++def _choice(name: str, record: Mapping[str, Any]) -> MatchChoice:
++    entry = record["entries"][0]
++    return MatchChoice(name, entry["identity"], entry["fingerprint"], entry["count"])
++
++
++def _held_choice(held: Mapping[str, Any]) -> MatchChoice:
++    return MatchChoice(None, held["entry"], held["fingerprint"], held["count"])
++
++
++@dataclass(frozen=True)
++class _Marks:
++    """One row's candidate lines as the file marks them, over what the review record
++    holds of the row."""
++
++    offer: str
++    records: Mapping[str, Mapping[str, Any]]
++    held: Mapping[str, Any] | None
++    matched: str | None  # the line marked `m`
++    unrelated: tuple[str, ...]  # the lines marked `u`
++    judgement: tuple[str, ...]  # the lines R5 allows `u` on as a judgement
++    create_u: bool  # the `u` of R1's create over an automatic trade match
++
++    @property
++    def held_line(self) -> str | None:
++        return None if self.held is None else self.held["line"]
++
++    @property
++    def held_source(self) -> str | None:
++        return None if self.held is None else self.held["match_source"]
++
++
++def _marks(baseline: Mapping[str, Any], block: _Block) -> _Marks:
++    """The marks of the row's candidate lines, or why the review does not allow them."""
++    line = block.row
++    assert line is not None  # noqa: S101 - `_check_parents` and the caller see to it
++    offer: str = baseline.get("offer", "no_chosen_match")
++    records = {record["id"]: record for record in baseline.get("lines", [])}
++    held = baseline.get("held_match")
++    marked = [name for name, text in block.candidates.items() if text.status == "m"]
++    unrelated = tuple(n for n, text in block.candidates.items() if text.status == "u")
++    # Under `full`, `u` on the proposed match's line has one meaning: with `a`, the
++    # create over an automatic trade match (R1).
++    proposed_line = None
++    if offer == "full" and held is not None and held["match_source"] == "search":
++        proposed_line = held["line"]
++    create_u = line.status == "a" and proposed_line is not None
++    create_u = create_u and unrelated == (proposed_line,)
++    evidence = {
++        pair
++        for screen in baseline.get("shown", {}).get("settlement", [])
++        for pair in _pairs(screen["entries"])
++    }
++    judgement = tuple(
++        name
++        for name, record in records.items()
++        if name != proposed_line and _allows_u(offer, name, record, evidence)
++    )
++    if len(marked) > 1:
++        raise ReviewFileError("two `m` under one row", block.candidates[marked[1]].number)
++    marks = _Marks(
++        offer,
++        records,
++        held,
++        marked[0] if marked else None,
++        unrelated,
++        judgement,
++        create_u,
++    )
++    _check_m(marks, block, line)
++    _check_u(marks, block, line)
++    return marks
++
++
++def _check_m(marks: _Marks, block: _Block, line: _Text) -> None:
++    """Where ``m`` is legal (R1, R2)."""
++    name = marks.matched
++    if name is None:
++        return
++    number = block.candidates[name].number
++    if line.status != "?" or marks.unrelated:
++        raise ReviewFileError("`m` goes with no other decision", number)
++    if name[0] != "m":
++        raise ReviewFileError("this candidate cannot be the match", number)
++    record = marks.records[name]
++    seen_again = marks.held_line == name and marks.held_source != "search"
++    offered = (
++        marks.offer in ("full", "orphan", "no_create", "no_create_multi")
++        or (marks.offer == "fx_confirmation" and record["fx_offered"])
++        or (marks.offer != "evidence_only" and seen_again)
++    )
++    if not offered:
++        raise ReviewFileError("`m` is not offered on this line", number)
++    if sum(entry["count"] for entry in record["entries"]) != 1:
++        raise ReviewFileError("identical entries share this line: no one entry", number)
++
++
++def _check_u(marks: _Marks, block: _Block, line: _Text) -> None:
++    """Where ``u`` is legal (R1, R5)."""
++    if not marks.unrelated or marks.create_u:
++        return
++    first = block.candidates[marks.unrelated[0]].number
++    if line.status == "a":
++        raise ReviewFileError("`a` with `u`", first)
++    if marks.held is not None and marks.held_line is None:
++        raise ReviewFileError("`u` beside a held match", first)
++    for name in marks.unrelated:
++        if name not in marks.judgement:
++            raise ReviewFileError(
++                "`u` is not offered on this line", block.candidates[name].number
++            )
++
++
++def _decoded(status: str, marks: _Marks) -> tuple[Kind, MatchChoice | None]:
++    """R4, stage 1: the one decision the file shows for a row it lists."""
++    held, held_line = marks.held, marks.held_line
++    if marks.matched is not None:
++        return "match", _choice(marks.matched, marks.records[marks.matched])
++    if status == "a":
++        if marks.held_source == "search" and held_line and not marks.create_u:
++            return "confirm", _choice(held_line, marks.records[held_line])
++        return "create", None
++    if status == "?":
++        if held is not None and held_line is None:
++            return "match", _held_choice(held)
++        return "keep", None
++    return ("skip" if status == "s" else "reject"), None
++
++
++def _checked_create(
++    chart: _Chart,
++    row: StagedRow,
++    destination: Account | None,
++    splits: Sequence[SplitPosting],
++    number: int,
++) -> bool:
++    """Every account a create books is open on the row's date and allows its currency.
++    True where only a trade line's untouched clearing account is not: that queues the row
++    and refuses nothing (proposal 0005 sections 12 and 18.1)."""
++    accounts = [p.account for p in splits] + [row.source_account] if splits else []
++    if not splits:
++        if destination is None:
++            raise ReviewFileError("a row marked `a` needs an account", number)
++        accounts = [destination]
++    queued = False
++    for account in accounts:
++        reason = chart.bookable(account, row)
++        if reason is None:
++            continue
++        if account != row.clearing_destination:
++            raise ReviewFileError(reason, number)
++        queued = True
++    return queued
++
++
++def _approval(kind: Kind, match: MatchChoice | None) -> dict[str, Any] | None:
++    """What R3 has `decide` record as ``approved`` for the decision."""
++    if kind == "create":
++        return {"decision": "create", "match": None}
++    if match is None:
++        return None
++    return {
++        "decision": "match",
++        "match": {"identity": match.identity, "fingerprint": match.fingerprint},
++    }
++
++
++def _decision(chart: _Chart, row: StagedRow, listed: ListedRow, block: _Block) -> Decision:
++    """The one decision the file gives a row it lists, or why it gives none."""
++    line = block.row
++    assert line is not None  # noqa: S101 - `_check_parents` and the caller see to it
++    baseline = listed.baseline or {}
++    offer: str = baseline.get("offer", "no_chosen_match")
++    destination, splits, typed_over = _destinations(chart, row, block, offer)
++    _check_candidates(block, {r["id"]: r for r in baseline.get("lines", [])})
++    if line.status not in _STATUSES[offer]:
++        raise ReviewFileError("the review did not offer this status for the row", line.number)
++    marks = _marks(baseline, block)
++    if line.status == "a" or marks.matched is not None:
++        _check_shown(baseline, line.number)
++    kind, match = _decoded(line.status, marks)
++
++    # R3, *A destination typed over*: it applies where the review ran searches.
++    searches_changed = (
++        kind in ("create", "confirm")
++        and offer in _CREATING
++        and bool(baseline.get("shown"))
++        and chart.searches(row, destination, splits)
++        != chart.searches(row, row.clearing_destination or row.destination, row.splits)
++    )
++    queued = False
++    if kind == "create" and row.status != "applied":
++        queued = _checked_create(chart, row, destination, splits, line.number)
++    approval = None if searches_changed or queued else _approval(kind, match)
++    judged = [] if marks.create_u else [marks.records[name] for name in marks.unrelated]
++    return Decision(
++        row.proposal_id,
++        kind,
++        line.number,
++        destination=destination,
++        splits=splits,
++        typed_over=typed_over,
++        searches_changed=searches_changed,
++        queued=queued,
++        match=match,
++        held_source=marks.held_source,
++        candidate_lines=tuple(block.candidates),
++        judgement_lines=marks.judgement,
++        unrelated=_judgement(row, judged),
++        approval=approval,
++        approved_set=None if approval is None else baseline.get("shown"),
++    )
++
++
++def _judgement(
++    row: StagedRow, records: Sequence[Mapping[str, Any]]
++) -> tuple[Mapping[str, Any], ...]:
++    """The entries of the lines marked ``u``. Every line R5 allows it on was searched in
++    the row's source account."""
++    entries = [entry for record in records for entry in record["entries"]]
++    if not entries:
++        return ()
++    return ({"account": list(row.source_account), "entries": entries},)
++
++
++def _omitted(row: StagedRow, listed: ListedRow) -> Decision:
++    held = (listed.baseline or {}).get("held_match")
++    held_source = None if held is None else held["match_source"]
++    if held is not None and held["line"] is None:
++        match = _held_choice(held)
++        return Decision(row.proposal_id, "match", match=match, held_source=held_source)
++    return Decision(row.proposal_id, "omitted", held_source=held_source)
++
++
++def parse_review_file(data: bytes, facts: ReviewFacts) -> tuple[Decision, ...]:
++    """The decisions of the saved file ``data``: one for each row it lists, in the order
++    of their row lines, then one for each row of the review it omits. A row re-proposed
++    since the review and not listed is not decided.
++
++    :raises ReviewFileError: the file does not parse (the first such line).
++    :raises StaleReviewError: the file is not of a current review.
++    """
++    lines = _decode(data)
++    if _review_id(lines) != facts.review_id:
++        raise StaleReviewError("the header names another review", 1)
++    blocks = _blocks(lines, facts)
++    chart = _Chart(facts.coa)
++    listed_blocks = sorted(
++        blocks.items(), key=lambda item: item[1].row.number if item[1].row else 0
++    )
++    decisions = [
++        _decision(chart, facts.staged[proposal], facts.listed[proposal], block)
++        for proposal, block in listed_blocks
++    ]
++    for proposal, listed in facts.listed.items():
++        row = facts.staged.get(proposal)
++        if proposal not in blocks and row is not None and row.revision == listed.revision:
++            decisions.append(_omitted(row, listed))
++    _check_matches(decisions, facts)
++    return tuple(decisions)
++
++
++def _check_matches(decisions: Sequence[Decision], facts: ReviewFacts) -> None:
++    """No two matches of one file on one entry in one source account and currency."""
++    taken: set[tuple[Account, str, str]] = set()
++    for decision in decisions:
++        if decision.kind != "match" or decision.match is None:
++            continue
++        row = facts.staged[decision.proposal_id]
++        key = (row.source_account, row.currency, decision.match.identity)
++        if key in taken:
++            raise ReviewFileError(
++                "two `m` on one entry in one account and currency",
++                decision.line,
++                facts.listed[decision.proposal_id].row_id,
++            )
++        taken.add(key)
+diff --git a/src/autobook/staging.py b/src/autobook/staging.py
+index 917279c..76ef2eb 100644
+--- a/src/autobook/staging.py
++++ b/src/autobook/staging.py
+@@ -11,7 +11,8 @@ section 10; designed only). **Standard library only, and never `gnucash`.**
+ What is built: the SQLite store at ``$XDG_DATA_HOME/autobook/staging.sqlite3``
+ (``~/.local/share/…`` without it), ``PRAGMA user_version = 2``, with every table and
+ column of section 11. ``propose`` writes ``statements``, ``statement_lines``,
+-``proposals`` and ``correction_holds``, and ``review-file`` writes ``reviews``;
++``proposals`` and ``correction_holds``, ``review-file`` writes ``reviews``, and ``decide``
++writes a proposal's decision columns (:class:`DecisionColumns`);
+ ``clearing_accounts``, ``transfers_pending``, ``operations`` and ``preimages`` are created
+ empty and nothing writes them yet. A version 1 store is upgraded in place when it is
+ opened: columns and tables are added, and no row is dropped or changed. The directory is
+@@ -37,19 +38,24 @@ import secrets
+ import sqlite3
+ import stat
+ import time
+-from collections.abc import Iterator
+-from dataclasses import dataclass
++from collections.abc import Iterable, Iterator
++from dataclasses import astuple, dataclass
+ from pathlib import Path
+-from typing import Final
++from typing import Any, Final
+ 
+ __all__ = [
+     "SCHEMA_VERSION",
+     "BalanceCheck",
++    "DecisionColumns",
+     "PendingProposal",
++    "ProposalRecord",
++    "ReviewRecord",
+     "StatementRow",
+     "Store",
+     "StoreError",
+     "default_path",
++    "dump_splits",
++    "load_splits",
+     "new_proposal_id",
+     "new_ulid",
+     "open_store",
+@@ -273,6 +279,75 @@ class PendingProposal:
+     rule_id: str | None
+ 
+ 
++@dataclass(frozen=True)
++class DecisionColumns:
++    """The columns of a proposal that a decision writes (proposal 0005 sections 8.2, 10.3
++    and 11), as stored: accounts colon-form, ``approved_splits`` and ``human_correction``
++    JSON."""
++
++    status: str
++    revision: int
++    approved_account: str | None
++    approved_splits: str | None
++    human_correction: str | None
++    matched_entry: str | None
++    match_source: str | None
++    applied_entry: str | None
++
++
++@dataclass(frozen=True)
++class ProposalRecord:
++    """A proposal as `decide` reads it: the line facts, what was proposed and what has
++    been decided. No memo and no name."""
++
++    proposal_id: str
++    source_account: str
++    post_date: datetime.date
++    amount: int  # integer cents
++    currency: str
++    proposed_account: str | None
++    proposed_splits: str | None
++    columns: DecisionColumns
++
++
++@dataclass(frozen=True)
++class ReviewRecord:
++    """A row of ``reviews``: each listed proposal's row ID and revision, and the
++    baselines shown (the review-file specification, R3)."""
++
++    row_revisions: dict[str, dict[str, Any]]
++    baselines: dict[str, dict[str, Any]]
++
++
++# The statuses whose matched entry is a claim (proposal 0005 section 8.2): a skipped or
++# rejected row claims nothing.
++_CLAIMING: Final = ("pending", "approved", "unverified", "applied")
++
++
++def load_splits(text: str | None) -> tuple[tuple[tuple[str, ...], int], ...]:
++    """The postings of ``proposed_splits`` or ``approved_splits``: each destination
++    account's path and its amount in cents, with the ledger's sign. The stored form is
++    ``[{"account": [...], "amount_cents": 1250}, ...]``. Empty for NULL and for a value
++    that is not that form."""
++    try:
++        postings = [(p["account"], p["amount_cents"]) for p in json.loads(text or "[]")]
++    except (ValueError, TypeError, KeyError):
++        return ()
++    for account, amount in postings:
++        if type(account) is not list or not account or type(amount) is not int:
++            return ()
++        if not all(type(part) is str and part for part in account):
++            return ()
++    return tuple((tuple(account), amount) for account, amount in postings)
++
++
++def dump_splits(postings: Iterable[tuple[tuple[str, ...], int]]) -> str:
++    """The stored form :func:`load_splits` reads."""
++    return json.dumps(
++        [{"account": list(account), "amount_cents": amount} for account, amount in postings]
++    )
++
++
+ def default_path() -> Path:
+     """``$XDG_DATA_HOME/autobook/staging.sqlite3``; a relative value is invalid, ignored."""
+     data = os.environ.get("XDG_DATA_HOME", "")
+@@ -467,6 +542,72 @@ class Store:
+             found.setdefault(source, set()).add(bool(periodless))
+         return found
+ 
++    def review(self, review_id: str) -> ReviewRecord | None:
++        """The review a file's header names, or None."""
++        row = self._db.execute(
++            "SELECT row_revisions, baselines FROM reviews WHERE review_id = ?", (review_id,)
++        ).fetchone()
++        if row is None:
++            return None
++        return ReviewRecord(json.loads(row[0]), json.loads(row[1] or "{}"))
++
++    def proposals(self, proposal_ids: Iterable[str]) -> dict[str, ProposalRecord]:
++        """Those of ``proposal_ids`` that staging holds."""
++        found: dict[str, ProposalRecord] = {}
++        for proposal_id in proposal_ids:
++            r = self._db.execute(
++                "SELECT source_account, post_date, amount, currency, proposed_account,"
++                " proposed_splits, status, revision, approved_account, approved_splits,"
++                " human_correction, matched_entry, match_source, applied_entry"
++                " FROM proposals WHERE proposal_id = ?",
++                (proposal_id,),
++            ).fetchone()
++            if r is not None:
++                found[proposal_id] = ProposalRecord(
++                    proposal_id,
++                    r[0],
++                    datetime.date.fromisoformat(r[1]),
++                    r[2],
++                    r[3],
++                    r[4],
++                    r[5],
++                    DecisionColumns(*r[6:]),
++                )
++        return found
++
++    def proposal_ids(self) -> set[str]:
++        return {r[0] for r in self._db.execute("SELECT proposal_id FROM proposals")}
++
++    def claims(self) -> list[tuple[str, str, str, str]]:
++        """The claims in force: source account, currency, entry and proposal ID. Claims
++        are per source account and currency (proposal 0005 section 8.2)."""
++        rows = self._db.execute(
++            "SELECT source_account, currency, matched_entry, proposal_id FROM proposals"
++            " WHERE matched_entry IS NOT NULL AND status IN (?, ?, ?, ?)",
++            _CLAIMING,
++        )
++        return [(r[0], r[1], r[2], r[3]) for r in rows]
++
++    def clearing_accounts(self) -> set[tuple[str, str, str]]:
++        """Every clearing account ever configured, with its source and currency."""
++        rows = self._db.execute(
++            "SELECT account, source_account, currency FROM clearing_accounts"
++        )
++        return {(r[0], r[1], r[2]) for r in rows}
++
++    def corrected(self) -> list[tuple[str, str, int, str, datetime.date]]:
++        """The approved and applied rows whose saved destination differs from the
++        proposed one: raw memo, source account, amount in cents, saved destination and
++        date. A split has no one destination, so none is here."""
++        rows = self._db.execute(
++            "SELECT raw_memo, source_account, amount, approved_account, post_date"
++            " FROM proposals WHERE status IN ('approved', 'applied')"
++            " AND approved_account IS NOT NULL"
++            " AND (approved_account IS NOT proposed_account OR proposed_splits IS NOT NULL)"
++            " ORDER BY post_date, proposal_id"
++        )
++        return [(r[0], r[1], r[2], r[3], datetime.date.fromisoformat(r[4])) for r in rows]
++
+     def _statements(self, query: str, args: tuple[object, ...]) -> list[StatementRow]:
+         rows = self._db.execute(query, args)
+         return [
+@@ -642,6 +783,15 @@ class Store:
+             (hold_id, kind, joined, identity, checksum, _now()),
+         )
+ 
++    def decide_row(self, proposal_id: str, columns: DecisionColumns) -> None:
++        """Record a decision on a proposal; no other column is written."""
++        self._db.execute(
++            "UPDATE proposals SET status = ?, revision = ?, approved_account = ?,"
++            " approved_splits = ?, human_correction = ?, matched_entry = ?,"
++            " match_source = ?, applied_entry = ? WHERE proposal_id = ?",
++            (*astuple(columns), proposal_id),
++        )
++
+     def record_review(
+         self,
+         review_id: str,
+diff --git a/tests/test_decide.py b/tests/test_decide.py
+new file mode 100644
+index 0000000..99dc77b
+--- /dev/null
++++ b/tests/test_decide.py
+@@ -0,0 +1,1261 @@
++"""The strict review-file parser and ``autobook decide``.
++
++Proposal 0005 sections 10.3 and 12, the review-file specification
++(``docs/design/specs/review-file/v1.md``, R1 to R6) and architecture chapter 5 (*Review
++file*). The command runs over a synthetic ledger and ``config.toml`` in ``tmp_path`` and a
++staging store there, read back with the standard library's ``sqlite3``; the review files
++are ``autobook review-file``'s, the renderer's, or built by hand. Everything is invented.
++
++The parser's abuse cases are those of the threat model (chapter 14): a file over the size
++or line limit, a malformed or duplicated ID, a posting number out of range, an account not
++in the chart, the encoding tricks, and a split that does not sum to zero.
++
++The names this adds are imported inside test bodies, never at module level or in a
++fixture, so that a missing one fails a test and not the collection.
++"""
++
++from __future__ import annotations
++
++import dataclasses
++import datetime
++import hashlib
++import importlib
++import json
++import os
++import re
++import sqlite3
++from collections.abc import Iterator
++from pathlib import Path
++from typing import Any
++
++import pytest
++
++CHECKING = "Assets:Checking"
++SAVINGS = "Assets:Savings"
++CLEARING = "Assets:Clearing"
++FOOD = "Expenses:Food"
++FUN = "Expenses:Fun"
++LIABILITY = "Expenses:Insurance:Liability"
++HOUSEHOLD = "Expenses:Insurance:Household"
++CLOSED = "Expenses:Closed"
++FOREIGN = "Expenses:Foreign"
++
++# name, root, the day it was closed, the currencies its `open` allows.
++ACCOUNTS: tuple[tuple[str, str, str | None, str], ...] = (
++    (CHECKING, "assets", None, "EUR"),
++    (SAVINGS, "assets", None, "EUR"),
++    (CLEARING, "assets", None, "EUR"),
++    (FOOD, "expenses", None, ""),
++    (FUN, "expenses", None, ""),
++    (LIABILITY, "expenses", None, ""),
++    (HOUSEHOLD, "expenses", None, ""),
++    (CLOSED, "expenses", "2026-06-30", ""),
++    (FOREIGN, "expenses", None, "USD"),
++)
++
++# What no message may quote: a memo, a description, a typed account.
++MEMO = "GEHEIMMEMO 4711"
++NAME = "GEHEIMNAME"
++TYPED = "Expenses:Geheimkonto"
++SECRETS = (MEMO, NAME, TYPED, "Geheimkonto")
++
++REVIEW_ID = "01JZA1B2C3D4E5F6G7H8J9K0MN"
++
++
++# --- the world ----------------------------------------------------------------------------
++
++
++@pytest.fixture(autouse=True)
++def descriptor_1_restored() -> Iterator[None]:
++    """The commands leave descriptor 1 on standard error; put it back."""
++    saved = os.dup(1)
++    try:
++        yield
++    finally:
++        os.dup2(saved, 1)
++        os.close(saved)
++
++
++class World:
++    """A ledger, a configuration and a staging store in ``tmp_path``."""
++
++    def __init__(self, root: Path, capsys: pytest.CaptureFixture[str]) -> None:
++        self.root = root
++        self.capsys = capsys
++        self.config = root / "config.toml"
++        self.store = root / "autobook" / "staging.sqlite3"
++        ledger = ['option "operating_currency" "EUR"']
++        for name, _, close, currencies in ACCOUNTS:
++            ledger.append(f"2020-01-01 open {name} {currencies}".rstrip())
++            if close:
++                ledger.append(f"{close} close {name}")
++        (root / "ledger.beancount").write_text("\n".join(ledger) + "\n", encoding="utf-8")
++        self.config.write_text(
++            '[ledger]\nmain = "ledger.beancount"\nowned = "autobook.beancount"\n'
++            '[[sources]]\naccount = ["Assets", "Checking"]\nkind = "bank"\n'
++            'bankid = "111000"\nacctid = "ACCT-0001"\naccttype = "CHECKING"\n'
++            'ids = "bank"\ncurrencies = ["EUR"]\n',
++            encoding="utf-8",
++        )
++        importlib.import_module("autobook.staging").open_store().close()
++
++    def sql(self, query: str, *values: Any) -> list[dict[str, Any]]:
++        db = sqlite3.connect(self.store)
++        db.row_factory = sqlite3.Row
++        try:
++            with db:
++                return [dict(row) for row in db.execute(query, values)]
++        finally:
++            db.close()
++
++    def stage(self, **values: Any) -> str:
++        """Stage one synthetic line and return its proposal ID."""
++        staging = importlib.import_module("autobook.staging")
++        proposal_id: str = staging.new_proposal_id()
++        row: dict[str, Any] = {
++            "source_account": CHECKING,
++            "line_key": proposal_id,
++            "statement_checksum": "c0ffee",
++            "proposal_id": proposal_id,
++            "post_date": "2026-07-14",
++            "amount": -4290,
++            "currency": "EUR",
++            "name": "MUSTERMARKT",
++            "raw_memo": MEMO,
++            "status": "pending",
++            "ts": "2026-07-15T00:00:00+00:00",
++        }
++        row.update(values)
++        self.sql(
++            f"INSERT INTO proposals ({', '.join(row)})"  # noqa: S608 - our own names
++            f" VALUES ({', '.join('?' * len(row))})",
++            *row.values(),
++        )
++        return proposal_id
++
++    def update(self, proposal_id: str, **values: Any) -> None:
++        self.sql(
++            f"UPDATE proposals SET {', '.join(f'{k} = ?' for k in values)}"  # noqa: S608
++            " WHERE proposal_id = ?",
++            *values.values(),
++            proposal_id,
++        )
++
++    def row(self, proposal_id: str) -> dict[str, Any]:
++        (row,) = self.sql("SELECT * FROM proposals WHERE proposal_id = ?", proposal_id)
++        return row
++
++    def digest(self) -> str:
++        return hashlib.sha256(self.store.read_bytes()).hexdigest()
++
++    def review(self) -> str:
++        """The file ``autobook review-file`` writes for the pending rows."""
++        cli = importlib.import_module("autobook.cli")
++        assert cli.main(["review-file"]) == 0
++        return self.capsys.readouterr().out
++
++    def decide(self, saved: str | bytes, *options: str) -> tuple[int, str]:
++        """``autobook decide`` on ``saved``: its exit code and standard error."""
++        path = self.root / "saved.review"
++        path.write_bytes(saved.encode() if isinstance(saved, str) else saved)
++        cli = importlib.import_module("autobook.cli")
++        try:
++            code = cli.main(
++                ["decide", "--from", str(path), "--config", str(self.config), *options]
++            )
++        except SystemExit as exc:
++            pytest.fail(f"autobook refused the arguments of `decide`: exit {exc.code}")
++        out, err = self.capsys.readouterr()
++        assert out == ""
++        return code, err
++
++    def record(self, *rows: Any) -> str:
++        """Render typed rows with the renderer, record that review, return the file."""
++        review_file = importlib.import_module("autobook.pipeline.review_file")
++        staging = importlib.import_module("autobook.staging")
++        review = review_file.write_review_file(staging.new_ulid(), rows)
++        revisions = {
++            row.proposal_id: {
++                "row_id": review.row_ids[row.proposal_id],
++                "revision": self.row(row.proposal_id)["revision"],
++            }
++            for row in rows
++        }
++        store = staging.open_store()
++        try:
++            with store.transaction():
++                store.record_review(
++                    review.review_id, revisions, review.gate_results, review.baselines
++                )
++        finally:
++            store.close()
++        return str(review.text)
++
++    def refused(self, saved: str | bytes, code: int = 5) -> str:
++        """``saved`` is refused with ``code``, staging byte-identical, nothing quoted."""
++        before = self.digest()
++        found, err = self.decide(saved)
++        assert (found, self.digest()) == (code, before), err
++        assert "nothing was recorded" in err
++        assert not [secret for secret in SECRETS if secret in err], err
++        return err
++
++
++@pytest.fixture
++def world(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
++) -> World:
++    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
++    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
++    return World(tmp_path, capsys)
++
++
++# --- editing a saved file -----------------------------------------------------------------
++
++
++def _id(text: str, proposal_id: str) -> str:
++    """The ID the file shows the proposal's row under."""
++    (found,) = {
++        line.split()[0] for line in text.splitlines() if re.match(rf"{proposal_id[-6:]} ", line)
++    }
++    return found
++
++
++def _edit(text: str, line_id: str, **columns: str) -> str:
++    """``text`` with columns of the line ``line_id`` typed over."""
++    lines = text.split("\n")
++    (at,) = [n for n, line in enumerate(lines) if line.split(" ")[0] == line_id]
++    tokens = lines[at].split()
++    posting = tokens[1] == ">"
++    where = (
++        {"status": 1, "amount": 2, "currency": 3, "account": 4}
++        if posting
++        else {"status": 1, "date": 2, "amount": 3, "currency": 4, "account": 5}
++    )
++    for column, value in columns.items():
++        tokens[where[column]] = value
++    lines[at] = "  ".join(tokens)
++    return "\n".join(lines)
++
++
++def _number(text: str, line_id: str) -> int:
++    (found,) = [
++        n for n, line in enumerate(text.split("\n"), 1) if line.split(" ")[0] == line_id
++    ]
++    return found
++
++
++def _rows_reversed(text: str) -> str:
++    header, columns, *body = text.rstrip("\n").split("\n")
++    return "\n".join([header, columns, *reversed(body)]) + "\n"
++
++
++def _without(text: str, *line_ids: str) -> str:
++    return "\n".join(
++        line
++        for line in text.split("\n")
++        if not any(line.split(" ")[0].split(".")[0] == i for i in line_ids)
++    )
++
++
++def _dropped(text: str, line_id: str) -> str:
++    """``text`` without the one line ``line_id``."""
++    lines = text.split("\n")
++    del lines[_number(text, line_id) - 1]
++    return "\n".join(lines)
++
++
++# --- parser-level facts -------------------------------------------------------------------
++
++
++def _coa() -> Any:
++    contracts = importlib.import_module("autobook.contracts")
++    return contracts.CoaContract(
++        accounts=tuple(
++            contracts.CoaAccount(
++                path=tuple(name.split(":")),
++                root=root,
++                open=datetime.date(2020, 1, 1),
++                close=None if close is None else datetime.date.fromisoformat(close),
++                currencies=(currencies,) if currencies else (),
++            )
++            for name, root, close, currencies in ACCOUNTS
++        )
++    )
++
++
++def _facts(world: World, text: str) -> Any:
++    decide = importlib.import_module("autobook.pipeline.decide")
++    parser = importlib.import_module("autobook.pipeline.review_parser")
++    staging = importlib.import_module("autobook.staging")
++    store = staging.open_store()
++    try:
++        with store.transaction():
++            return decide.load_facts(store, parser.read_review_id(text.encode()), _coa())
++    finally:
++        store.close()
++
++
++def _parse(world: World, text: str, facts: Any = None) -> dict[str, Any]:
++    parser = importlib.import_module("autobook.pipeline.review_parser")
++    facts = _facts(world, text) if facts is None else facts
++    return {d.proposal_id: d for d in parser.parse_review_file(text.encode(), facts)}
++
++
++def _record(world: World, facts: Any, *decisions: Any) -> list[str]:
++    """The record step of ``decide`` over typed decisions, in one transaction."""
++    decide = importlib.import_module("autobook.pipeline.decide")
++    staging = importlib.import_module("autobook.staging")
++    store = staging.open_store()
++    try:
++        with store.transaction():
++            return list(decide.record(store, facts, decisions))
++    finally:
++        store.close()
++
++
++def _rf() -> Any:
++    return importlib.import_module("autobook.pipeline.review_file")
++
++
++def _typed_row(proposal_id: str, **fields: Any) -> Any:
++    values: dict[str, Any] = {
++        "proposal_id": proposal_id,
++        "date": datetime.date(2026, 7, 14),
++        "amount": -4290,
++        "currency": "EUR",
++        "source_account": CHECKING,
++        "description": "MUSTERMARKT",
++        "multi_currency": False,
++    }
++    values.update(fields)
++    return _rf().ReviewRow(**values)
++
++
++def _fp(start: str) -> str:
++    return (start + "0" * 64)[:64]
++
++
++def _candidate(start: str, *, count: int = 1, **fields: Any) -> Any:
++    values: dict[str, Any] = {
++        "kind": "m",
++        "date": datetime.date(2026, 7, 14),
++        "entries": (_rf().Entry(_fp(start), _fp(start), count),),
++        "amount": -4290,
++        "currency": "EUR",
++        "account": FUN,
++        "narration": "Zeta Markt",
++    }
++    values.update(fields)
++    return _rf().Candidate(**values)
++
++
++def _screen(*candidates: Any, name: str = "exact") -> Any:
++    return _rf().Screen(name, CHECKING, tuple(e for c in candidates for e in c.entries))
++
++
++def _line_id(row_id: str, candidate: Any) -> str:
++    return f"{row_id}.{candidate.id}"
++
++
++SPLITS = json.dumps(
++    [
++        {"account": LIABILITY.split(":"), "amount_cents": 1250},
++        {"account": HOUSEHOLD.split(":"), "amount_cents": 7650},
++    ]
++)
++
++
++def _stage_split(world: World, **values: Any) -> str:
++    return world.stage(
++        amount=-8900,
++        disposition="create_split",
++        proposed_splits=SPLITS,
++        method="rule",
++        rule_id="insurance",
++        **values,
++    )
++
++
++# --- A1: by ID, never by position; the implicit withdrawal ---------------------------------
++
++
++def test_reordered_and_deleted_rows_parse_to_the_same_decisions_by_id(world: World) -> None:
++    food = world.stage(proposed_account=FOOD)
++    fun = world.stage(post_date="2026-07-15", proposed_account=FUN)
++    split = _stage_split(world, post_date="2026-07-16")
++    text = world.review()
++    saved = text
++    for proposal in (food, fun, split):
++        saved = _edit(saved, _id(text, proposal), status="a")
++
++    def decided(file: str) -> dict[str, Any]:
++        return {
++            p: (d.kind, d.destination, d.splits, d.typed_over)
++            for p, d in _parse(world, file).items()
++        }
++
++    expected = decided(saved)
++    assert {kind for kind, *_ in expected.values()} == {"create"}
++    assert decided(_rows_reversed(saved)) == expected
++    deleted = decided(_without(_rows_reversed(saved), _id(text, fun)))
++    assert deleted[fun][0] == "omitted"
++    assert {p: d for p, d in deleted.items() if p != fun} == {
++        p: d for p, d in expected.items() if p != fun
++    }
++
++    assert world.decide(_without(_rows_reversed(saved), _id(text, fun))) == (0, "")
++    assert (world.row(food)["status"], world.row(food)["approved_account"]) == (
++        "approved",
++        FOOD,
++    )
++    assert world.row(split)["status"] == "approved"
++    assert (world.row(fun)["status"], world.row(fun)["approved_account"]) == ("pending", None)
++
++
++def test_an_approved_row_the_file_omits_or_no_longer_marks_is_withdrawn(world: World) -> None:
++    omitted = world.stage(proposed_account=FOOD)
++    unmarked = _stage_split(world, post_date="2026-07-15")
++    kept = world.stage(post_date="2026-07-16", proposed_account=FUN)
++    text = world.review()
++    saved = text
++    for proposal in (omitted, unmarked, kept):
++        saved = _edit(saved, _id(text, proposal), status="a")
++    saved = _edit(saved, _id(text, omitted), account=FUN)
++    assert world.decide(saved) == (0, "")
++    assert world.row(omitted)["approved_account"] == FUN
++    assert world.row(unmarked)["approved_splits"] is not None
++
++    later = _edit(_without(saved, _id(text, omitted)), _id(text, unmarked), status="?")
++    assert world.decide(later) == (0, "")
++
++    for proposal in (omitted, unmarked):
++        row = world.row(proposal)
++        assert (row["status"], row["approved_account"], row["approved_splits"]) == (
++            "pending",
++            None,
++            None,
++        )
++        assert row["human_correction"] is None
++    assert (world.row(kept)["status"], world.row(kept)["approved_account"]) == (
++        "approved",
++        FUN,
++    )
++
++
++@pytest.mark.parametrize("mark", ["omitted", "?", "a"])
++def test_a_chosen_match_the_file_no_longer_carries_is_cleared(world: World, mark: str) -> None:
++    proposal = world.stage(proposed_account=FOOD)
++    world.stage(post_date="2026-07-15")
++    text = world.review()
++    world.update(proposal, status="approved", matched_entry=_fp("ab"), match_source="chosen")
++
++    row_id = _id(text, proposal)
++    saved = _without(text, row_id) if mark == "omitted" else _edit(text, row_id, status=mark)
++    assert world.decide(saved) == (0, "")
++
++    row = world.row(proposal)
++    assert (row["matched_entry"], row["match_source"]) == (None, None)
++    # Decided by this file alone.
++    assert row["status"] == ("approved" if mark == "a" else "pending")
++    assert row["approved_account"] == (FOOD if mark == "a" else None)
++
++
++def test_a_rebound_row_the_file_omits_gets_its_orphaned_claim_back(world: World) -> None:
++    proposal = world.stage()
++    world.stage(post_date="2026-07-15")
++    text = world.review()
++    former = {"matched_entry": _fp("0ld"), "match_source": "search", "applied_entry": None}
++    world.update(
++        proposal,
++        status="approved",
++        matched_entry=_fp("new"),
++        match_source="rebound",
++        human_correction=json.dumps(former),
++    )
++
++    assert world.decide(_without(text, _id(text, proposal))) == (0, "")
++
++    row = world.row(proposal)
++    assert (row["status"], row["matched_entry"], row["match_source"]) == (
++        "pending",
++        _fp("0ld"),
++        "search",
++    )
++    assert row["human_correction"] is None
++
++
++def test_an_omitted_rejected_skipped_or_unverified_row_is_untouched(world: World) -> None:
++    others = [world.stage(post_date=f"2026-07-1{n}") for n in (1, 2, 3)]
++    listed = world.stage(proposed_account=FOOD)
++    text = world.review()
++    for proposal, status in zip(others, ("rejected", "skipped", "unverified"), strict=True):
++        world.update(
++            proposal,
++            status=status,
++            approved_account=FOOD if status == "unverified" else None,
++            matched_entry=_fp("cd") if status != "unverified" else None,
++            match_source="chosen" if status != "unverified" else None,
++            human_correction='{"proposed":null,  "saved":["Expenses","Food"]}',
++        )
++    before = [world.row(proposal) for proposal in others]
++
++    saved = _edit(text, _id(text, listed), status="a")
++    for proposal in others:
++        saved = _without(saved, _id(text, proposal))
++    assert world.decide(saved) == (0, "")
++
++    assert [world.row(proposal) for proposal in others] == before
++    assert world.row(listed)["status"] == "approved"
++
++
++# --- A2: each of these aborts with exit 5 and its line number ------------------------------
++
++
++@pytest.fixture
++def filed(world: World) -> tuple[World, str, dict[str, str]]:
++    """A review of a plain row, a split row and a trade line, as saved and accepted."""
++    world.sql(
++        "INSERT INTO clearing_accounts (account, source_account, currency, state)"
++        " VALUES (?, ?, 'EUR', 'active')",
++        CLEARING,
++        CHECKING,
++    )
++    plain = world.stage(proposed_account=FOOD, name=NAME)
++    split = _stage_split(world, post_date="2026-07-16")
++    trade = world.stage(post_date="2026-07-18", proposed_account=CLEARING)
++    text = world.review()
++    ids = {
++        "plain": _id(text, plain),
++        "split": _id(text, split),
++        "trade": _id(text, trade),
++    }
++    saved = text
++    for row_id in ids.values():
++        saved = _edit(saved, row_id, status="a")
++    return world, saved, ids
++
++
++def _duplicated(saved: str, line_id: str) -> str:
++    lines = saved.split("\n")
++    at = _number(saved, line_id) - 1
++    return "\n".join(lines[: at + 1] + lines[at:])
++
++
++# (what the user did, the file it gives, the line the refusal names)
++ABORTS: dict[str, Any] = {
++    "a typo'd account": lambda s, i: (_edit(s, i["plain"], account=TYPED), i["plain"]),
++    "a typo'd account left at ?": lambda s, i: (
++        _edit(s, i["plain"], status="?", account=TYPED),
++        i["plain"],
++    ),
++    "a closed account": lambda s, i: (_edit(s, i["plain"], account=CLOSED), i["plain"]),
++    "a currency the account refuses": lambda s, i: (
++        _edit(s, i["plain"], account=FOREIGN),
++        i["plain"],
++    ),
++    "the source as destination": lambda s, i: (
++        _edit(s, i["plain"], account=CHECKING),
++        i["plain"],
++    ),
++    "no account on a": lambda s, i: (_edit(s, i["plain"], account="(none)"), i["plain"]),
++    "an unknown ID": lambda s, i: (
++        s.replace(f"\n{i['plain']} ", "\nZZZZZZ "),
++        "ZZZZZZ",
++    ),
++    "a duplicate ID": lambda s, i: (
++        _duplicated(s, i["plain"]),
++        _number(s, i["plain"]) + 1,
++    ),
++    "a duplicate posting line": lambda s, i: (
++        _duplicated(s, i["split"] + ".1"),
++        _number(s, i["split"] + ".1") + 1,
++    ),
++    "an unknown status": lambda s, i: (_edit(s, i["plain"], status="y"), i["plain"]),
++    "m on a row line": lambda s, i: (_edit(s, i["plain"], status="m"), i["plain"]),
++    "a changed date": lambda s, i: (
++        _edit(s, i["plain"], date="2026-07-13"),
++        i["plain"],
++    ),
++    "a changed amount": lambda s, i: (_edit(s, i["plain"], amount="-42,91"), i["plain"]),
++    "a changed currency": lambda s, i: (_edit(s, i["plain"], currency="USD"), i["plain"]),
++    "a changed posting amount": lambda s, i: (
++        _edit(s, i["split"] + ".1", amount="12,51"),
++        i["split"] + ".1",
++    ),
++    "a changed source posting amount": lambda s, i: (
++        _edit(s, i["split"] + ".0", amount="-89,01"),
++        i["split"] + ".0",
++    ),
++    "a changed source account": lambda s, i: (
++        _edit(s, i["split"] + ".0", account=SAVINGS),
++        i["split"] + ".0",
++    ),
++    "a split's account column": lambda s, i: (
++        _edit(s, i["split"], account=FOOD),
++        i["split"],
++    ),
++    "a posting with no parent": lambda s, i: (
++        "\n".join(line for line in s.split("\n") if not line.startswith(i["split"] + " ")),
++        _number(s, i["split"] + ".0") - 1,
++    ),
++    "a parent missing a posting": lambda s, i: (
++        "\n".join(line for line in s.split("\n") if not line.startswith(i["split"] + ".2 ")),
++        i["split"],
++    ),
++    "a posting on a row without any": lambda s, i: (
++        s + f"{i['plain']}.0  >  -42,90  EUR  {CHECKING}\n",
++        len(s.split("\n")),
++    ),
++    "a trade line's destination": lambda s, i: (
++        _edit(s, i["trade"], account=SAVINGS),
++        i["trade"],
++    ),
++    "a trade line's destination at ?": lambda s, i: (
++        _edit(s, i["trade"], status="?", account=SAVINGS),
++        i["trade"],
++    ),
++}
++
++
++@pytest.mark.parametrize("case", ABORTS)
++def test_a_file_that_does_not_parse_aborts_with_its_line_number(
++    filed: tuple[World, str, dict[str, str]], case: str
++) -> None:
++    world, saved, ids = filed
++    changed, at = ABORTS[case](saved, ids)
++    line = at if isinstance(at, int) else _number(changed, at)
++
++    err = world.refused(changed)
++
++    assert f"review file line {line}: " in err, err
++
++
++def test_the_unchanged_file_those_aborts_start_from_is_accepted(
++    filed: tuple[World, str, dict[str, str]],
++) -> None:
++    world, saved, _ = filed
++    assert world.decide(saved) == (0, "")
++    assert {r["status"] for r in world.sql("SELECT status FROM proposals")} == {"approved"}
++
++
++def test_a_trade_line_whose_clearing_account_closed_is_queued_alone(world: World) -> None:
++    world.sql(
++        "INSERT INTO clearing_accounts (account, source_account, currency, state)"
++        " VALUES (?, ?, 'EUR', 'retired')",
++        CLOSED,
++        CHECKING,
++    )
++    trade = world.stage(proposed_account=CLOSED)
++    plain = world.stage(post_date="2026-07-15", proposed_account=FOOD)
++    text = world.review()
++    saved = _edit(_edit(text, _id(text, trade), status="a"), _id(text, plain), status="a")
++
++    code, err = world.decide(saved)
++
++    assert code == 0, err
++    assert "queued" in err
++    assert world.row(trade)["status"] == "pending"
++    assert world.row(plain)["status"] == "approved"
++
++
++def _conversion(world: World) -> tuple[str, list[str], list[Any]]:
++    """Two rows of one account that show the same entry, both offered `m`."""
++    first = world.stage()
++    second = world.stage(post_date="2026-07-15")
++    line = _candidate("aa", account=FUN)
++    rows = [
++        _typed_row(first, multi_currency=True, candidates=(line,)),
++        _typed_row(
++            second, date=datetime.date(2026, 7, 15), multi_currency=True, candidates=(line,)
++        ),
++    ]
++    return world.record(*rows), [first, second], [line]
++
++
++def test_two_m_on_one_entry_in_one_account_and_currency_abort(world: World) -> None:
++    text, (first, second), (line,) = _conversion(world)
++    lines = [_line_id(_id(text, p), line) for p in (first, second)]
++    one = _edit(text, lines[0], status="m")
++    both = _edit(one, lines[1], status="m")
++    assert _parse(world, one)[first].kind == "match"
++
++    parser = importlib.import_module("autobook.pipeline.review_parser")
++    with pytest.raises(parser.ReviewFileError, match="two `m` on one entry") as raised:
++        _parse(world, both)
++    assert raised.value.line == _number(both, _id(text, second))
++    world.refused(both)
++
++
++# --- A3: not the current review ------------------------------------------------------------
++
++
++def _other_review(text: str) -> str:
++    return re.sub(r"(?m)^# autobook-review \S+$", f"# autobook-review {REVIEW_ID}", text)
++
++
++@pytest.mark.parametrize(
++    "stale",
++    ["no header", "no recorded review", "a re-proposed row", "a row not in the review"],
++)
++def test_a_file_that_is_not_of_a_current_review_exits_3(world: World, stale: str) -> None:
++    proposal = world.stage(proposed_account=FOOD, name=NAME)
++    text = world.review()
++    saved = _edit(text, _id(text, proposal), status="a")
++    if stale == "no header":
++        saved = saved.split("\n", 1)[1]
++    elif stale == "no recorded review":
++        saved = _other_review(saved)
++    elif stale == "a re-proposed row":
++        world.update(proposal, revision=1)
++    else:
++        later = world.stage(post_date="2026-07-15")
++        saved += f"{later[-6:]}  ?  2026-07-15  -42,90 EUR  (none)  MUSTERMARKT\n"
++
++    world.refused(saved, code=3)
++    assert world.row(proposal)["status"] == "pending"
++
++
++def test_a_re_proposed_row_the_file_omits_is_not_decided(world: World) -> None:
++    proposal = world.stage(proposed_account=FOOD)
++    world.stage(post_date="2026-07-15")
++    text = world.review()
++    world.update(proposal, revision=1, status="approved", approved_account=FUN)
++
++    assert world.decide(_without(text, _id(text, proposal))) == (0, "")
++    assert world.row(proposal)["approved_account"] == FUN
++
++
++# --- A4: what is recorded ------------------------------------------------------------------
++
++
++def test_a_s_and_x_record_the_decision_and_the_correction(world: World) -> None:
++    confirmed = world.stage(proposed_account=FOOD)
++    corrected = world.stage(post_date="2026-07-15", proposed_account=FOOD)
++    typed = world.stage(post_date="2026-07-16")  # nothing proposed
++    split = _stage_split(world, post_date="2026-07-17")
++    edited = _stage_split(world, post_date="2026-07-18")
++    skipped = world.stage(post_date="2026-07-19", proposed_account=FOOD)
++    rejected = world.stage(post_date="2026-07-20", proposed_account=FOOD)
++    text = world.review()
++    saved = text
++    for proposal, status in (
++        (confirmed, "a"),
++        (corrected, "a"),
++        (typed, "a"),
++        (split, "a"),
++        (edited, "a"),
++        (skipped, "s"),
++        (rejected, "x"),
++    ):
++        saved = _edit(saved, _id(text, proposal), status=status)
++    saved = _edit(saved, _id(text, corrected), account=FUN)
++    saved = _edit(saved, _id(text, typed), account=FOOD)
++    saved = _edit(saved, _id(text, edited) + ".2", account=FUN)
++
++    assert world.decide(saved) == (0, "")
++
++    rows = {p: world.row(p) for p in (confirmed, corrected, typed, split, edited)}
++    assert {r["status"] for r in rows.values()} == {"approved"}
++    assert rows[confirmed]["approved_account"] == FOOD
++    assert rows[confirmed]["human_correction"] is None
++    assert rows[corrected]["approved_account"] == FUN
++    assert json.loads(rows[corrected]["human_correction"]) == {
++        "proposed": ["Expenses", "Food"],
++        "saved": ["Expenses", "Fun"],
++    }
++    assert rows[corrected]["proposed_account"] == FOOD
++    assert rows[typed]["approved_account"] == FOOD
++    assert json.loads(rows[typed]["human_correction"])["proposed"] is None
++    assert rows[split]["approved_account"] is None
++    assert json.loads(rows[split]["approved_splits"]) == json.loads(SPLITS)
++    assert rows[split]["human_correction"] is None
++    saved_splits = json.loads(rows[edited]["approved_splits"])
++    assert [p["account"] for p in saved_splits] == [LIABILITY.split(":"), FUN.split(":")]
++    assert json.loads(rows[edited]["human_correction"])["saved"] == saved_splits
++    assert rows[edited]["proposed_splits"] == SPLITS
++    for proposal, status in ((skipped, "skipped"), (rejected, "rejected")):
++        row = world.row(proposal)
++        assert (row["status"], row["approved_account"]) == (status, None)
++        assert row["human_correction"] is None
++    assert {r["revision"] for r in world.sql("SELECT revision FROM proposals")} == {0}
++
++    # A later save of the same review replaces the decision.
++    again = _edit(saved, _id(text, corrected), account=FOOD)
++    again = _edit(again, _id(text, skipped), status="x")
++    assert world.decide(again) == (0, "")
++    assert world.row(corrected)["human_correction"] is None
++    assert world.row(skipped)["status"] == "rejected"
++
++
++def test_check_validates_and_records_nothing(world: World) -> None:
++    proposal = world.stage(proposed_account=FOOD)
++    text = world.review()
++    saved = _edit(text, _id(text, proposal), status="a")
++    before = world.digest()
++
++    assert world.decide(saved, "--check") == (0, "")
++    assert world.digest() == before
++    code, err = world.decide(_edit(saved, _id(text, proposal), account=TYPED), "--check")
++    assert (code, world.digest()) == (5, before), err
++
++
++def test_an_m_is_recorded_as_a_chosen_match(world: World) -> None:
++    text, (first, second), (line,) = _conversion(world)
++    saved = _edit(text, _line_id(_id(text, first), line), status="m")
++    facts = _facts(world, saved)
++    decisions = _parse(world, saved, facts)
++    assert decisions[first].kind == "match"
++    assert decisions[first].approval == {
++        "decision": "match",
++        "match": {"identity": _fp("aa"), "fingerprint": _fp("aa")},
++    }
++
++    assert _record(world, facts, *decisions.values()) == []
++
++    row = world.row(first)
++    assert (row["status"], row["matched_entry"], row["match_source"]) == (
++        "approved",
++        _fp("aa"),
++        "chosen",
++    )
++    assert (row["approved_account"], row["human_correction"]) == (None, None)
++    assert world.row(second)["status"] == "pending"
++
++    # The entry is claimed for the account and currency: no second row may take it.
++    parser = importlib.import_module("autobook.pipeline.review_parser")
++    other = _edit(text, _line_id(_id(text, second), line), status="m")
++    other = _without(other, _id(text, first))
++    facts = _facts(world, other)
++    taking = _parse(world, other, facts)[second]
++    before = world.digest()
++    with pytest.raises(parser.ReviewFileError, match="already claims"):
++        _record(world, facts, taking)
++    assert world.digest() == before
++
++
++def test_an_m_on_an_orphaned_row_rebinds_it(world: World) -> None:
++    proposal = world.stage()
++    world.update(proposal, matched_entry=_fp("0ld"), match_source="search")
++    line = _candidate("ee")
++    text = world.record(
++        _typed_row(
++            proposal,
++            orphaned=True,
++            match=_rf().Match(_fp("0ld"), "search"),
++            candidates=(line,),
++        )
++    )
++    saved = _edit(text, _line_id(_id(text, proposal), line), status="m")
++    facts = _facts(world, saved)
++    row = dataclasses.replace(facts.staged[proposal], orphaned=True)
++    facts = dataclasses.replace(facts, staged={proposal: row})
++
++    _record(world, facts, *_parse(world, saved, facts).values())
++
++    stored = world.row(proposal)
++    assert (stored["status"], stored["matched_entry"], stored["match_source"]) == (
++        "approved",
++        _fp("ee"),
++        "rebound",
++    )
++    assert json.loads(stored["human_correction"]) == {
++        "matched_entry": _fp("0ld"),
++        "match_source": "search",
++        "applied_entry": None,
++    }
++    parser = importlib.import_module("autobook.pipeline.review_parser")
++    for status in ("a", "s"):
++        with pytest.raises(parser.ReviewFileError, match="did not offer this status"):
++            _parse(world, _edit(text, _id(text, proposal), status=status), facts)
++
++
++@pytest.mark.parametrize("mark", ["a", "x", "s", "?", "omitted"])
++def test_a_decision_on_an_unverified_row_is_staging_only(world: World, mark: str) -> None:
++    proposal = world.stage(proposed_account=FOOD)
++    world.stage(post_date="2026-07-15")
++    text = world.review()
++    world.update(proposal, status="unverified")
++    before = world.row(proposal)
++
++    row_id = _id(text, proposal)
++    saved = _without(text, row_id) if mark == "omitted" else _edit(text, row_id, status=mark)
++    assert world.decide(saved) == (0, "")
++
++    row = world.row(proposal)
++    if mark == "a":
++        assert row == {**before, "approved_account": FOOD}
++    elif mark == "x":
++        assert row == {**before, "status": "rejected", "revision": 1}
++        # The same file cannot turn it back into an approval: the row moved on.
++        world.refused(_edit(text, row_id, status="a"), code=3)
++    else:
++        assert row == before
++
++
++def test_an_unverified_row_is_reapproved_only_as_it_stands(world: World) -> None:
++    proposal = world.stage(proposed_account=FOOD)
++    text = world.review()
++    world.update(proposal, status="unverified", approved_account=FOOD)
++    row_id = _id(text, proposal)
++
++    world.refused(_edit(text, row_id, status="a", account=FUN))
++    world.update(proposal, approved_account=FUN)
++    world.refused(_edit(text, row_id, status="a"))
++    assert world.row(proposal)["approved_account"] == FUN
++
++
++def test_an_applied_row_takes_no_other_decision(world: World) -> None:
++    proposal = world.stage(proposed_account=FOOD)
++    text = world.review()
++    world.update(proposal, status="applied", approved_account=FOOD)
++    before = world.digest()
++    row_id = _id(text, proposal)
++
++    assert world.decide(_edit(text, row_id, status="a")) == (0, "")
++    assert world.decide(_without(text, row_id)) == (0, "")
++    assert world.digest() == before
++    for status in ("s", "x"):
++        assert "autobook undo" in world.refused(_edit(text, row_id, status=status))
++
++
++def test_corrections_become_corrected_index_rows_never_corpus_rows(
++    world: World, tmp_path: Path
++) -> None:
++    confirmed = world.stage(proposed_account=FOOD)
++    corrected = world.stage(post_date="2026-07-15", amount=1500, proposed_account=FOOD)
++    rejected = world.stage(post_date="2026-07-16", proposed_account=FOOD)
++    text = world.review()
++    saved = _edit(text, _id(text, confirmed), status="a")
++    saved = _edit(saved, _id(text, corrected), status="a", account=FUN)
++    saved = _edit(saved, _id(text, rejected), status="x", account=FUN)
++    assert world.decide(saved) == (0, "")
++
++    decide = importlib.import_module("autobook.pipeline.decide")
++    classifier = importlib.import_module("autobook.pipeline.classifier")
++    normaliser = importlib.import_module("autobook.pipeline.normaliser").load(tmp_path / "none")
++    staging = importlib.import_module("autobook.staging")
++    store = staging.open_store()
++    try:
++        with store.transaction():
++            (row,) = decide.corrected_rows(store, normaliser)
++    finally:
++        store.close()
++
++    assert isinstance(row, classifier.IndexRow)
++    assert row.provenance == "corrected"
++    assert row.destination_account == ("Expenses", "Fun")
++    assert row.source_account == ("Assets", "Checking")
++    assert (row.sign, row.post_date) == ("in", datetime.date(2026, 7, 15))
++    assert row.token == normaliser.normalise(MEMO, row.source_account).token
++    assert row.normaliser_version == normaliser.version
++
++
++# --- A4: candidate lines and `u`, at parser level ------------------------------------------
++
++
++def test_candidate_lines_and_the_approved_set_parse_as_the_specification_says(
++    world: World,
++) -> None:
++    proposal = world.stage()
++    exact = _candidate("aa")
++    conversion = _candidate(
++        "bb",
++        account=None,
++        postings=(
++            _rf().Posting(CHECKING, -4290, "EUR"),
++            _rf().Posting(SAVINGS, 3700, "GBP"),
++        ),
++    )
++    text = world.record(
++        _typed_row(
++            proposal,
++            multi_currency=True,
++            candidates=(exact, conversion),
++            screens=(_screen(exact, conversion),),
++        )
++    )
++    row_id = _id(text, proposal)
++    shown = json.loads(world.sql("SELECT baselines FROM reviews")[0]["baselines"])[proposal]
++
++    chosen = _parse(world, _edit(text, _line_id(row_id, conversion), status="m"))[proposal]
++    assert (chosen.kind, chosen.match.identity) == ("match", _fp("bb"))
++    assert chosen.approved_set == shown["shown"]
++
++    created = _parse(world, _edit(text, row_id, status="a", account=FOOD))[proposal]
++    assert created.approval == {"decision": "create", "match": None}
++    assert created.approved_set == shown["shown"]
++
++    kept = _parse(world, text)[proposal]
++    assert (kept.kind, kept.approval, kept.approved_set) == ("keep", None, None)
++
++    # An edit that changes what the review searched is no approval over that set (R3).
++    typed_over = _parse(world, _edit(text, row_id, status="a", account=SAVINGS))[proposal]
++    assert (typed_over.searches_changed, typed_over.approval) == (True, None)
++
++    parser = importlib.import_module("autobook.pipeline.review_parser")
++    line = _line_id(row_id, exact)
++    for changed, reason in (
++        (_edit(_edit(text, line, status="m"), row_id, status="a"), "no other decision"),
++        (_edit(text, line, amount="-42,91"), "amount or currency differs"),
++        (_edit(text, line, account=FOOD), "account differs"),
++        (_edit(text, _line_id(row_id, conversion) + ".1", amount="36,00"), "differs"),
++        (_dropped(text, line), "a candidate line of the row is missing"),
++        (text.replace(line, line[:-1] + "f"), "did not show"),
++        (_edit(text, line, status="u"), "not offered"),
++    ):
++        with pytest.raises(parser.ReviewFileError, match=reason):
++            _parse(world, changed)
++
++
++def test_identical_entries_take_no_m(world: World) -> None:
++    proposal = world.stage()
++    twice = _candidate("aa", count=2)
++    text = world.record(_typed_row(proposal, multi_currency=True, candidates=(twice,)))
++    parser = importlib.import_module("autobook.pipeline.review_parser")
++    with pytest.raises(parser.ReviewFileError, match="identical entries"):
++        _parse(world, _edit(text, _line_id(_id(text, proposal), twice), status="m"))
++
++
++def test_the_evidence_only_unrelated_decision_parses(world: World) -> None:
++    proposal = world.stage()
++    world.update(proposal, status="rejected")
++    line = _candidate("cc")
++    text = world.record(
++        _typed_row(proposal, status="rejected", candidates=(line,), screens=(_screen(line),))
++    )
++    line_id = _line_id(_id(text, proposal), line)
++    saved = _edit(text, line_id, status="u")
++
++    decision = _parse(world, saved)[proposal]
++
++    assert decision.kind == "keep"
++    assert decision.unrelated == (
++        {
++            "account": ["Assets", "Checking"],
++            "entries": [{"identity": _fp("cc"), "fingerprint": _fp("cc"), "count": 1}],
++        },
++    )
++    assert decision.judgement_lines == (line.id,)
++    parser = importlib.import_module("autobook.pipeline.review_parser")
++    with pytest.raises(parser.ReviewFileError, match="did not offer this status"):
++        _parse(world, _edit(saved, _id(text, proposal), status="a"))
++    # The command records nothing of a candidate line until a review can show one.
++    world.refused(saved)
++    world.refused(text)
++
++
++def test_an_automatic_trade_match_is_confirmed_or_overridden(world: World) -> None:
++    world.sql(
++        "INSERT INTO clearing_accounts (account, source_account, currency, state)"
++        " VALUES (?, ?, 'EUR', 'active')",
++        CLEARING,
++        CHECKING,
++    )
++    proposal = world.stage(proposed_account=CLEARING)
++    line = _candidate("dd")
++    text = world.record(
++        _typed_row(
++            proposal,
++            trade_match=True,
++            destination=CLEARING,
++            match=_rf().Match(_fp("dd"), "search"),
++            candidates=(line,),
++            screens=(_screen(line),),
++        )
++    )
++    row_id = _id(text, proposal)
++    line_id = _line_id(row_id, line)
++
++    confirmed = _parse(world, _edit(text, row_id, status="a"))[proposal]
++    assert (confirmed.kind, confirmed.match.identity) == ("confirm", _fp("dd"))
++    override = _edit(_edit(text, row_id, status="a"), line_id, status="u")
++    created = _parse(world, override)[proposal]
++    assert (created.kind, created.unrelated) == ("create", ())
++
++    parser = importlib.import_module("autobook.pipeline.review_parser")
++    for changed, reason in (
++        (_edit(text, line_id, status="u"), "not offered"),
++        (_edit(text, row_id, account=FOOD), "clearing account is fixed"),
++    ):
++        with pytest.raises(parser.ReviewFileError, match=reason):
++            _parse(world, changed)
++
++
++def test_an_unedited_file_of_every_row_kind_parses(world: World) -> None:
++    """The renderer's output is the parser's input, whatever the row kind."""
++    rf = _rf()
++    ids = [world.stage(post_date=f"2026-07-{day}") for day in range(10, 18)]
++    for proposal in ids:
++        world.update(proposal, post_date="2026-07-14")
++    world.update(ids[2], status="rejected")
++    world.update(ids[3], status="approved", matched_entry=_fp("22"), match_source="chosen")
++    # What the typed rows below show as proposed, staging holds too.
++    world.sql(
++        "INSERT INTO clearing_accounts (account, source_account, currency, state)"
++        " VALUES (?, ?, 'EUR', 'active')",
++        CLEARING,
++        CHECKING,
++    )
++    world.update(ids[4], proposed_account=CLEARING)
++    world.update(
++        ids[5],
++        proposed_splits=json.dumps(
++            [
++                {"account": FOOD.split(":"), "amount_cents": 4000},
++                {"account": FUN.split(":"), "amount_cents": 290},
++            ]
++        ),
++    )
++    world.update(ids[7], proposed_account=SAVINGS)
++    units = _candidate(
++        "33",
++        kind="e",
++        amount=None,
++        currency=None,
++        account=None,
++        postings=(rf.Posting(SAVINGS, "0.125", "HOOL"), rf.Posting(FUN, -500, "USD")),
++        narration="evil\n000000  a  2026-07-14  -1,00 EUR  Expenses:Fun",
++    )
++    elsewhere = _candidate("44", kind="e", destinations=(SAVINGS,))
++    twice = _candidate("22", count=2)
++    text = world.record(
++        _typed_row(ids[0], orphaned=True, match=rf.Match(_fp("11"), "search")),
++        _typed_row(ids[1], out_of_scope=True, candidates=(_candidate("55"),)),
++        _typed_row(ids[2], status="rejected", candidates=(_candidate("66", unrelated=True),)),
++        _typed_row(
++            ids[3],
++            status="approved",
++            match=rf.Match(_fp("22"), "chosen"),
++            candidates=(twice,),
++            multi_currency=True,
++        ),
++        _typed_row(ids[4], clearing_destination=CLEARING, screens=(_screen(),)),
++        _typed_row(
++            ids[5],
++            splits=(rf.Posting(FOOD, 4000, "EUR"), rf.Posting(FUN, 290, "EUR")),
++            method="rule",
++        ),
++        _typed_row(
++            ids[6],
++            screens=(_screen(units, name="settlement"),),
++            candidates=(units,),
++            deferring_evidence=True,
++        ),
++        _typed_row(ids[7], candidates=(elsewhere,), destination=SAVINGS),
++    )
++
++    decisions = _parse(world, text)
++
++    assert set(decisions) == set(ids)
++    assert decisions[ids[3]].kind == "match"  # held: an identical entry shares its line
++    assert {decisions[p].kind for p in ids if p != ids[3]} == {"keep"}
++
++
++# --- A5: the parser's abuse cases ------------------------------------------------------------
++
++
++def _abused(saved: str, ids: dict[str, str]) -> dict[str, bytes]:
++    plain = ids["plain"]
++    size_limit, line_limit = 4 * 1024 * 1024, 8192
++    encoded = saved.encode()
++    return {
++        "over the size limit": encoded + b"# padding\n" * (size_limit // 10 + 1),
++        "over the line limit": encoded + b"#" + b"x" * line_limit + b"\n",
++        "a malformed ID": saved.replace(f"\n{plain} ", "\n../etc ").encode(),
++        "a malformed candidate ID": (
++            saved + f"{plain}.m12  -  2026-07-14  -1,00 EUR  x\n"
++        ).encode(),
++        "a malformed posting number": saved.replace(
++            f"{ids['split']}.1 ", f"{ids['split']}.01 "
++        ).encode(),
++        "an endless posting number": (
++            saved + f"{ids['split']}.{'1' * 5000}  >  12,50  EUR  {FOOD}\n"
++        ).encode(),
++        "a posting number out of range": (
++            saved + f"{ids['split']}.7  >  12,50  EUR  {FOOD}\n"
++        ).encode(),
++        "an account not in the chart": _edit(saved, plain, account=TYPED).encode(),
++        "a split destination not in the chart": _edit(
++            saved, ids["split"] + ".1", account=TYPED
++        ).encode(),
++        "invalid UTF-8": encoded.replace(NAME.encode(), b"\xff\xfe"),
++        "a byte order mark": b"\xef\xbb\xbf" + encoded,
++        "a NUL": encoded.replace(f"  {FOOD}".encode(), f"  {FOOD}\x00".encode()),
++        "a tab": saved.replace(f"\n{plain} ", f"\n{plain}\t").encode(),
++        "CRLF line endings": encoded.replace(b"\n", b"\r\n"),
++        "a bidi control": _edit(saved, plain, account="Expenses:\u202eFood").encode(),
++        "a homoglyph": _edit(saved, plain, account="Expenses:F\u03bfod").encode(),
++        "a no-break space": saved.replace(f"\n{plain}  ", f"\n{plain}\u00a0 ").encode(),
++        "no final line feed": encoded.rstrip(b"\n"),
++    }
++
++
++@pytest.mark.parametrize(
++    "case",
++    [
++        "over the size limit",
++        "over the line limit",
++        "a malformed ID",
++        "a malformed candidate ID",
++        "a malformed posting number",
++        "an endless posting number",
++        "a posting number out of range",
++        "an account not in the chart",
++        "a split destination not in the chart",
++        "invalid UTF-8",
++        "a byte order mark",
++        "a NUL",
++        "a tab",
++        "CRLF line endings",
++        "a bidi control",
++        "a homoglyph",
++        "a no-break space",
++        "no final line feed",
++    ],
++)
++def test_the_parsers_abuse_cases_abort_and_record_nothing(
++    filed: tuple[World, str, dict[str, str]], case: str
++) -> None:
++    world, saved, ids = filed
++    abused = _abused(saved, ids)[case]
++    assert abused != saved.encode()
++
++    assert re.search(r"review file line \d+: ", world.refused(abused))
++
++
++def test_a_split_that_does_not_sum_to_zero_aborts(world: World) -> None:
++    proposal = _stage_split(world)
++    # The renderer writes no such split, so staging is changed after the review.
++    text = world.review()
++    short = json.loads(SPLITS)
++    short[1]["amount_cents"] = 7649
++    world.update(proposal, proposed_splits=json.dumps(short))
++    saved = _edit(text, _id(text, proposal) + ".2", amount="76,49")
++
++    assert "does not sum to zero" in world.refused(saved)
++
++
++def test_a_memo_with_an_injected_row_round_trips_as_one_row(world: World) -> None:
++    forged = "MARKT\n000000  a  2026-07-14  -1,00 EUR  Expenses:Fun  forged\u2028\u202e\x00"
++    ids = [
++        world.stage(name=forged, raw_memo=forged, proposed_account=FOOD),
++        world.stage(post_date="2026-07-15", name=forged, proposed_account=FUN),
++    ]
++    text = world.review()
++
++    assert set(_parse(world, text)) == set(ids)
++    assert world.decide(text) == (0, "")
++    assert {r["status"] for r in world.sql("SELECT status FROM proposals")} == {"pending"}
++
++
++def test_a_file_that_cannot_be_read_is_a_usage_error(world: World) -> None:
++    cli = importlib.import_module("autobook.cli")
++    before = world.digest()
++    try:
++        code = cli.main(
++            ["decide", "--from", str(world.root / "absent"), "--config", str(world.config)]
++        )
++    except SystemExit as exc:
++        pytest.fail(f"autobook refused the arguments of `decide`: exit {exc.code}")
++    assert (code, world.digest()) == (2, before)
+diff --git a/tests/test_skeleton.py b/tests/test_skeleton.py
+index fdefd85..aec80d5 100644
+--- a/tests/test_skeleton.py
++++ b/tests/test_skeleton.py
+@@ -25,10 +25,12 @@ IMPLEMENTED = {
+     "autobook.pipeline.admission",
+     "autobook.pipeline.bill_matcher",
+     "autobook.pipeline.classifier",
++    "autobook.pipeline.decide",
+     "autobook.pipeline.mining",
+     "autobook.pipeline.normaliser",
+     "autobook.pipeline.paperless",
+     "autobook.pipeline.review_file",
++    "autobook.pipeline.review_parser",
+     "autobook.pipeline.rule_pattern",
+     "autobook.pipeline.rules",
+     "autobook.pipeline.statement_source",

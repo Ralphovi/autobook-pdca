@@ -1,0 +1,22 @@
+# Security review (advisory): review-file v1, R4 decide table (#199)
+
+**Attacker-reachable inputs touched:** item 5 of the threat model, *the review file as handed back*. Only on paper: the patch is documentation only (`docs/design/specs/review-file/v1.md`), and `pipeline/review_file` is still a stub. The threat model says a finding against a designed-only component is a finding against the design (*Known gaps*, first bullet), so I reviewed the specified semantics against *What must hold*. No OFX, paperless, model or ledger-write code is touched. The T2 gate log (`gate-logs/T2-threat-model.log`) reports that no security-relevant path is touched, which agrees.
+
+**Verdict: no finding.** I found no cell of the new table that lets a booking reach the ledger without the user's `a` or `m`, that writes something other than what the review showed, or that lets one entry be claimed twice.
+
+## What I checked
+
+- **No booking without approval.** Every `keep` or `omitted` cell either withdraws (`v1.md:734-735`, with `v1.md:732-733` as no-ops), leaves the state as it is, or is an interim no-op. None of them records an approval. An `applied` row is never withdrawn or re-booked: the interim cells at `v1.md:764-782` are no-ops for a retry and exit 5 for everything else. `repaired` rows fail closed: no decision in this revision creates one, and every non-keep decision on one exits 5 (`v1.md:781`).
+- **What is shown is what is written / a `confirm` read as a `create`.** This was the old Open question. `held_match` is now recorded once, when the review is written, and is immutable afterwards (`v1.md:540`). A `confirm` binds to the entry of the line that `held_match` names, "never the row's live `matched_entry`" (`v1.md:677`). So the same saved file decodes the same way on `decide` and on `apply --from`. G3 (`v1.md:815`) refuses an `a` that would quietly create over a `search` match the review did not show as the proposal (C127). This closes the double-booking risk that the earlier text left open.
+- **Memo text forging structure.** Stage 1 reads only the file and its review record (`v1.md:150-152`, R4 stage 1). The grammar, and the row and line IDs, are unchanged. A decision binds by line ID and `held_match`, not by anything in the echoed text.
+- **Claims and double-booking.** G2 (`v1.md:801`) checks every claim a file takes or restores, all rows together: the entry must resolve to exactly one entry, pass the predicate and keep the review fingerprint, and no other row may claim it per source account and currency. K2 makes a released claim come back only through G2 (C119, C120, C124, C125, C139). An orphaned row takes only `x`, or `m` under a review that showed it orphaned (K1 at `v1.md:681`; `v1.md:750`). This matches §8.2.
+- **Failure granularity.** Every stage-2 failure exits 5 with nothing recorded, and the file is recorded in one staging transaction (R4, *Order of the checks*). No row is partly recorded. The unfixed order of exits 3, 4 and 5 is declared under *Open questions* and always records nothing.
+- **Privacy and fixtures.** E6 and C13, C14 and C116–C149 use synthetic payees, accounts and ULIDs only, with no IBANs. `held_match` adds only a line ID and `"search"` to the review record, no memo text.
+- **Test coverage.** The patch ships no test (the C4-verify gate is `unverifiable`). That is expected for a spec revision. The attacker-relevant cases (C118, C120, C124, C127, C131, C133, C137, C138) are written as conformance cases for #32 and #194 to implement.
+
+## Observations (not rated, no action required)
+
+- `v1.md:736`: if an `approved` row holds a `chosen` or `rebound` match whose claim has become orphaned, a file that saves the row `?` is accepted and the row stays `approved`. The user's withdrawal is silently not carried out. Nothing reaches the ledger, because a matched row creates nothing, and `apply` re-checks the match predicate and would queue the row. So this rates nothing on the threat model's scale. The parser could report the ignored withdrawal; that is #32/#194's decision.
+- `v1.md:738` (C128): G3 does not cover a `skipped` or `rejected` row. An `a` there over a line showing "2 identical entries" therefore creates over them. The match was already released by `s`/`x`, so G3's reason does not apply. The candidates were shown, and R2 already says that `a` creates over them. This is the accepted gap "a user who approves a wrong booking gets it", not a finding.
+
+<!-- pdca:leaf-complete -->

@@ -1,0 +1,980 @@
+diff --git a/docs/design/proposals/draft/0005-beancount-ledger.md b/docs/design/proposals/draft/0005-beancount-ledger.md
+index 9176c76..8bdfed9 100644
+--- a/docs/design/proposals/draft/0005-beancount-ledger.md
++++ b/docs/design/proposals/draft/0005-beancount-ledger.md
+@@ -856,11 +856,86 @@ period (proposal 0004).
+   Covers most recurring debits — insurance, utilities, telephone,
+   subscriptions, rent by direct debit — with certainty. Creditor IDs are
+   registered business identifiers and may be shared.
+-- **Memo pattern**: a regular expression on the normalised memo.
++- **Memo pattern**: a regular expression on the normalised memo, in the
++  rule-pattern language below.
+ - Counterparty IBANs may belong to individuals: local only, never shared.
+ - **Ambiguity flags** force `?` for merchants whose lines cannot be told apart
+   from the memo. Only a tier above the flag may decide such a line.
+ 
++**Rule-pattern language.** One language for mined, hand-written and
++LLM-drafted rules and for ambiguity flags, implemented once, in
++`autobook.pipeline.rule_pattern`.
++
++- **Dialect:** Python `re` syntax (`str` patterns, Unicode semantics, no
++  flags), restricted to the safe subset below. Only provenance differs between
++  the three kinds of rule.
++- **Subject:** the normalised token (§6.4): upper case (`str.upper()`), noise
++  removed by the source's profile, each run of whitespace one space. Matching is
++  case-sensitive, so patterns are written in upper case; there are no inline
++  flags to change that.
++- **Match:** `search`. The pattern's own anchors say where it may match.
++- **Literal form:** for a token `T` it is `^`, then `re.escape(T)`, then
++  `(?!\w)`: it starts at the token's start and ends where no word character
++  follows. A mined pattern is the literal form of its token, so `^ZETA(?!\w)`
++  matches `ZETA` and `ZETA MARKT` but not `ZETAX`, and the pattern for
++  `MUSTER GMBH.` matches that token. A hand-written rule may use `\b`, but
++  after a non-word character `\b` does not mean "end of token" (it requires a
++  word character next): write `(?!\w)`.
++- **Ambiguity flags:** a flag `W` (`[A-Z0-9]+`) carries on a token exactly when
++  the literal form of `W` matches it.
++
++The **safe subset** is a whitelist, checked when a pattern is loaded; there is
++no run-time timeout, which would make a result depend on the machine's load. A
++pattern may use:
++
++- literal characters and escaped literals (`\.`, `\*`);
++- `.`, the classes `\w \W \d \D \s \S`, bracket classes `[…]` and `[^…]`
++  (without an unescaped `[` inside, or `--`, `&&`, `~~`, `||`);
++- the word boundary `\b`, a leading `^` and a trailing `$`;
++- groups `(…)` and `(?:…)`, lookaheads `(?=…)` and `(?!…)`, and `|` inside a
++  group;
++- the quantifiers `? * + {n} {m,n} {m,}`, greedy or lazy.
++
++Everything else is refused: backreferences, lookbehind, inline and scoped
++flags, named groups, conditionals, atomic groups and possessive quantifiers
++among it. A pattern is also refused when:
++
++- it does not compile;
++- it is longer than 4,096 characters;
++- it does not start with `^`, or has a `|` outside every group (a branch
++  without the anchor is retried at every position);
++- it has more than one *variable* quantifier (`?`, `*`, `+`, `{m,n}` with
++  `m < n`, `{m,}`; a fixed `{n}` does not count);
++- a quantified group holds a quantifier or an alternation, or can match without
++  taking any text;
++- a lookahead holds a quantifier;
++- its alternations combine in more than 256 ways: the branches of a group add
++  up, and groups in a row multiply, so one group may have 256 branches, or
++  eight groups in a row two each;
++- it matches the empty string (`^`, `^.*`): it would decide a row with no text
++  behind it. A pattern that matches every non-empty token (`^.`) is accepted;
++  how broad a rule is gets judged by its held-out score and the conflict report.
++
++These bound the backtracking: with the anchor, one variable quantifier and at
++most 256 alternative paths, the number of ways a pattern can be tried on a token
++grows only linearly with the token's length. The limits are deliberately tight;
++relaxing one needs a worst-case argument. A literal form has no quantifier and
++no alternation, so only the length limit could reach one, from a token of about
++two thousand characters or more; the miner compiles its own keys without these
++checks.
++
++The tests (`tests/test_rule_pattern.py`) hold two fixed lists. Refused:
++`^(A|AA)+$`, `^(A*)*B`, `^(A+)+B`, `^\w*\w*\w*\w*Z`, `^.*.*.*X`,
++`^A?A?A?A?A?AAAAA`, `^\w{0,999}\w{0,999}Z` and the unanchored `\w*Z`. The
++worst shapes accepted, each of which must answer quickly on a token of 4,000
++characters: `^.*Z`, `^\w*Z`, `^(?:A|B|AB)\w{0,200}Z`, `^[A-Z ]+Z(?!\w)` and the
++literal form of a 1,000-character token.
++
++A refusal reads `<rule id>: <reason>`. It never holds the pattern (a
++hand-written one may name a private person) or a memo, and carries no chained
++exception, which would hold the pattern; the rules-file parser adds the file and
++the line.
++
+ **Split templates.** A rule may target a split specification for fixed-ratio
+ cases:
+ 
+@@ -3473,9 +3548,14 @@ chose, so it changes when an earlier lot does.
+ | Header: securities stay out of scope | In scope in phases (§18, ADR-0006). Bills play no part in them. |
+ | §4: Autobook reads bills from paperless over its REST API, with a token from the Secret Service | Unchanged. Autobook keeps its read client; bill candidates handed over by the driver were considered and rejected (*Alternatives considered*, #103). |
+ 
+-**0004 still applies, with one change:** its exclusion of schedulable
+-recurring debits from mining (§2, *Never mined*) is removed. They are mined
+-like any other group and mostly become creditor-ID rules.
++**0004 still applies, with two changes:**
++
++1. Its exclusion of schedulable recurring debits from mining (§2, *Never
++   mined*) is removed. They are mined like any other group and mostly become
++   creditor-ID rules.
++2. Its mined pattern `^TOKEN\b` (§2) is replaced by the anchored literal form
++   `^TOKEN(?!\w)` defined in §6.1, because `\b` never matches at the end of a
++   token that ends in a non-word character.
+ 
+ ## Alternatives considered
+ 
+diff --git a/src/autobook/pipeline/mining.py b/src/autobook/pipeline/mining.py
+index 72b4ad1..5322660 100644
+--- a/src/autobook/pipeline/mining.py
++++ b/src/autobook/pipeline/mining.py
+@@ -61,6 +61,13 @@ from typing import Final, Literal
+ from autobook.contracts import CoaContract, CorpusContract, Sign
+ from autobook.pipeline.classifier import HALF_LIFE_DAYS, IndexRow, KnnIndex, index_rows
+ from autobook.pipeline.normaliser import Normaliser
++from autobook.pipeline.rule_pattern import (
++    RulePattern,
++    compile_flags,
++    compile_mined,
++    is_flag_word,
++    literal_pattern,
++)
+ 
+ __all__ = [
+     "CREDITOR_ID_REFUSALS",
+@@ -220,18 +227,6 @@ def mining_rows(corpus: CorpusContract, normaliser: Normaliser) -> tuple[MiningR
+ 
+ # --- what is never mined --------------------------------------------------------------
+ 
+-_FLAG: Final = re.compile(r"[A-Z0-9]+")
+-
+-
+-def _anchored(text: str) -> str:
+-    """``text`` as a pattern anchored at the token's start and at a word's end.
+-
+-    ``(?!\\w)`` and not ``\\b``: a token that ends in a non-word character
+-    (``MUSTER GMBH.``, ``SHOP*``) is matched too, and ``ZETA`` still does not match
+-    ``ZETAX``.
+-    """
+-    return "^" + re.escape(text) + r"(?!\w)"
+-
+ 
+ class Exclusions:
+     """The ``coa`` and the caller's settings that say which rows are never mined.
+@@ -240,7 +235,8 @@ class Exclusions:
+     one of them is a transfer, which the structural checks own. ``clearing_accounts`` are
+     account paths; each must be an account the ``coa`` holds under the ``assets`` root.
+     ``ambiguity_flags`` are non-empty upper-case words (``[A-Z0-9]+``); a normalised token
+-    *carries* a flag when it matches ``^FLAG(?!\\w)``, the anchoring of a tier-4 pattern.
++    *carries* a flag when it matches ``^FLAG(?!\\w)``, the literal form a tier-4 pattern
++    has too (:mod:`autobook.pipeline.rule_pattern`).
+     Anything else raises :class:`MiningError` located at ``clearing_accounts[<i>]`` or
+     ``ambiguity_flags[<i>]``, so a typo fails loudly and does not quietly switch the
+     abstention rule off (proposal 0005 section 18.1).
+@@ -260,11 +256,10 @@ class Exclusions:
+                 raise MiningError(f"clearing_accounts[{i}]: not an account of the coa's assets")
+         self._clearing = frozenset(clearing_accounts)
+         for i, flag in enumerate(ambiguity_flags):
+-            if type(flag) is not str or _FLAG.fullmatch(flag) is None:
++            if not is_flag_word(flag):
+                 raise MiningError(f"ambiguity_flags[{i}]: expected an upper-case word")
+         self._flags = tuple(sorted(set(ambiguity_flags)))
+-        words = "|".join(re.escape(word) for word in self._flags)
+-        self._flagged = re.compile("^(?:" + words + r")(?!\w)") if words else None
++        self._flagged = compile_flags(self._flags)
+         for i, account in enumerate(imported_accounts):
+             if type(account) is not tuple or not all(type(part) is str for part in account):
+                 raise MiningError(f"imported_accounts[{i}]: expected an account path")
+@@ -279,7 +274,7 @@ class Exclusions:
+         return self._flags
+ 
+     def carries_flag(self, token: str) -> bool:
+-        return self._flagged is not None and self._flagged.match(token) is not None
++        return self._flagged.matches(token)
+ 
+     def is_transfer(self, destination: _Account) -> bool:
+         """Whether ``destination`` is an imported account."""
+@@ -364,16 +359,14 @@ class RuleSet:
+         self.candidates: Final = tuple(candidates)
+         self.exclusions: Final = exclusions
+         self._by_creditor: Final[dict[tuple[_Account, Sign, str], int]] = {}
+-        self._by_pattern: Final[
+-            dict[tuple[_Account, Sign], list[tuple[re.Pattern[str], int]]]
+-        ] = {}
++        self._by_pattern: Final[dict[tuple[_Account, Sign], list[tuple[RulePattern, int]]]] = {}
+         for position, candidate in enumerate(self.candidates):
+             if candidate.tier == 1:
+                 key = (candidate.source_account, candidate.sign, candidate.key)
+                 self._by_creditor[key] = position
+             else:
+                 group = (candidate.source_account, candidate.sign)
+-                pattern = re.compile(candidate.key)
++                pattern = compile_mined(candidate.key)
+                 self._by_pattern.setdefault(group, []).append((pattern, position))
+ 
+ 
+@@ -404,7 +397,7 @@ def apply_candidates(rules: RuleSet, row: MiningRow) -> Decision | None:
+     matches = [
+         position
+         for pattern, position in rules._by_pattern.get((index.source_account, index.sign), ())
+-        if pattern.match(index.token) is not None
++        if pattern.matches(index.token)
+     ]
+     if not matches:
+         return None
+@@ -461,12 +454,12 @@ def _tier1(eligible: Sequence[MiningRow], cutoff: datetime.date) -> list[Candida
+ 
+ 
+ def _matching(
+-    pattern: re.Pattern[str],
++    pattern: RulePattern,
+     prefix: str,
+     names: Sequence[str],
+     by_token: dict[str, list[IndexRow]],
+ ) -> list[IndexRow]:
+-    """The rows whose token matches ``pattern``, an anchored ``prefix``.
++    """The rows whose token matches ``pattern``, the literal form of ``prefix``.
+ 
+     Every such token starts with ``prefix``, so only the run of sorted ``names`` that
+     does is tried.
+@@ -476,7 +469,7 @@ def _matching(
+         name = names[position]
+         if not name.startswith(prefix):
+             break
+-        if pattern.match(name) is not None:
++        if pattern.matches(name):
+             rows.extend(by_token[name])
+     return rows
+ 
+@@ -509,9 +502,8 @@ def _tier4(
+             own = {row.destination_account for row in by_token[token]}
+             if len(own) != 1:
+                 continue
+-            key = _anchored(token)
+-            pattern = re.compile(key)
+-            group = _matching(pattern, token, names, by_token)
++            key = literal_pattern(token)
++            group = _matching(compile_mined(key), token, names, by_token)
+             if len(group) < MIN_ROWS:
+                 continue  # `_verdict` would refuse it; spares the query
+             result = index.query(token, source, sign, as_of=cutoff, normaliser_version=version)
+diff --git a/src/autobook/pipeline/rule_pattern.py b/src/autobook/pipeline/rule_pattern.py
+new file mode 100644
+index 0000000..d536e19
+--- /dev/null
++++ b/src/autobook/pipeline/rule_pattern.py
+@@ -0,0 +1,359 @@
++"""The rule-pattern language: what a rule's memo pattern is and how it matches.
++
++Design: proposal 0005 section 6.1, *Rule-pattern language*. One definition for mined,
++hand-written and LLM-drafted rules and for ambiguity flags:
++
++* a pattern is Python ``re`` syntax, restricted to a safe subset, with no flags;
++* its subject is the **normalised token** (:mod:`autobook.pipeline.normaliser`), and it
++  matches with ``search``; the pattern's own anchors say where;
++* the **literal form** of a token (:func:`literal_pattern`) is how a rule is mined from it
++  and how an ambiguity flag matches (:func:`compile_flags`);
++* a written pattern is checked once, when it is loaded (:func:`compile_pattern`), by
++  reading its structure. There is no run-time timeout, which would make a rule's result
++  depend on the machine's load.
++
++A pattern may hold a private name and a token is personal data (ch.8 section 8.5), so
++neither is in a ``repr`` or in an error message of this module.
++
++Pipeline module: must never import `gnucash` or `beancount`.
++"""
++
++from __future__ import annotations
++
++import math
++import re
++from collections.abc import Callable, Collection
++from dataclasses import dataclass, field
++from typing import Final
++
++__all__ = [
++    "MAX_ALTERNATIVES",
++    "MAX_PATTERN_LENGTH",
++    "RulePattern",
++    "RulePatternError",
++    "compile_flags",
++    "compile_mined",
++    "compile_pattern",
++    "is_flag_word",
++    "literal_pattern",
++]
++
++# Bounds abuse of the rules file only; the structural rules are what bound the run time.
++MAX_PATTERN_LENGTH: Final = 4096
++# How many ways the alternations of one pattern may combine: a single group may have this
++# many branches, or eight groups in a row two each. Unbounded, a row of groups such as
++# `(?:A|AA)` backtracks exponentially without a single quantifier.
++MAX_ALTERNATIVES: Final = 256
++
++_FLAG_WORD: Final = re.compile(r"[A-Z0-9]+")
++
++
++class RulePatternError(ValueError):
++    """A pattern outside the language. The message is ``<rule id>: <reason>``.
++
++    It never holds the pattern text or a token, and it is raised with no chained
++    exception: an ``re.error`` carries the pattern. A caller that read the rule from a
++    file adds the file and the line.
++    """
++
++    def __init__(self, rule_id: str, reason: str) -> None:
++        super().__init__(f"{rule_id}: {reason}")
++
++
++@dataclass(frozen=True)
++class RulePattern:
++    """A compiled pattern. Its ``repr`` does not show it."""
++
++    _regex: re.Pattern[str] = field(repr=False)
++
++    def matches(self, token: str) -> bool:
++        """Whether the pattern matches the normalised ``token``."""
++        return self._regex.search(token) is not None
++
++
++def literal_pattern(token: str) -> str:
++    """The pattern for exactly ``token``: from the token's start to where no word goes on.
++
++    ``(?!\\w)`` and not ``\\b``: a token that ends in a non-word character
++    (``MUSTER GMBH.``, ``SHOP*``) is matched too, and ``ZETA`` still does not match
++    ``ZETAX``.
++    """
++    return "^" + re.escape(token) + r"(?!\w)"
++
++
++def compile_pattern(rule_id: str, pattern: str) -> RulePattern:
++    """Compile a written pattern for the rule ``rule_id``, refusing one outside the language.
++
++    Raises :class:`RulePatternError` for a pattern that is longer than
++    :data:`MAX_PATTERN_LENGTH`, does not start with ``^``, uses a construct outside the
++    safe subset, could backtrack super-linearly, does not compile or matches the empty
++    string.
++    """
++    reason = _refusal(pattern)
++    if reason is not None:
++        raise RulePatternError(rule_id, reason) from None
++    try:
++        regex = re.compile(pattern)
++    except (re.error, OverflowError, RecursionError):
++        # Raised below, outside this block, so the error carries no context.
++        regex = None
++    if regex is None:
++        raise RulePatternError(rule_id, "the pattern does not compile") from None
++    if regex.search("") is not None:
++        raise RulePatternError(rule_id, "the pattern matches the empty string") from None
++    return RulePattern(regex)
++
++
++def compile_mined(key: str) -> RulePattern:
++    """Compile a key that :func:`literal_pattern` built, without the checks.
++
++    A literal form has no quantifier and no alternation, so it cannot backtrack, and the
++    miner must not fail on a token long enough to pass the length limit. Only for the
++    miner's own keys: a pattern read from a file goes through :func:`compile_pattern`.
++    """
++    return RulePattern(re.compile(key))
++
++
++def is_flag_word(word: object) -> bool:
++    """Whether ``word`` can be an ambiguity flag: a non-empty upper-case word."""
++    return type(word) is str and _FLAG_WORD.fullmatch(word) is not None
++
++
++def compile_flags(words: Collection[str]) -> RulePattern:
++    """One pattern that matches a token when it carries any of the ambiguity flags ``words``.
++
++    A token carries the flag ``W`` when the literal form of ``W`` matches it. With no
++    words, nothing matches. A word that is not a flag word raises
++    :class:`RulePatternError` located at ``ambiguity_flags[<i>]``.
++    """
++    for i, word in enumerate(words):
++        if not is_flag_word(word):
++            raise RulePatternError(
++                f"ambiguity_flags[{i}]", "expected an upper-case word"
++            ) from None
++    if not words:
++        return RulePattern(re.compile(r"(?!)"))
++    # The literal forms of the words, with their common anchor and boundary written once.
++    either = "|".join(re.escape(word) for word in sorted(set(words)))
++    return RulePattern(re.compile("^(?:" + either + r")(?!\w)"))
++
++
++# --- the safe subset ------------------------------------------------------------------
++
++# `?`, `*`, `+`, `{n}`, `{m,n}` or `{m,}`, greedy or lazy.
++_QUANTIFIER: Final = re.compile(r"(?:([?*+])|\{([0-9]+)(,[0-9]*)?\})\??")
++_QUANTIFIER_STARTS: Final = frozenset("?*+{")
++_CLASS_ESCAPES: Final = frozenset("wWdDsS")
++# `re` reserves these inside a bracket class for set operations.
++_SET_OPERATORS: Final = frozenset({"--", "&&", "~~", "||"})
++
++
++@dataclass
++class _Atom:
++    """What the scanner keeps about one item of a branch."""
++
++    consumes: bool = True  # it cannot match without taking at least one character
++    alternatives: int = 1  # the ways the alternations inside it combine
++    compound: bool = False  # it holds a quantifier or an alternation
++    repeatable: bool = True  # a quantifier may follow
++
++
++@dataclass
++class _Group:
++    """An open group; the pattern as a whole is the outermost one."""
++
++    lookahead: bool = False
++    branches: list[list[_Atom]] = field(default_factory=lambda: [[]])
++
++    def closed(self) -> _Atom:
++        return _Atom(
++            consumes=not self.lookahead
++            and all(any(atom.consumes for atom in branch) for branch in self.branches),
++            alternatives=_alternatives(self.branches),
++            compound=len(self.branches) > 1
++            or any(atom.compound for branch in self.branches for atom in branch),
++        )
++
++
++def _alternatives(branches: list[list[_Atom]]) -> int:
++    """Branches add up and items in a row multiply; capped just above the limit."""
++    total = sum(math.prod(atom.alternatives for atom in branch) for branch in branches)
++    return min(total, MAX_ALTERNATIVES + 1)
++
++
++def _is_escape(char: str) -> bool:
++    r"""Whether ``\`` + ``char`` is a class such as ``\w`` or an escaped literal."""
++    return char in _CLASS_ESCAPES or (char != "" and not (char.isascii() and char.isalnum()))
++
++
++def _class_end(pattern: str, start: int) -> int | None:
++    """The position after the bracket class opening at ``start``, ``None`` if not accepted."""
++    position = start + 1
++    if pattern.startswith("^", position):
++        position += 1
++    first = position  # a `]` here is a member, not the end
++    while position < len(pattern):
++        char = pattern[position]
++        if char == "]" and position > first:
++            return position + 1
++        if char == "[" or pattern[position : position + 2] in _SET_OPERATORS:
++            return None
++        if char == "\\":
++            if not _is_escape(pattern[position + 1 : position + 2]):
++                return None
++            position += 2
++        else:
++            position += 1
++    return None
++
++
++class _RefusedError(Exception):
++    """Why the scanner stopped. The message holds no part of the pattern."""
++
++
++class _Scanner:
++    """Reads a pattern after its leading caret, one item at a time.
++
++    A whitelist: each reader takes the position of an item and returns the position after
++    it, and raises :class:`_RefusedError` for anything not named here.
++    """
++
++    def __init__(self, pattern: str) -> None:
++        self._pattern = pattern
++        self._groups = [_Group()]
++        self._variable_quantifiers = 0
++        self._readers: dict[str, Callable[[int], int]] = {
++            "\\": self._escape,
++            "[": self._bracket_class,
++            "(": self._open_group,
++            ")": self._close_group,
++            "|": self._alternation,
++            "^": self._caret,
++            "$": self._dollar,
++            **dict.fromkeys(_QUANTIFIER_STARTS, self._quantifier),
++        }
++
++    def scan(self) -> None:
++        position = 1
++        while position < len(self._pattern):
++            # Any other character is `.` or a literal.
++            read = self._readers.get(self._pattern[position], self._character)
++            position = read(position)
++        if len(self._groups) != 1:
++            raise _RefusedError("unbalanced parentheses")
++        if _alternatives(self._groups[0].branches) > MAX_ALTERNATIVES:
++            raise _RefusedError(
++                f"the alternations combine in more than {MAX_ALTERNATIVES} ways"
++            )
++
++    def _add(self, atom: _Atom) -> None:
++        self._groups[-1].branches[-1].append(atom)
++
++    def _character(self, position: int) -> int:
++        self._add(_Atom())
++        return position + 1
++
++    def _escape(self, position: int) -> int:
++        escaped = self._pattern[position + 1 : position + 2]
++        if escaped == "b":
++            self._add(_Atom(consumes=False, repeatable=False))
++        elif _is_escape(escaped):
++            self._add(_Atom())
++        else:
++            raise _RefusedError(
++                "a backslash escape outside the language, such as a backreference"
++            )
++        return position + 2
++
++    def _bracket_class(self, position: int) -> int:
++        end = _class_end(self._pattern, position)
++        if end is None:
++            raise _RefusedError("a bracket class that is unfinished or outside the language")
++        self._add(_Atom())
++        return end
++
++    def _open_group(self, position: int) -> int:
++        opening = self._pattern[position : position + 3]
++        if not opening.startswith("(?"):
++            self._groups.append(_Group())
++            return position + 1
++        if opening not in ("(?:", "(?=", "(?!"):
++            raise _RefusedError(
++                "a kind of group outside the language: only plain and non-capturing "
++                "groups and lookaheads are allowed"
++            )
++        self._groups.append(_Group(lookahead=opening != "(?:"))
++        return position + 3
++
++    def _close_group(self, position: int) -> int:
++        if len(self._groups) == 1:
++            raise _RefusedError("unbalanced parentheses")
++        self._add(self._groups.pop().closed())
++        return position + 1
++
++    def _alternation(self, position: int) -> int:
++        if len(self._groups) == 1:
++            raise _RefusedError(
++                "an alternation outside a group, so the anchor covers one branch only"
++            )
++        self._groups[-1].branches.append([])
++        return position + 1
++
++    def _caret(self, position: int) -> int:
++        raise _RefusedError("a caret anchor after the start")
++
++    def _dollar(self, position: int) -> int:
++        if position != len(self._pattern) - 1:
++            raise _RefusedError("a dollar anchor before the end")
++        return position + 1
++
++    def _quantifier(self, position: int) -> int:
++        quantifier = _QUANTIFIER.match(self._pattern, position)
++        if quantifier is None:
++            raise _RefusedError("a brace that is not a repeat count")
++        end = quantifier.end()
++        if self._pattern[end : end + 1] in _QUANTIFIER_STARTS:
++            raise _RefusedError("a possessive or doubled quantifier")
++        symbol, low, high = quantifier.groups()
++        if symbol is not None:
++            least = 1 if symbol == "+" else 0
++            variable = True
++        else:
++            least = int(low)
++            # `{n}` and `{n,n}` are fixed; `{m,n}` and `{m,}` are not.
++            variable = high is not None and (high == "," or int(high[1:]) != least)
++        atom = self._repeated_atom()
++        if variable:
++            self._variable_quantifiers += 1
++            if self._variable_quantifiers > 1:
++                raise _RefusedError("more than one variable quantifier")
++        atom.compound = True
++        atom.repeatable = False
++        atom.consumes = least > 0
++        return end
++
++    def _repeated_atom(self) -> _Atom:
++        """The item a quantifier applies to, if it may be repeated."""
++        branch = self._groups[-1].branches[-1]
++        if not branch or not branch[-1].repeatable:
++            raise _RefusedError("a quantifier with nothing to repeat")
++        if any(group.lookahead for group in self._groups):
++            raise _RefusedError("a quantifier inside a lookahead")
++        if branch[-1].compound:
++            raise _RefusedError("a repeated group that holds a quantifier or an alternation")
++        if not branch[-1].consumes:
++            raise _RefusedError("a repeated group that can match no text")
++        return branch[-1]
++
++
++def _refusal(pattern: str) -> str | None:
++    """Why ``pattern`` is outside the safe subset, or ``None``."""
++    if len(pattern) > MAX_PATTERN_LENGTH:
++        return f"the pattern is longer than {MAX_PATTERN_LENGTH} characters"
++    if not pattern.startswith("^"):
++        return "the pattern does not start with a caret anchor"
++    try:
++        _Scanner(pattern).scan()
++    except _RefusedError as refused:
++        return str(refused)
++    return None
+diff --git a/tests/test_rule_pattern.py b/tests/test_rule_pattern.py
+new file mode 100644
+index 0000000..09e7d07
+--- /dev/null
++++ b/tests/test_rule_pattern.py
+@@ -0,0 +1,353 @@
++"""The rule-pattern language (proposal 0005 section 6.1, `autobook.pipeline.rule_pattern`).
++
++Every token and pattern here is synthetic. The module under test is imported inside each
++test body, so a missing module fails each test and is not a collection error.
++"""
++
++from __future__ import annotations
++
++import importlib
++import re
++import time
++import traceback
++from typing import Any
++
++import pytest
++
++_MODULE = "autobook.pipeline.rule_pattern"
++
++# A name no reason or rule id could hold by chance.
++_PRIVATE_NAME = "QUOKKAWERKE"
++_RULE_ID = "rule-7"
++
++# Proposal 0005 section 6.1 names both lists.
++_ADVERSARIAL = [
++    r"^(A|AA)+$",
++    r"^(A*)*B",
++    r"^(A+)+B",
++    r"^\w*\w*\w*\w*Z",
++    r"^.*.*.*X",
++    r"^A?A?A?A?A?AAAAA",
++    r"^\w{0,999}\w{0,999}Z",
++    r"\w*Z",
++]
++_WORST_ACCEPTED = [
++    r"^.*Z",
++    r"^\w*Z",
++    r"^(?:A|B|AB)\w{0,200}Z",
++    r"^[A-Z ]+Z(?!\w)",
++]
++_LONG_TOKEN = "A" * 1000
++_HOSTILE_TOKEN = "A" * 3999 + "!"
++_SECONDS = 1.0
++
++
++def _load() -> Any:
++    return importlib.import_module(_MODULE)
++
++
++def _refused(module: Any, pattern: str) -> Any:
++    with pytest.raises(module.RulePatternError) as caught:
++        module.compile_pattern(_RULE_ID, pattern)
++    return caught.value
++
++
++# --- the literal form ------------------------------------------------------------------
++
++
++@pytest.mark.parametrize(
++    ("token", "matching"),
++    [
++        ("MUSTER GMBH.", ["MUSTER GMBH.", "MUSTER GMBH. FILIALE 3"]),
++        ("SHOP*", ["SHOP*", "SHOP* 123"]),
++    ],
++)
++def test_literal_form_matches_a_token_ending_in_punctuation(
++    token: str, matching: list[str]
++) -> None:
++    module = _load()
++    pattern = module.compile_pattern(_RULE_ID, module.literal_pattern(token))
++    for probe in matching:
++        assert pattern.matches(probe)
++
++
++@pytest.mark.parametrize("written", [False, True], ids=["mined", "hand-written"])
++def test_literal_form_ends_at_a_word_boundary(written: bool) -> None:
++    module = _load()
++    source = r"^ZETA(?!\w)" if written else module.literal_pattern("ZETA")
++    pattern = module.compile_pattern(_RULE_ID, source)
++    assert pattern.matches("ZETA")
++    assert pattern.matches("ZETA MARKT")
++    assert not pattern.matches("ZETAX")
++
++
++def test_literal_form_is_the_miners_anchored_pattern_byte_for_byte() -> None:
++    module = _load()
++    assert module.literal_pattern("MUSTER GMBH.") == "^" + r"MUSTER\ GMBH\." + r"(?!\w)"
++    assert module.literal_pattern("SHOP*") == "^" + r"SHOP\*" + r"(?!\w)"
++
++
++_MINED_TOKENS = [
++    "MUSTER GMBH.",
++    "SHOP*",
++    "ZETA",
++    "ZETA MARKT",
++    "A+B (C) [D] {E} F|G ^H $I \\J ?K .L -M #N &O ~P",
++    "CAFÉ ÄÖÜ 12/34, 'Q' \"R\" <S=T!> U:V;W%X@Y`Z_",
++]
++_PROBES = [
++    *_MINED_TOKENS,
++    "",
++    "MUSTER GMBH",
++    "MUSTER GMBH. FILIALE 3",
++    "MUSTER GMBH.X",
++    "MUSTER GMBHX",
++    "SHOP",
++    "SHOP* 123",
++    "SHOP*123",
++    "SHOPS",
++    "ZETA MARKT 4",
++    "ZETA-MARKT",
++    "ZETAX",
++    "ZETA_",
++    "XZETA",
++    " ZETA",
++    "NEU ZETA MARKT",
++]
++
++
++@pytest.mark.parametrize("token", _MINED_TOKENS)
++def test_matching_a_mined_key_is_re_match(token: str) -> None:
++    module = _load()
++    key = module.literal_pattern(token)
++    expected = [re.compile(key).match(probe) is not None for probe in _PROBES]
++    for pattern in (module.compile_mined(key), module.compile_pattern(_RULE_ID, key)):
++        assert [pattern.matches(probe) for probe in _PROBES] == expected
++
++
++def test_a_mined_key_is_never_refused_for_its_characters() -> None:
++    module = _load()
++    for code in range(0x250):
++        token = f"A{chr(code)}B"
++        assert module.compile_pattern(_RULE_ID, module.literal_pattern(token)).matches(token)
++
++
++# --- ambiguity flags -------------------------------------------------------------------
++
++
++def test_a_flag_carries_as_its_literal_form_matches() -> None:
++    module = _load()
++    flags = module.compile_flags(["PAYPAL"])
++    assert flags.matches("PAYPAL .VENDORX")
++    assert flags.matches("PAYPAL")
++    assert not flags.matches("PAYPALX")
++    assert not flags.matches("MY PAYPAL")
++
++
++def test_a_flag_set_matches_any_of_its_words_and_an_empty_one_nothing() -> None:
++    module = _load()
++    # One word is a prefix of the other: both still carry.
++    flags = module.compile_flags(("PAY", "PAYPAL"))
++    assert flags.matches("PAY 1")
++    assert flags.matches("PAYPAL 1")
++    assert not flags.matches("PAYPALX")
++    nothing = module.compile_flags(())
++    assert not nothing.matches("PAYPAL")
++    assert not nothing.matches("")
++
++
++@pytest.mark.parametrize("word", ["", "paypal", "PAY PAL", "PAY.*", None])
++def test_a_word_that_is_not_a_flag_word_is_refused_by_position(word: Any) -> None:
++    module = _load()
++    assert not module.is_flag_word(word)
++    with pytest.raises(module.RulePatternError, match=r"^ambiguity_flags\[1\]: "):
++        module.compile_flags(["PAYPAL", word])
++
++
++# --- the language ----------------------------------------------------------------------
++
++
++@pytest.mark.parametrize(
++    ("pattern", "matching", "other"),
++    [
++        (r"^ZETA\b", "ZETA MARKT", "ZETAX"),
++        (r"^ZETA$", "ZETA", "ZETA MARKT"),
++        (r"^(?:ZETA|OMEGA) MARKT", "OMEGA MARKT", "BETA MARKT"),
++        (r"^(ZETA|OMEGA)(?!\w)", "ZETA 1", "OMEGAX"),
++        (r"^ZETA(?= MARKT)", "ZETA MARKT", "ZETA BANK"),
++        (r"^ZETA \d{4}(?!\d)", "ZETA 1234", "ZETA 12345"),
++        (r"^ZETA \d{2,4}$", "ZETA 123", "ZETA 1"),
++        (r"^ZETA \d{2,}$", "ZETA 123456", "ZETA 1"),
++        (r"^.*?OMEGA", "ZETA OMEGA", "ZETA"),
++        (r"^ZETAS? MARKT", "ZETAS MARKT", "ZETAX MARKT"),
++        (r"^ZETA\W\s?\D\S", "ZETA-AB", "ZETA-1B"),
++        (r"^[^0-9 ]+ [\]\-.]", "ZETA ]", "ZETA X"),
++        (r"^[]A]ZETA", "]ZETA", "BZETA"),
++        (r"^(?:ZE){2}TA", "ZEZETA", "ZETA"),
++        (r"^.", "ZETA", ""),
++    ],
++)
++def test_the_safe_subset_is_accepted(pattern: str, matching: str, other: str) -> None:
++    compiled = _load().compile_pattern(_RULE_ID, pattern)
++    assert compiled.matches(matching)
++    assert not compiled.matches(other)
++
++
++_REFUSED = {
++    "does not compile: range": rf"^[Z-A]{_PRIVATE_NAME}",
++    "does not compile: open group": rf"^({_PRIVATE_NAME}",
++    "does not compile: open class": rf"^[{_PRIVATE_NAME}",
++    "does not compile: stray parenthesis": rf"^{_PRIVATE_NAME})",
++    "does not compile: trailing backslash": f"^{_PRIVATE_NAME}\\",
++    "does not compile: count order": rf"^{_PRIVATE_NAME}{{3,2}}",
++    "does not compile: huge count": rf"^{_PRIVATE_NAME}{{4294967296}}",
++    "does not compile: deep nesting": "^" + "(" * 1500 + _PRIVATE_NAME + ")" * 1500,
++    "backreference": rf"^({_PRIVATE_NAME})\1",
++    "lookbehind": rf"^{_PRIVATE_NAME}(?<=E)",
++    "negative lookbehind": rf"^{_PRIVATE_NAME}(?<!X)",
++    "inline flag": rf"(?i)^{_PRIVATE_NAME}",
++    "inline flag after the anchor": rf"^(?i){_PRIVATE_NAME}",
++    "scoped flag": rf"^(?i:{_PRIVATE_NAME})",
++    "named group": rf"^(?P<name>{_PRIVATE_NAME})",
++    "named backreference": rf"^{_PRIVATE_NAME}(?P=name)",
++    "conditional": rf"^({_PRIVATE_NAME})(?(1)A|B)",
++    "comment": rf"^{_PRIVATE_NAME}(?#note)",
++    "atomic group": rf"^(?>{_PRIVATE_NAME})",
++    "possessive star": rf"^{_PRIVATE_NAME}A*+",
++    "possessive plus": rf"^{_PRIVATE_NAME}A++",
++    "possessive count": rf"^{_PRIVATE_NAME}A{{2}}+",
++    "other escape": rf"^{_PRIVATE_NAME}\n",
++    "other anchor": rf"^{_PRIVATE_NAME}\Z",
++    "non-boundary": rf"^{_PRIVATE_NAME}\B",
++    "backspace in a class": rf"^{_PRIVATE_NAME}[\b]",
++    "nested set": rf"^{_PRIVATE_NAME}[[A]",
++    "set operation": rf"^{_PRIVATE_NAME}[A--B]",
++    "open lower bound": rf"^{_PRIVATE_NAME}A{{,3}}",
++    "literal brace": rf"^{_PRIVATE_NAME}{{X}}",
++    "quantified boundary": rf"^{_PRIVATE_NAME}\b*",
++    "doubled quantifier": rf"^{_PRIVATE_NAME}A**",
++    "no leading anchor": _PRIVATE_NAME,
++    "anchor in a group": rf"(^{_PRIVATE_NAME})",
++    "second caret": rf"^{_PRIVATE_NAME}|^B",
++    "caret later": rf"^{_PRIVATE_NAME}^",
++    "dollar before the end": rf"^{_PRIVATE_NAME}$A",
++    "alternation outside a group": rf"^A|{_PRIVATE_NAME}",
++    "quantified group with a quantifier": rf"^({_PRIVATE_NAME}+)+",
++    "quantified group with a fixed count": rf"^({_PRIVATE_NAME}{{2}}){{2}}",
++    "quantified group with an alternation": rf"^({_PRIVATE_NAME}|AA)+$",
++    "quantified group with a nested alternation": rf"^(?:(?:{_PRIVATE_NAME}|A))?",
++    "second variable quantifier": rf"^\w*\w*{_PRIVATE_NAME}",
++    "second variable quantifier, apart": rf"^A?{_PRIVATE_NAME}.*",
++    "quantifier in a lookahead": rf"^{_PRIVATE_NAME}(?=A*)",
++    "fixed count in a lookahead": rf"^{_PRIVATE_NAME}(?!(?:A{{2}}))",
++    "empty match": r"^.*",
++    "only the anchor": r"^",
++    "empty match through a lookahead": rf"^(?!{_PRIVATE_NAME})",
++    "too long": "^" + _PRIVATE_NAME * 400,
++}
++
++
++@pytest.mark.parametrize("pattern", _REFUSED.values(), ids=_REFUSED.keys())
++def test_a_refusal_names_the_rule_and_never_the_pattern(pattern: str) -> None:
++    error = _refused(_load(), pattern)
++    message = str(error)
++    rule_id, _, reason = message.partition(": ")
++    assert rule_id == _RULE_ID
++    assert reason
++    assert pattern not in message
++    assert _PRIVATE_NAME not in message
++    assert error.__cause__ is None
++    assert error.__context__ is None
++    printed = "".join(traceback.format_exception_only(error))
++    assert _PRIVATE_NAME not in printed
++    assert _PRIVATE_NAME not in repr(error)
++
++
++def test_the_length_limit_is_4096_characters() -> None:
++    module = _load()
++    assert module.MAX_PATTERN_LENGTH == 4096
++    assert module.compile_pattern(_RULE_ID, "^" + "A" * 4095)
++    _refused(module, "^" + "A" * 4096)
++
++
++def test_nothing_returned_shows_the_pattern_in_its_repr() -> None:
++    module = _load()
++    for compiled in (
++        module.compile_pattern(_RULE_ID, rf"^{_PRIVATE_NAME}"),
++        module.compile_mined(module.literal_pattern(_PRIVATE_NAME)),
++        module.compile_flags([_PRIVATE_NAME]),
++    ):
++        assert compiled.matches(_PRIVATE_NAME)
++        assert _PRIVATE_NAME not in repr(compiled)
++        assert _PRIVATE_NAME not in str(compiled)
++
++
++# --- backtracking ----------------------------------------------------------------------
++
++
++@pytest.mark.parametrize("pattern", _ADVERSARIAL)
++def test_an_adversarial_pattern_is_refused(pattern: str) -> None:
++    _refused(_load(), pattern)
++
++
++def _timed_match(compiled: Any) -> float:
++    start = time.perf_counter()
++    compiled.matches(_HOSTILE_TOKEN)
++    return time.perf_counter() - start
++
++
++@pytest.mark.parametrize("pattern", _WORST_ACCEPTED)
++def test_a_worst_accepted_shape_returns_in_time(pattern: str) -> None:
++    compiled = _load().compile_pattern(_RULE_ID, pattern)
++    assert _timed_match(compiled) < _SECONDS
++
++
++def test_the_literal_form_of_a_long_token_returns_in_time() -> None:
++    module = _load()
++    compiled = module.compile_pattern(_RULE_ID, module.literal_pattern(_LONG_TOKEN))
++    assert _timed_match(compiled) < _SECONDS
++
++
++# Alternations backtrack too: each `(?:A|AA)` doubles the ways to fail, with no quantifier.
++@pytest.mark.parametrize(
++    "pattern",
++    [
++        "^" + "(?:A|AA)" * 9 + "Z",
++        "^" + "(?:A|AA)" * 60 + "Z",
++        "^" + "(A|)" * 60 + "Z",
++        "^" + "(?=(?:A|AA))" * 60 + "Z",
++        "^(?:" + "|".join(["A"] * 257) + ")Z",
++    ],
++    ids=["nine pairs", "sixty pairs", "empty branches", "lookaheads", "257 branches"],
++)
++def test_alternations_that_combine_too_often_are_refused(pattern: str) -> None:
++    _refused(_load(), pattern)
++
++
++@pytest.mark.parametrize(
++    "pattern",
++    [
++        "^" + "(?:A|AA)" * 8 + r"\w*Z",
++        "^(?:" + "|".join(["A"] * 256) + r")\w*Z",
++    ],
++    ids=["eight pairs", "256 branches"],
++)
++def test_the_most_alternations_accepted_return_in_time(pattern: str) -> None:
++    module = _load()
++    assert module.MAX_ALTERNATIVES == 256
++    assert _timed_match(module.compile_pattern(_RULE_ID, pattern)) < _SECONDS
++
++
++# A fixed count over a group that takes no text loops as often as the count says.
++@pytest.mark.parametrize(
++    "pattern",
++    [
++        r"^(?:){4000000000}A",
++        r"^(?:(?=A)){4000000000}Z",
++        r"^(\b){4000000000}Z",
++        r"^(?:(?:)){4000000000}A",
++        r"^(?=A){4000000000}Z",
++    ],
++)
++def test_a_repeated_group_that_takes_no_text_is_refused(pattern: str) -> None:
++    _refused(_load(), pattern)
+diff --git a/tests/test_skeleton.py b/tests/test_skeleton.py
+index 8daeb7b..169aec5 100644
+--- a/tests/test_skeleton.py
++++ b/tests/test_skeleton.py
+@@ -28,6 +28,7 @@ IMPLEMENTED = {
+     "autobook.pipeline.mining",
+     "autobook.pipeline.normaliser",
+     "autobook.pipeline.paperless",
++    "autobook.pipeline.rule_pattern",
+     "autobook.pipeline.statement_source",
+     "autobook.pipeline.trial",
+     "autobook.staging",

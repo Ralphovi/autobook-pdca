@@ -1,0 +1,9 @@
+Not oversized: production logic is ~74 KB (under the 150 KB bar); the 141 KB includes tests/docs. Keep the slice; fix these defects:
+1. T3: `decide` and `decide --check` must not migrate a v1 staging store before validating — parse/validate first, leave staging byte-identical on any refusal or --check. Add a test starting from a v1 store.
+2. C5a: saving an older review whose pre-marked match conflicts with a later rejection (same revision, claim released) must exit 5, not restore `approved` (spec G2).
+3. C5b: `a` with an edited destination must not decode as `confirm` of the old match — record a create to the edited account (C129), and refuse a closed destination (L1).
+4. Update `.oss-scanner/threat_model.md` (:54, :58-60, :402-420, :880-883) to describe the built parser and `decide` (T2).
+5. A long counterparty name/memo must not make `review-file` emit a file its own parser refuses — elide the echoed description or exclude it from the line limit; add a round-trip test.
+6. An untouched account column must record the staged account, not a re-parse of the displayed (U+FFFD-substituted) text.
+Not ruled at sign-off (do not resolve unilaterally; flag in build-notes): the builder-added spec sentence approving `a` with no `shown` baseline (v1.md:684-686), and whether rebind writes into `human_correction` (spec R4) vs brief A4's "NULL unless destination changed".
+Deferred to §10, out of scope for this rebuild: trade-line detection via clearing_accounts; kNN double-count of corrected rows.
