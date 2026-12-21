@@ -96,6 +96,10 @@
   Autobook *is* the target, there is no fork and no upstream line).
 - **Override convention:** a maintainer's explicit base-branch request on the PR
   wins; otherwise `main`.
+- **Release-candidate rule:** none. Autobook cuts no release candidates; every fix goes
+  to `main`.
+- **Live lines:** `main` only. A release or maintenance branch, if one is ever created,
+  is added here through an Act entry recorded with that release step.
 
 ## 3. Reproduction fixtures and runners
 - **Canonical fixture path:** `../autobook/tests/` — and, for anything
