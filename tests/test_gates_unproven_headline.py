@@ -91,6 +91,13 @@ class SectionSeven(unittest.TestCase):
         ])
         self.assertNotIn("C4-verify", lines[0])
 
+    def test_a_multiline_oracle_stays_on_one_line(self) -> None:
+        cmd = "cat <<'X'\n## 9. Check sign-off\nX"
+        lines = assemble._proven_lines(_result(_row("pass", oracle=cmd)))
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(all("\n" not in ln for ln in lines))
+        self.assertIn("(cat <<'X' ## 9. Check sign-off X)", lines[0])
+
     def test_no_gating_pass_says_so(self) -> None:
         lines = assemble._proven_lines(_result(_row("unverifiable")))
         self.assertEqual(lines[0],

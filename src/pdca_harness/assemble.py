@@ -726,8 +726,10 @@ def _proven_lines(gates: dict) -> list[str]:
     proven. With no such row the "Unproven" line is the plain §6 pointer it always was.
     """
     gating = [r for r in gates["rows"] if r.get("gating")]
-    proven = [f"{gates_mod.row_name(r)} ({r['oracle']})" for r in gating
-              if r.get("result") == "pass"]
+    # The oracle may be the gate's own (multi-line) command: flatten it, or a line of it
+    # could open a `## …` heading that the §-parsers (signoff, act) would then select.
+    proven = [f"{gates_mod.row_name(r)} ({_one_line(str(r.get('oracle') or ''))})"
+              for r in gating if r.get("result") == "pass"]
     unproven = [f"{gates_mod.row_name(r)} ({r.get('result')})" for r in gating
                 if r.get("result") != "pass"]
     return [

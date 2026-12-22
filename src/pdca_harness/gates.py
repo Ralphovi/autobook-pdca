@@ -1015,8 +1015,9 @@ def _assemble_matrix(configured: list[dict], *, stub: bool) -> list[dict]:
 
 
 def row_name(row: dict) -> str:
-    """A gate row's short name for prose: its rule id, else its check label."""
-    return row.get("rule_id") or row.get("check") or "?"
+    """A gate row's short name for prose: its rule id, else its check label, on one line
+    (it lands in a Markdown headline / bullet that must not grow a heading)."""
+    return " ".join(str(row.get("rule_id") or row.get("check") or "?").split())
 
 
 def _headline_note(rows: list[dict]) -> str:
