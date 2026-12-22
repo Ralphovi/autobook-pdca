@@ -100,6 +100,39 @@ class LogicBytes(unittest.TestCase):
         self.assertEqual(size_signal.logic_bytes(patch, ("src/*",)), 0)
         self.assertEqual(size_signal.logic_bytes(patch, ("c/src/*",)), 4)
 
+    def test_a_quoted_mnemonic_plus_path_is_unquoted_then_unprefixed(self) -> None:
+        # Ralphovi/autobook-pdca#49: the quote and escapes stayed, so `src/*` never matched.
+        p = self.d / "patch.diff"
+        p.write_bytes(
+            b'diff --git "i/src/caf\\303\\251.py" "w/src/caf\\303\\251.py"\n'
+            b'index 1..2 100644\n--- "i/src/caf\\303\\251.py"\n'
+            b'+++ "w/src/caf\\303\\251.py"\n@@ -0,0 +1 @@\n+abc\n')
+        self.assertEqual(size_signal.logic_bytes(p, ("src/*",)), 4)
+        self.assertEqual(size_signal.logic_bytes(p, ("src/caf\u00e9.py",)), 4)
+
+    def test_a_quoted_b_plus_path_in_a_plain_diff_is_unquoted(self) -> None:
+        p = self.d / "patch.diff"
+        p.write_bytes(b'--- "a/src/x\\ty.py"\t2026-12-21\n+++ "b/src/x\\ty.py"\t2026-12-21\n'
+                      b'@@ -0,0 +1 @@\n+abc\n')
+        self.assertEqual(size_signal.logic_bytes(p, ("src/x\ty.py",)), 4)
+
+    def test_octal_escaped_utf8_in_a_plus_path_decodes_to_the_name(self) -> None:
+        self.assertEqual(size_signal._plus_path(b'+++ "b/src/\\346\\227\\245.py"', git=False),
+                         "src/\u65e5.py")
+        self.assertEqual(size_signal._plus_path(b'+++ "w/src/caf\\303\\251.py"', git=True),
+                         "src/caf\u00e9.py")
+        # A plain diff never drops a mnemonic prefix, quoted or not.
+        self.assertEqual(size_signal._plus_path(b'+++ "c/src/a.py"', git=False), "c/src/a.py")
+
+    def test_unquoted_and_malformed_plus_paths_are_unchanged(self) -> None:
+        pp = size_signal._plus_path
+        self.assertEqual(pp(b"+++ b/src/a.py\t2026-12-21", git=False), "src/a.py")
+        self.assertEqual(pp(b"+++ w/src/a.py", git=True), "src/a.py")
+        self.assertEqual(pp(b"+++ src/a.py", git=False), "src/a.py")
+        self.assertIsNone(pp(b"+++ /dev/null", git=False))
+        self.assertEqual(pp(b'+++ "b/src/a\\q.py"', git=False), '"b/src/a\\q.py"')
+        self.assertEqual(pp(b'+++ "b/src/a.py" x', git=False), '"b/src/a.py" x')
+
     def test_a_hunk_line_that_looks_like_a_header_stays_a_line(self) -> None:
         # Inside the hunk: a removed "-- x" and an added "++ y" read as `--- x` / `+++ y`.
         patch = self._patch(
