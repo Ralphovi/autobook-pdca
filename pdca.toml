@@ -234,14 +234,16 @@ argv = ["claude", "-p", "--agent", "sizer", "--permission-mode", "auto", "--tool
 
 # Check reviewer stays on codex: the only cross-vendor read on the builder's evidence.
 # Effort pinned high (an under-reasoning reviewer rubber-stamps). --skip-git-repo-check
-# because its cwd is a non-git sandbox.
+# because its cwd is a non-git sandbox. approval_policy="never": headless `codex exec`
+# rejects any approval request by aborting the whole run, so one escalated command cost
+# issue_171 its review (Act 2026-12-21); with "never" that command fails inside the review.
 [leaves.reviewer]
 mode = "command"
 family = "codex"
 interactive = false
 agent = "reviewer"
 effort = "high"
-argv = ["codex", "exec", "--sandbox", "workspace-write", "--skip-git-repo-check"]
+argv = ["codex", "exec", "--sandbox", "workspace-write", "--skip-git-repo-check", "-c", 'approval_policy="never"']
 
 # Interactive leaves carry --remote-control so a parked leaf can be answered from another
 # device. CLAUDE-ONLY; the headless builder/reviewer must NOT carry it (nobody to answer).
