@@ -234,14 +234,16 @@ argv = ["claude", "-p", "--agent", "sizer", "--permission-mode", "auto", "--tool
 
 # Check reviewer stays on codex: the only cross-vendor read on the builder's evidence.
 # Effort pinned high (an under-reasoning reviewer rubber-stamps). --skip-git-repo-check
-# because its cwd is a non-git sandbox.
+# because its cwd is a non-git sandbox. approval_policy="never": headless `codex exec`
+# rejects any approval request by aborting the whole run, so one escalated command cost
+# issue_171 its review (Act 2026-12-21); with "never" that command fails inside the review.
 [leaves.reviewer]
 mode = "command"
 family = "codex"
 interactive = false
 agent = "reviewer"
 effort = "high"
-argv = ["codex", "exec", "--sandbox", "workspace-write", "--skip-git-repo-check"]
+argv = ["codex", "exec", "--sandbox", "workspace-write", "--skip-git-repo-check", "-c", 'approval_policy="never"']
 
 # Interactive leaves carry --remote-control so a parked leaf can be answered from another
 # device. CLAUDE-ONLY; the headless builder/reviewer must NOT carry it (nobody to answer).
@@ -434,6 +436,16 @@ group = "autobook pdca"
 id = "mermaid-cli"
 cmd = "command -v mmdc"
 hint = "npm install -g @mermaid-js/mermaid-cli — it drives a headless Chrome/Chromium; with a system browser set PUPPETEER_SKIP_DOWNLOAD=1 at install and pass `-p` a puppeteer config naming its executablePath"
+level = "WARN"
+
+# C4-verify runs on .venv's interpreter (3.14). A defect that only shows on Python <= 3.13
+# (3.14 caches tuple hashes) can go red only in a test that runs an older interpreter in a
+# subprocess (Ralphovi/autobook#171). Only bundles that name it need it.
+[[doctor.checks]]
+group = "autobook pdca"
+id = "python3.13"
+cmd = "command -v python3.13 >/dev/null 2>&1"
+hint = "uv python install 3.13 (puts python3.13 in ~/.local/bin), or a distro python3.13 — a test of a <=3.13-only defect skips without it and its red leg is never measured"
 level = "WARN"
 
 # ---------------------------------------------------------------------------
