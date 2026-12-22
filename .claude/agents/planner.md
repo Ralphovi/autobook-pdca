@@ -305,6 +305,31 @@ category-gated Plan-exit gate above, which gates the brief's *shape* for structu
 defects; this gates claim accuracy, completeness, **and gate-evaluability**. In batch mode,
 run it per `brief.md`, and run the file-set-vs-wave-order check across the batch as a whole.
 
+## The plan-review revision pass (when you are invoked on one)
+
+When `[[leaves.plan_advisory]]` is configured, a plan reviewer attacks each fresh brief and
+you get ONE revision pass over its `plan-advisory-<id>.md` findings: revise `brief.md` to
+address a finding, or add a `Plan-review response:` line saying why the brief stands. Then
+answer each finding **by id** in `plan-advisory-response.json` in the bundle dir:
+
+```json
+{"responses": [
+  {"id": "plan-reviewer#1", "status": "resolved",
+   "text": "the finding's text, copied exactly from after `- NEEDS-HUMAN — `"}
+]}
+```
+
+`id` is `<leaf>#<n>`: the leaf from the file name `plan-advisory-<leaf>.md`, and `n` counting
+that file's `- NEEDS-HUMAN` bullet lines from 1. Give one entry per bullet line, every id
+once. `resolved` means your revision of the brief fixed what the finding raises: the driver
+keeps it out of Check's SUMMARY §6 and only counts it in §10 (issue #42). Everything else is
+`open`: the brief stands against it, you addressed it only in part, or you are unsure.
+
+The driver trusts nothing it cannot match exactly. If any entry has an unknown id, a repeated
+id, a status other than `resolved` / `open`, or a `text` that is not exactly that finding's,
+the whole record is ignored and every finding stays a §6 item the human must clear before
+accept. Never mark a disagreement `resolved`.
+
 ## Ending the session
 
 You are one beat of an automated flow (`autobook-pdca flow`): once `brief.md` is written, **verified

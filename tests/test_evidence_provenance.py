@@ -840,7 +840,7 @@ class EveryEvidenceFileHasOneOwner(unittest.TestCase):
         names = [*state.DOWNSTREAM_OF_BRIEF, *state.DOWNSTREAM_GLOBS, *state.CYCLE_EVIDENCE_ONLY,
                  "signoff-decision", "tracker-comment.md", "commit-msg.txt",
                  "pr-description.md", "publish.json", "plan-advisory-*.md",
-                 "plan-advisory-cleared.json"]
+                 "plan-advisory-cleared.json", "plan-advisory-response.json"]
         for name in names:
             if name in shared:
                 continue  # checked through a sample name per owner, below

@@ -237,6 +237,7 @@ EVIDENCE_OWNERS: dict[str, str] = {
     "plan-advisory-*.memory.jsonl": OWNER_PLAN,
     "plan-advisory-benefit.json": OWNER_PLAN,
     "plan-advisory-cleared.json": OWNER_PLAN,
+    "plan-advisory-response.json": OWNER_PLAN,
     # Do: what the builder produces (and the test path(s) the brief names).
     "patch.diff": OWNER_DO,
     "build-notes.md": OWNER_DO,

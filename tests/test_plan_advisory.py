@@ -778,6 +778,237 @@ class BatchAndAssemble(unittest.TestCase):
         self.assertIn("- [ ] root cause framing contradicts the thread", summary)
         self.assertIn("- Plan advisory: 1 finding(s); brief revised: yes", summary)
 
+    # -- #42: a finding the brief revision resolved, by id, stays out of §6 -----------
+    _F1 = "**No tracker record to check against.** notes.json is missing from the bundle"
+    _F2 = "**The swap test needs a seam the scope doesn't give it.** add a split API"
+
+    def _respond(self, d: Path, *responses) -> None:
+        (d / assemble.PLAN_ADVISORY_RESPONSE).write_text(
+            json.dumps({"responses": list(responses)}), encoding="utf-8")
+
+    def _ok(self, n: int, text: str, status: str = "resolved", leaf: str = "plan-reviewer"):
+        return {"id": f"{leaf}#{n}", "status": status, "text": text}
+
+    def _section6(self, d: Path) -> str:
+        summary = (d / "SUMMARY.md").read_text(encoding="utf-8")
+        return summary.split("## 6.", 1)[1].split("## 7.", 1)[0]
+
+    def test_ids_are_assigned_on_raw_bullets_before_dedup(self) -> None:
+        cfg = _cfg(self.tmp)
+        d = self._summary_bundle(cfg, {"findings": 3, "revised": True},
+                                 findings=[self._F1, self._F1, self._F2])
+        self.assertEqual(assemble.plan_advisory_finding_ids(d),
+                         [("plan-reviewer#1", self._F1), ("plan-reviewer#2", self._F1),
+                          ("plan-reviewer#3", self._F2)])
+
+    def test_a_resolved_finding_leaves_section6_and_an_open_one_stays(self) -> None:
+        cfg = _cfg(self.tmp)
+        d = self._summary_bundle(cfg, {"findings": 2, "revised": True},
+                                 findings=[self._F1, self._F2])
+        self._respond(d, self._ok(1, self._F1), self._ok(2, self._F2, "open"))
+        assemble.assemble_summary(d, cfg)
+        s6 = self._section6(d)
+        self.assertNotIn("No tracker record", s6)
+        self.assertIn(f"- [ ] {self._F2}", s6)
+        summary = (d / "SUMMARY.md").read_text(encoding="utf-8")
+        self.assertIn("1 resolved by the revision, not in §6", summary)
+        self.assertNotIn(self._F1, {it.text for it in assemble.collect_needs_human(d, cfg)})
+
+    def test_an_unnamed_finding_stays(self) -> None:
+        cfg = _cfg(self.tmp)
+        d = self._summary_bundle(cfg, {"findings": 2, "revised": True},
+                                 findings=[self._F1, self._F2])
+        self._respond(d, self._ok(1, self._F1))
+        assemble.assemble_summary(d, cfg)
+        self.assertIn(f"- [ ] {self._F2}", self._section6(d))
+        self.assertNotIn("No tracker record", self._section6(d))
+
+    def test_any_malformed_or_unmatched_entry_voids_the_whole_record(self) -> None:
+        ok1 = self._ok(1, self._F1)
+        bad = [
+            {"id": "plan-reviewer#1", "text": self._F1},                    # no status
+            dict(ok1, status="fixed"),                                       # unknown status
+            dict(ok1, id="plan-reviewer#9"),                                 # unknown id
+            dict(ok1, id="other-leaf#1"),
+            dict(ok1, id=["plan-reviewer#1"]),                               # unhashable
+            dict(ok1, text=self._F1.lower()),                                # case differs
+            dict(ok1, text="No tracker record to check against."),           # excerpt only
+            dict(ok1, text=self._F2),                                        # other finding
+            dict(ok1, extra=1),                                              # extra key
+            "not an object",
+        ]
+        cfg = _cfg(self.tmp)
+        d = self._summary_bundle(cfg, {"findings": 2, "revised": True},
+                                 findings=[self._F1, self._F2])
+        for row in bad:
+            with self.subTest(row=row):
+                # the bad entry sits beside a valid one: the valid one must not count either
+                self._respond(d, ok1, row)
+                self.assertEqual(assemble.plan_advisory_resolved(d), set())
+                assemble.assemble_summary(d, cfg)
+                self.assertIn(f"- [ ] {self._F1}", self._section6(d))
+        with self.subTest("same id twice"):
+            self._respond(d, ok1, ok1)
+            self.assertEqual(assemble.plan_advisory_resolved(d), set())
+        with self.subTest("duplicate JSON key"):
+            raw = json.dumps({"responses": [ok1]})
+            (d / assemble.PLAN_ADVISORY_RESPONSE).write_text(
+                raw.replace('"status": "resolved"', '"status": "open", "status": "resolved"'),
+                encoding="utf-8")
+            self.assertEqual(assemble.plan_advisory_resolved(d), set())
+        with self.subTest("unreadable record"):
+            (d / assemble.PLAN_ADVISORY_RESPONSE).write_text("{nope", encoding="utf-8")
+            self.assertEqual(assemble.plan_advisory_resolved(d), set())
+
+    def test_whitespace_around_the_text_is_trimmed(self) -> None:
+        cfg = _cfg(self.tmp)
+        d = self._summary_bundle(cfg, {"findings": 1, "revised": True}, findings=[self._F1])
+        self._respond(d, self._ok(1, f"  {self._F1}\n"))
+        self.assertEqual(assemble.plan_advisory_resolved(d), {self._F1})
+
+    def test_resolved_needs_a_revised_brief(self) -> None:
+        cfg = _cfg(self.tmp)
+        d = self._summary_bundle(cfg, {"findings": 1, "revised": False}, findings=[self._F1])
+        self._respond(d, self._ok(1, self._F1))
+        assemble.assemble_summary(d, cfg)
+        self.assertIn(f"- [ ] {self._F1}", self._section6(d))
+
+    def test_a_duplicated_finding_answered_once_stays(self) -> None:
+        cfg = _cfg(self.tmp)
+        d = self._summary_bundle(cfg, {"findings": 2, "revised": True},
+                                 findings=[self._F1, self._F1])
+        self._respond(d, self._ok(1, self._F1), self._ok(2, self._F1, "open"))
+        self.assertEqual(assemble.plan_advisory_resolved(d), set())
+        self._respond(d, self._ok(1, self._F1))
+        self.assertEqual(assemble.plan_advisory_resolved(d), set())
+        # Even both resolved: the §6 parser merges the two into one row, which no single
+        # id covers exactly — the record cannot be matched, so the finding stays.
+        self._respond(d, self._ok(1, self._F1), self._ok(2, self._F1))
+        self.assertEqual(assemble.plan_advisory_resolved(d), set())
+
+    def test_the_same_text_from_two_leaves_stays_while_one_copy_is_open(self) -> None:
+        cfg = _cfg(self.tmp)
+        d = self._summary_bundle(cfg, {"findings": 2, "revised": True}, findings=[self._F1])
+        (d / "plan-advisory-second.md").write_text(f"- NEEDS-HUMAN — {self._F1}\n",
+                                                   encoding="utf-8")
+        self._respond(d, self._ok(1, self._F1), self._ok(1, self._F1, "open", "second"))
+        self.assertEqual(assemble.plan_advisory_resolved(d), set())
+        self._respond(d, self._ok(1, self._F1), self._ok(1, self._F1, leaf="second"))
+        self.assertEqual(assemble.plan_advisory_resolved(d), {self._F1})
+
+    def test_a_multiline_finding_voids_the_record(self) -> None:
+        # Its §6 text joins the continuation; its id covers one line. An answer cannot be
+        # matched to what §6 shows, so nothing resolves — not even the single-line finding.
+        cfg = _cfg(self.tmp)
+        d = self._summary_bundle(cfg, {"findings": 2, "revised": True}, findings=[self._F1])
+        (d / "plan-advisory-second.md").write_text(
+            f"- NEEDS-HUMAN — {self._F1}\n  and its continuation\n", encoding="utf-8")
+        self._respond(d, self._ok(1, self._F1))
+        self.assertEqual(assemble.plan_advisory_resolved(d), set())
+
+    def test_a_finding_outside_any_bullet_voids_the_record(self) -> None:
+        cfg = _cfg(self.tmp)
+        d = self._summary_bundle(cfg, {"findings": 2, "revised": True}, findings=[self._F1])
+        # A table row that merges into the bullet's row (case folded) included.
+        for row in ("| scope | NEEDS-HUMAN |", f"| {self._F1.upper()} | NEEDS-HUMAN |",
+                    "prose that mentions NEEDS-HUMAN"):
+            with self.subTest(row=row):
+                (d / "plan-advisory-plan-reviewer.md").write_text(
+                    f"- NEEDS-HUMAN — {self._F1}\n\n| Item | Verdict |\n|---|---|\n"
+                    f"{row}\n", encoding="utf-8")
+                self._respond(d, self._ok(1, self._F1))
+                self.assertEqual(assemble.plan_advisory_resolved(d), set())
+
+    def test_case_variants_in_one_artifact_stay_while_one_is_open(self) -> None:
+        # The §6 parser folds case within an artifact, so the two read as ONE row there.
+        cfg = _cfg(self.tmp)
+        d = self._summary_bundle(cfg, {"findings": 2, "revised": True},
+                                 findings=["Preserve Foo across restarts",
+                                           "Preserve foo across restarts"])
+        self._respond(d, self._ok(1, "Preserve Foo across restarts"),
+                      self._ok(2, "Preserve foo across restarts", "open"))
+        self.assertEqual(assemble.plan_advisory_resolved(d), set())
+        assemble.assemble_summary(d, cfg)
+        self.assertIn("across restarts", self._section6(d))
+
+    def test_a_finding_the_parser_rewrites_voids_the_record(self) -> None:
+        cfg = _cfg(self.tmp)
+        d = self._summary_bundle(cfg, {"findings": 2, "revised": True},
+                                 findings=[self._F1, "-1 must remain a valid sentinel"])
+        shown = [it.text for it in assemble._plan_advisory_items(d)][1]
+        self._respond(d, self._ok(1, self._F1), self._ok(2, shown))
+        self.assertEqual(assemble.plan_advisory_resolved(d), set())
+
+    def test_an_answer_for_a_placeholder_bullet_is_skipped(self) -> None:
+        cfg = _cfg(self.tmp)
+        d = self._summary_bundle(cfg, {"findings": 1, "revised": True}, findings=[self._F1])
+        leaves._plan_advisory_unavailable(d, "other", "it crashed")
+        self._respond(d, self._ok(1, self._F1), self._ok(1, "anything", "open", "other"))
+        self.assertEqual(assemble.plan_advisory_resolved(d), {self._F1})
+
+    def test_a_placeholder_leaf_gets_no_ids(self) -> None:
+        cfg = _cfg(self.tmp)
+        d = self._summary_bundle(cfg, {"findings": 1, "revised": True})
+        leaves._plan_advisory_unavailable(d, "plan-reviewer", "it crashed")
+        self.assertTrue(assemble._plan_advisory_items(d))
+        self.assertEqual(assemble.plan_advisory_finding_ids(d), [])
+
+    def test_a_resolved_finding_is_never_deferred_but_a_ledger_copy_still_shows(self) -> None:
+        # issue_195: an auto-iterate round deferred the plan findings verbatim. A resolved
+        # finding never reaches `collect_needs_human`, so no round defers it any more; a copy
+        # already in a ledger carries no source and still renders — fail closed.
+        cfg = _cfg(self.tmp)
+        d = self._summary_bundle(cfg, {"findings": 2, "revised": True},
+                                 findings=[self._F1, self._F2])
+        self._respond(d, self._ok(1, self._F1))
+        self.assertNotIn(self._F1, [it.text for it in assemble.collect_needs_human(d, cfg)])
+        (d / "deferred-findings.json").write_text(
+            json.dumps({"items": [self._F1, self._F2]}), encoding="utf-8")
+        assemble.assemble_summary(d, cfg)
+        s6 = self._section6(d)
+        self.assertEqual(s6.count(self._F1), 1)
+        self.assertEqual(s6.count(self._F2), 1)
+
+    def test_only_identical_rows_collapse_in_section6(self) -> None:
+        cfg = _cfg(self.tmp)
+        d = self._summary_bundle(cfg, {"findings": 1, "revised": False},
+                                 findings=["the same objection, raised twice"])
+        # One file per row: within one artifact the row parser already folds case (main).
+        for leaf, row in (("adversary", "the same objection, raised twice"),
+                          ("code-review", "The same objection, raised twice"),
+                          ("security-review", "the same objection,  raised twice")):
+            (d / f"check-advisory-{leaf}.md").write_text(f"- NEEDS-HUMAN — {row}\n",
+                                                         encoding="utf-8")
+        assemble.assemble_summary(d, cfg)
+        s6 = self._section6(d)
+        self.assertEqual(s6.count("- [ ] the same objection, raised twice"), 1)
+        self.assertEqual(s6.count("The same objection"), 1)          # case differs: kept
+        self.assertEqual(s6.count("objection,  raised"), 1)          # spacing differs: kept
+
+    def test_a_failed_revision_pass_drops_its_response_record(self) -> None:
+        cfg = _cfg(self.tmp, plan_advisory=[_REVIEWER],
+                   planner=LeafConfig(mode="command", family="claude", interactive=True,
+                                      argv=["claude"]))
+        d = _brief(cfg, "R42")
+
+        def dies(leaf, cwd, prompt, **kw):
+            (d / assemble.PLAN_ADVISORY_RESPONSE).write_text('{"responses": []}',
+                                                             encoding="utf-8")
+            raise RuntimeError("planner died")
+
+        with mock.patch.object(leaves, "_invoke", side_effect=dies), \
+                contextlib.redirect_stderr(io.StringIO()):
+            leaves.run_plan_advisory(d, cfg)
+        self.assertFalse((d / assemble.PLAN_ADVISORY_RESPONSE).exists())
+
+    def test_the_revision_prompt_asks_for_the_response_record(self) -> None:
+        cfg = _cfg(self.tmp)
+        d = _brief(cfg, "P42")
+        prompt = leaves._plan_revision_prompt(cfg, [d])
+        self.assertIn(assemble.PLAN_ADVISORY_RESPONSE, prompt)
+        self.assertIn('"resolved" | "open"', prompt)
+        self.assertIn("<leaf>#<n>", prompt)
+
     def test_decorrelation_note_surfaces_in_section6(self) -> None:
         # #301 review: the same-vendor fallback note must reach §6 — no other summary
         # path reads plan-advisory-*.md, so without the fold the independence lapse

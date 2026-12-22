@@ -458,8 +458,14 @@ def collect_needs_human(d: Path, cfg: Config) -> list[NeedsHumanItem]:
     # folded in again (#603): the iterate-do kept its artifact, so without this it came back
     # unticked every round. Dropped, never rendered `- [x]` — a tick assembly wrote would
     # read as the human's (`signoff.cleared_needs_human`). See `carry_plan_advisory_ticks`.
+    # A finding the planner's revision pass marked RESOLVED by id (#42 —
+    # `plan_advisory_resolved`) is not folded in either: the brief Do built from already
+    # answers it, and its count rides §10. Only an exact, explicit `resolved` on a revised
+    # brief drops one; anything ambiguous, duplicated, unmatched or malformed keeps it here.
     cleared = plan_advisory_cleared(d)
-    items += [it for it in _plan_advisory_items(d) if _norm_text(it.text) not in cleared]
+    resolved = plan_advisory_resolved(d)
+    items += [it for it in _plan_advisory_items(d)
+              if _norm_text(it.text) not in cleared and it.text.strip() not in resolved]
     # The empirical size backstop (#324). HUMAN, never IMPL — the tag and the text
     # together are the mechanism: `autoiterate.eligible()` rebuilds past every other HUMAN
     # item (#409) but STOPS the rebuild loop on a HUMAN item `size_signal.is_size_item`
@@ -497,6 +503,155 @@ def _plan_advisory_items(d: Path) -> list[NeedsHumanItem]:
     for p in sorted(d.glob("plan-advisory-*.md")):
         items += _items_from_artifact(p.read_text(encoding="utf-8"), plan_advisory=True)
     return items
+
+
+# The planner's per-finding answer to the plan review (#42), written on the revision pass
+# (`leaves._plan_revision_prompt`). Under the `plan-advisory-` prefix for the same reason as
+# PLAN_ADVISORY_CLEARED: a plan-advisory re-run unlinks it and an iterate-plan archives it,
+# so it can never outlive the findings it answers. Shape:
+#   {"responses": [{"id": "<leaf>#<n>", "status": "resolved" | "open",
+#                   "text": "<the finding's text, verbatim>"}]}
+PLAN_ADVISORY_RESPONSE = "plan-advisory-response.json"
+
+_NEEDS_HUMAN_BULLET_RE = re.compile(r"^\s*-\s*NEEDS-HUMAN\b")
+# The bullet's own words: what follows `- NEEDS-HUMAN — ` (the dash the prompt asks for).
+_NEEDS_HUMAN_BODY_RE = re.compile(r"^\s*-\s*NEEDS-HUMAN \u2014 (.*)$")
+
+
+def _plan_advisory_artifacts(d: Path):
+    """``(leaf, text, resolvable)`` per plan-advisory artifact. Not resolvable: the
+    decorrelation note and a placeholder (a leaf that never reviewed) — nothing to fix."""
+    for art in sorted(d.glob("plan-advisory-*.md")):
+        leaf = art.name.removeprefix("plan-advisory-").removesuffix(".md")
+        text = art.read_text(encoding="utf-8")
+        yield leaf, text, leaf != "decorrelation" and not leaf_status(text)
+
+
+def plan_advisory_finding_ids(d: Path) -> list[tuple[str, str | None]]:
+    """``[(id, text)]`` for every raw ``- NEEDS-HUMAN`` bullet line of this bundle's
+    resolvable plan-advisory artifacts, in file order, BEFORE any deduplication (#42).
+
+    The id is ``<leaf>#<n>``, ``n`` counting that artifact's bullet lines from 1. The text is
+    the bullet's own words after ``- NEEDS-HUMAN — ``, and only when the §6 text that ONE line
+    yields on its own (``_items_from_artifact``) is exactly those words; otherwise None — a
+    finding over several lines, or one the §6 parser rewrites (a tag or a leading dash
+    stripped), so what §6 shows and what the planner answered could differ."""
+    out: list[tuple[str, str | None]] = []
+    for leaf, text, resolvable in _plan_advisory_artifacts(d):
+        if not resolvable:
+            continue
+        n = 0
+        for line in text.splitlines():
+            if not _NEEDS_HUMAN_BULLET_RE.match(line):
+                continue
+            n += 1
+            items = _items_from_artifact(line, plan_advisory=True)
+            m = _NEEDS_HUMAN_BODY_RE.match(line)
+            body = m.group(1).strip() if m else None
+            exact = len(items) == 1 and body and items[0].text.strip() == body
+            out.append((f"{leaf}#{n}", body if exact else None))
+    return out
+
+
+def _no_dup_keys(pairs: list[tuple[str, object]]) -> dict:
+    """A JSON object, refused (``ValueError``) when a key repeats — ``json`` would keep the
+    last value, so ``{"status": "open", "status": "resolved"}`` would read as resolved."""
+    out: dict = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate key {k!r}")
+        out[k] = v
+    return out
+
+
+def plan_advisory_resolved(d: Path) -> set[str]:
+    """The §6 texts (stripped) of the plan-advisory findings the brief revision resolved (#42).
+
+    Fail closed by construction; any doubt resolves nothing:
+
+    * The record (:data:`PLAN_ADVISORY_RESPONSE`) counts only when the benefit record says
+      the revision pass changed the brief (``revised: true``) and EVERY entry in it is well
+      formed: an object with exactly ``id``, ``status`` and ``text``; a known id
+      (:func:`plan_advisory_finding_ids`), none twice, no JSON key twice; a ``status`` of
+      ``"resolved"`` or ``"open"``; a ``text`` equal — case and all, only surrounding
+      whitespace trimmed — to that id's finding. An entry for a placeholder's or the
+      decorrelation note's bullet is skipped (they can never be resolved); anything else
+      voids the whole record.
+    * The ids must account exactly for what §6 shows: each resolvable artifact's §6 items
+      are its bullets' own words, one for one, in order (:func:`plan_advisory_finding_ids`).
+      A finding over several lines or rewritten by the parser, two bullets the parser
+      merges, a table row — anything the ids do not cover exactly voids it.
+    * A text is returned only when every raw finding carrying it has a ``resolved`` entry
+      and no other plan finding — open, unanswered, a placeholder's — reads the same once
+      case and whitespace are folded (the §6 parser merges those, so dropping one would
+      drop the other).
+    """
+    p = d / PLAN_ADVISORY_RESPONSE
+    benefit = _plan_advisory_benefit(d)
+    if not p.exists() or not benefit or benefit.get("revised") is not True:
+        return set()
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"), object_pairs_hook=_no_dup_keys)
+    except (ValueError, OSError):
+        return set()
+    rows = data.get("responses") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        return set()
+    findings = plan_advisory_finding_ids(d)
+    by_id = dict(findings)
+    if any(t is None for t in by_id.values()):
+        return set()
+    standing: set[str] = set()                 # _norm_text of every text that must stay
+    skip: set[str] = set()                     # leaves whose ids are ignored
+    for leaf, text, resolvable in _plan_advisory_artifacts(d):
+        items = [it.text.strip() for it in _items_from_artifact(text, plan_advisory=True)]
+        if not resolvable:
+            skip.add(leaf)
+            standing |= {_norm_text(t) for t in items}
+        elif (items != [t for fid, t in findings if fid.startswith(f"{leaf}#")]
+              or sum("NEEDS-HUMAN" in ln for ln in text.splitlines())
+              != sum(bool(_NEEDS_HUMAN_BULLET_RE.match(ln)) for ln in text.splitlines())):
+            # §6 must show this artifact's bullets one for one, in order, unchanged: a
+            # merged pair (the parser folds case), a table row or any other extra item
+            # is a finding no id covers — and so is any NEEDS-HUMAN outside a bullet line,
+            # which the parser may have merged into a bullet's row before we see it.
+            return set()
+    status: dict[str, str] = {}
+    for row in rows:
+        if not (isinstance(row, dict) and set(row) == {"id", "status", "text"}):
+            return set()
+        fid, st, text = row["id"], row["status"], row["text"]
+        if isinstance(fid, str) and fid.rpartition("#")[0] in skip:
+            continue
+        if (not isinstance(fid, str) or fid in status or fid not in by_id
+                or st not in ("resolved", "open") or not isinstance(text, str)
+                or text.strip() != by_id[fid]):
+            return set()
+        status[fid] = st
+    standing |= {_norm_text(t) for fid, t in findings if status.get(fid) != "resolved"}
+    return {t for fid, t in findings
+            if status.get(fid) == "resolved" and _norm_text(t) not in standing}
+
+
+def plan_advisory_resolved_count(d: Path) -> int:
+    """How many distinct plan-advisory findings the revision resolved (#42), for §10."""
+    resolved = plan_advisory_resolved(d)
+    return len({it.text.strip() for it in _plan_advisory_items(d)} & resolved)
+
+
+def _dedup_rows(texts: list[str]) -> list[str]:
+    """§6 rows, each text once, first copy and order kept (#42). Only rows whose texts are
+    identical — leading/trailing whitespace aside — collapse: never by case or wording, so
+    two different findings can never share one checkbox. It renders §6; it never decides
+    whether a finding is resolved."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for t in texts:
+        if t.strip() in seen:
+            continue
+        seen.add(t.strip())
+        out.append(t)
+    return out
 
 
 def _read_plan_advisory_cleared(d: Path) -> list[str]:
@@ -591,7 +746,8 @@ def assemble_summary(d: Path, cfg: Config) -> None:
     # declared dependency with no registered doctor row (#263) — all become `- [ ]` items
     # the C6 guard makes the human clear before accept. `collect_needs_human` is the single
     # source (it also tags each item IMPL/HUMAN for the auto-iterate decision, #264).
-    needs_human = [it.text for it in collect_needs_human(d, cfg)]
+    # One row per finding (#42): two sources raising the same text render it once.
+    needs_human = _dedup_rows([it.text for it in collect_needs_human(d, cfg)])
     # …plus every HUMAN finding an auto-iterate round deferred (#409), which lives only in
     # the ledger once its round's SUMMARY is archived.
     needs_human += _deferred_needs_human(d, needs_human)
@@ -684,6 +840,9 @@ def _deferred_needs_human(d: Path, fresh: list[str]) -> list[str]:
         return [autoiterate.UNREADABLE_LEDGER_ITEM]
     # A plan-advisory finding the human cleared (#603) is not brought back by its ledger copy
     # either: plan findings are HUMAN, so an auto-iterate round may have deferred one.
+    # One the brief revision resolved (#42) is NOT subtracted here: it never reaches
+    # `collect_needs_human`, so no round defers it, and a ledger entry carries no source —
+    # the same text deferred from a Check reviewer must still come back.
     seen = {autoiterate._norm(t) for t in fresh} | plan_advisory_cleared(d)
     out: list[str] = []
     for text in ledger:
@@ -702,6 +861,12 @@ def _plan_advisory_act_lines(d: Path) -> list[str]:
         return []
     counts = (f"{benefit.get('findings', 0)} finding(s); brief revised: "
               f"{'yes' if benefit.get('revised') else 'no'}")
+    resolved = plan_advisory_resolved_count(d)
+    if resolved:
+        # #42: the findings the revision answered are kept out of §6; this is where they
+        # are counted, with the record that names them.
+        counts += (f"; {resolved} resolved by the revision, not in §6 "
+                   f"({PLAN_ADVISORY_RESPONSE})")
     missing = benefit.get("not_completed")
     if benefit.get("completed") is False and isinstance(missing, dict) and missing:
         # #526: a review that never completed must not read as "ran, found nothing" — its

@@ -10482,7 +10482,20 @@ def _plan_revision_prompt(cfg: Config, bundles: list[Path]) -> str:
         "against the brief(s) below. For each bundle: read its plan-advisory-*.md, then "
         "either revise brief.md in place to address a finding, or append a short "
         "`Plan-review response:` line under the brief stating why the brief stands. "
-        "Keep the parsed `- **Label:** value` field shape. One pass, no new bundles.\n"
+        "Keep the parsed `- **Label:** value` field shape. One pass, no new bundles. "
+        # #42: the per-finding answer, by id, that keeps a finding the revision already
+        # fixed out of Check's §6 (`assemble.plan_advisory_resolved`). Fail closed: a
+        # finding with no exact `resolved` entry stays a §6 item.
+        "Then, in each bundle dir, write plan-advisory-response.json: "
+        '{"responses": [{"id": "<leaf>#<n>", "status": "resolved" | "open", '
+        '"text": "<the finding, verbatim>"}]} — one entry per `- NEEDS-HUMAN` bullet line '
+        "of each plan-advisory-<leaf>.md that holds a review (skip a file that only says "
+        "its leaf did not run), <n> counting that file's bullet lines from 1, "
+        "and `text` copied exactly from after the `- NEEDS-HUMAN — ` prefix. Mark a "
+        "finding `resolved` ONLY when your revision of brief.md fixed what it raises; "
+        "mark it `open` when the brief stands against it, when you only partly addressed "
+        "it, or when you are unsure. A `resolved` finding is kept out of the human's "
+        "sign-off checklist, so never use it for a disagreement.\n"
         + per_bundle
     )
 
@@ -10560,6 +10573,10 @@ def run_plan_advisory_batch(cfg: Config, bundles: list[Path]) -> None:
             _invoke(cfg.planner, cfg.root, _plan_revision_prompt(cfg, with_findings), cfg=cfg,
                     extra_argv=_bundle_grant(with_findings, cfg, cfg.profile(cfg.planner)))
         except Exception as exc:  # noqa: BLE001 — advisory: never crash the Plan beat
+            # #42: a pass that failed vouches for nothing — whatever per-finding answers it
+            # got as far as writing are dropped, so every finding stays open in §6.
+            for d in with_findings:
+                (d / assemble.PLAN_ADVISORY_RESPONSE).unlink(missing_ok=True)
             print(f"leaves: plan-advisory revision pass failed ({type(exc).__name__}: "
                   f"{exc}); briefs left as authored — findings stay open in §6",
                   file=sys.stderr)
