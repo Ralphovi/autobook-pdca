@@ -658,7 +658,9 @@ def _existing_pr(pr_list_cmd: list[str], branch: str, owner: str) -> str:
     The command filters by the bare ``--head <branch> --state open`` (gh does not support
     the ``owner:branch`` form there, #58), so the fork owner is disambiguated HERE: match
     both ``headRefName == branch`` and ``headRepositoryOwner.login == owner`` so a
-    same-named branch on a different fork can't loose-match. ``""`` on no PR / gh error /
+    same-named branch on a different fork can't loose-match. The owner is compared as
+    :func:`_same_owner` compares it (GitHub logins are case-insensitive); the branch name is
+    not. ``""`` on no PR / gh error /
     unparseable output — the caller fails loudly rather than pushing."""
     r = subprocess.run(pr_list_cmd, capture_output=True, text=True)
     if r.returncode != 0:
@@ -670,9 +672,18 @@ def _existing_pr(pr_list_cmd: list[str], branch: str, owner: str) -> str:
         return ""
     for pr in prs:
         if (pr.get("headRefName") == branch
-                and (pr.get("headRepositoryOwner") or {}).get("login") == owner):
+                and _same_owner((pr.get("headRepositoryOwner") or {}).get("login"), owner)):
             return pr.get("url", "")
     return ""
+
+
+def _same_owner(login: object, owner: str) -> bool:
+    """Whether the ``login`` ``gh`` returned names the GitHub account ``owner`` (read off the
+    remote's URL by :func:`_fork_owner`). GitHub logins are case-insensitive, and a remote URL
+    may spell one in another case than GitHub returns it, so both are casefolded. Branch and
+    base names are case-sensitive refs and are compared exactly by the callers. A non-string
+    or empty ``login`` matches nothing."""
+    return isinstance(login, str) and bool(login) and login.casefold() == owner.casefold()
 
 
 #: The row cap of none mode's open-PR lookup (#928, :func:`_one_open_pr`): a list this long
@@ -689,9 +700,9 @@ def _one_open_pr(repo_spec: str, branch: str, owner: str, base: str) -> str:
 
     One ``gh pr list --head <branch> --state open``: the bare branch name, as
     :func:`_publish_stacked` asks (``gh`` matches no ``owner:branch`` there, #58), so the owner
-    is checked here, as :func:`_existing_pr` checks it, and so is the base, which that one
-    does not check. A URL only when exactly one row has that head name, owner and base, and
-    its ``url`` is a non-empty string, in a list shorter than its ``--limit`` (one that long
+    is checked here, as :func:`_existing_pr` checks it (case-insensitively, :func:`_same_owner`),
+    and so is the base, which that one does not check. A URL only when exactly one row has
+    that head name, owner and base, and its ``url`` is a non-empty string, in a list shorter than its ``--limit`` (one that long
     may be cut short). Anything else is "": no such row or two of them, output of another
     shape or that does not parse, a ``gh`` that exits non-zero (its stderr printed, as
     :func:`_existing_pr` prints it) or raises (the exception printed). The caller then records
@@ -719,7 +730,7 @@ def _one_open_pr(repo_spec: str, branch: str, owner: str, base: str) -> str:
     hits = [row for row in rows
             if row["headRefName"] == branch and row["baseRefName"] == base
             and isinstance(row["headRepositoryOwner"], dict)
-            and row["headRepositoryOwner"].get("login") == owner]
+            and _same_owner(row["headRepositoryOwner"].get("login"), owner)]
     url = hits[0]["url"] if len(hits) == 1 else ""
     return url if isinstance(url, str) and url.strip() else ""
 
