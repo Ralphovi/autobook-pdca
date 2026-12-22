@@ -40,9 +40,9 @@ class ThreatModelTouch(unittest.TestCase):
         self.assertIn("no security-relevant path", r.stdout)
 
     def test_security_change_without_threat_model_is_unverifiable(self) -> None:
-        r = self._run(["src/autobook/applier/write.py", "tests/test_applier.py"])
+        r = self._run(["src/autobook/book/applier.py", "tests/book/test_applier.py"])
         self.assertEqual(r.returncode, 77, r.stdout)
-        self.assertIn("src/autobook/applier/write.py", r.stdout)
+        self.assertIn("src/autobook/book/applier.py", r.stdout)
 
     def test_hard_rules_change_counts_as_security_relevant(self) -> None:
         r = self._run(["AGENTS.md"])
