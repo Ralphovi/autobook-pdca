@@ -424,8 +424,18 @@ def _plus_path(raw: bytes, *, git: bool) -> str | None:
     tab-separated timestamp cut; ``None`` for ``/dev/null`` (a deletion adds nothing). The
     conventional ``b/`` prefix is dropped; under a ``diff --git`` header the shared parser
     could not read (``git``), so are Git's mnemonic prefixes — only there, so a plain
-    diff's real ``c/…`` path is never altered."""
+    diff's real ``c/…`` path is never altered.
+
+    A C-quoted path (``"w/src/caf\\303\\251.py"``, written by Git — and GNU diff — for
+    a name with non-ASCII or special bytes) is decoded by ``waves._unquote_c``, the
+    reader of the ``diff --git`` header, BEFORE the prefix is dropped; left quoted, no
+    glob would match it and the file's additions would silently not count. Malformed
+    quoting (or anything after the closing quote) is kept as written, as before."""
     path = raw[4:].decode("utf-8", errors="replace").rstrip("\r").split("\t", 1)[0]
+    if path.startswith('"'):
+        unquoted = waves._unquote_c(path)
+        if unquoted is not None and not unquoted[1].strip():
+            path = unquoted[0]
     if path == "/dev/null":
         return None
     for prefix in (_GIT_DEST_PREFIXES if git else ("b/",)):
