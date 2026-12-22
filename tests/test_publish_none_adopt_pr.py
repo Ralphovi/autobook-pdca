@@ -425,6 +425,24 @@ class NoneModeAdoptsTheOpenPr(unittest.TestCase):
         self.assertEqual(self._publish("B4"), 1, self.err)
         self._assert_no_pr(d, _GRAPHQL)
 
+    def test_b5_the_owner_is_matched_whatever_its_case_the_branch_is_not(self):
+        # GitHub logins are case-insensitive: origin's URL may spell the owner in another case
+        # than `headRepositoryOwner.login` (issue #47). That row is the PR; one whose branch
+        # name differs in case only is another ref, so is not.
+        other_case = self.owner.swapcase()
+        self.assertNotEqual(other_case, self.owner)
+        d, old = self._rebuilt("B5")
+        self._answer([self._row("fix/B5-fix", owner=other_case, url=old["pr_url"])])
+        self.assertEqual(self._publish("B5"), 0, self.err)
+        self._assert_adopted(d, old["pr_url"], "already exists")
+
+    def test_b6_a_branch_that_differs_in_case_only_is_not_recorded(self):
+        d = self._accepted("B6")
+        self._answer([self._row("fix/b6-fix", owner=self.owner.swapcase())])
+        self.create_err = _GRAPHQL
+        self.assertEqual(self._publish("B6"), 1, self.err)
+        self._assert_no_pr(d, _GRAPHQL)
+
     # -- (c) any other answer; (c2) a list that may be cut short ---------------------------
 
     def test_c_no_row_two_rows_a_bad_url_another_shape_or_no_json_is_no_pr(self):
