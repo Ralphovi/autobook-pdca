@@ -17,6 +17,7 @@ from typing import NamedTuple
 
 from . import brief, doctor, size_signal, state
 from .config import Config
+from . import gates as gates_mod
 from .gates import canonical_elements
 
 # The two kinds of §6 item (issue #264).
@@ -639,8 +640,7 @@ def assemble_summary(d: Path, cfg: Config) -> None:
             _needs_human_block(needs_human),
             "",
             "## 7. Proven / not proven",
-            f"- Proven by which oracle: gates overall = {gates['overall']} (stub oracles).",
-            "- Unproven / needs manual run: anything flagged in §6.",
+            *_proven_lines(gates),
             "",
             "## 8. Ready-to-ship attachments",
             "- patch.diff",
@@ -714,6 +714,29 @@ def _plan_advisory_act_lines(d: Path) -> list[str]:
         return [f"- Plan advisory NOT completed ({statuses}): {why}. Its counts ({counts}) "
                 "say nothing about the brief (plan-advisory-*.md)"]
     return [f"- Plan advisory: {counts} (plan-advisory-*.md)"]
+
+
+def _proven_lines(gates: dict) -> list[str]:
+    """§7: what the gates proved, and what they did not (#41).
+
+    "Proven by" names only the GATING rows that passed, each with its oracle (a stub row's
+    oracle says ``(stub)`` itself, so nothing claims stub oracles in command mode). Every
+    other gating row — ``unverifiable``, ``deferred`` or ``fail`` — is listed under
+    "Unproven", so a bundle whose only test-bearing gate reached no verdict never reads as
+    proven. With no such row the "Unproven" line is the plain §6 pointer it always was.
+    """
+    gating = [r for r in gates["rows"] if r.get("gating")]
+    proven = [f"{gates_mod.row_name(r)} ({r['oracle']})" for r in gating
+              if r.get("result") == "pass"]
+    unproven = [f"{gates_mod.row_name(r)} ({r.get('result')})" for r in gating
+                if r.get("result") != "pass"]
+    return [
+        f"- Proven by which oracle: gates overall = {gates['overall']}; "
+        + (f"passed: {', '.join(proven)}." if proven else "no gating row passed."),
+        "- Unproven / needs manual run: "
+        + (f"{', '.join(unproven)}; and anything flagged in §6." if unproven
+           else "anything flagged in §6."),
+    ]
 
 
 def _gate_lines(gates: dict, *, prefix: str) -> str:
