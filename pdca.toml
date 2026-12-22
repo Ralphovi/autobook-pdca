@@ -438,14 +438,20 @@ cmd = "command -v mmdc"
 hint = "npm install -g @mermaid-js/mermaid-cli — it drives a headless Chrome/Chromium; with a system browser set PUPPETEER_SKIP_DOWNLOAD=1 at install and pass `-p` a puppeteer config naming its executablePath"
 level = "WARN"
 
-# C4-verify runs on .venv's interpreter (3.14). A defect that only shows on Python <= 3.13
-# (3.14 caches tuple hashes) can go red only in a test that runs an older interpreter in a
-# subprocess (Ralphovi/autobook#171). Only bundles that name it need it.
+# A defect that only shows on Python <= 3.13 (3.14 caches tuple hashes) can go red only in
+# a test that runs an older interpreter in a subprocess (Ralphovi/autobook#171). The test
+# (Ralphovi/autobook tests/test_ofx.py, _python_that_does_not_keep_a_tuple_s_hash) uses
+# sys.executable when that is <= 3.13, else the FIRST of python3.13, python3.12, python3.11
+# on PATH. C4-verify runs pytest on .venv's interpreter (3.14), so sys.executable never
+# counts here: the row probes the same PATH list in the same order, and passes iff the
+# interpreter the test would pick reports a version <= 3.13. The id stays "python3.13":
+# the test's skip reason and issue_171's brief name the row by it. Only bundles that name
+# it need it.
 [[doctor.checks]]
 group = "autobook pdca"
 id = "python3.13"
-cmd = "command -v python3.13 >/dev/null 2>&1"
-hint = "uv python install 3.13 (puts python3.13 in ~/.local/bin), or a distro python3.13 — a test of a <=3.13-only defect skips without it and its red leg is never measured"
+cmd = '''for p in python3.13 python3.12 python3.11; do if command -v "$p" >/dev/null 2>&1; then exec "$p" -I -c 'import sys; sys.exit(sys.version_info >= (3, 14))' >/dev/null 2>&1; fi; done; exit 1'''
+hint = "uv python install 3.13 (puts python3.13 in ~/.local/bin), or any python3.13 / python3.12 / python3.11 on PATH — a test of a <=3.13-only defect skips without one and its red leg is never measured"
 level = "WARN"
 
 # ---------------------------------------------------------------------------
