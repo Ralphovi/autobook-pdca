@@ -234,9 +234,10 @@ argv = ["claude", "-p", "--agent", "sizer", "--permission-mode", "auto", "--tool
 
 # Check reviewer stays on codex: the only cross-vendor read on the builder's evidence.
 # Effort pinned high (an under-reasoning reviewer rubber-stamps). --skip-git-repo-check
-# because its cwd is a non-git sandbox. approval_policy="never": headless `codex exec`
-# rejects any approval request by aborting the whole run, so one escalated command cost
-# issue_171 its review (Act 2026-12-21); with "never" that command fails inside the review.
+# because its cwd is a non-git sandbox. approval_policy="never" is a precaution: headless
+# `codex exec` would abort the whole run on an approval request; with "never" such a
+# command fails inside the review. It also removes the startup approval warning. The cause
+# of issue_171's reviewer exit 1 is unconfirmed (Act 2026-12-21, corrected in #55).
 [leaves.reviewer]
 mode = "command"
 family = "codex"
