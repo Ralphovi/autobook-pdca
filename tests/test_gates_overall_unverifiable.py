@@ -145,7 +145,10 @@ class Rollup(_Tmp):
                                  name="issue_x", write_to=self.tmp)
         md = (self.tmp / "check-gates.md").read_text(encoding="utf-8")
         self.assertEqual(md.splitlines()[:3],
-                         ["# Check gates — issue_x", "", "**Overall (gating): unverifiable**"])
+                         ["# Check gates — issue_x", "",
+                          # #41: the headline also names the row that reached no verdict.
+                          "**Overall (gating): unverifiable** "
+                          "(1 gating row unverifiable: C4-row)"])
         self.assertEqual(gates.render_md(result), md)
         frozen = json.loads((self.tmp / "check-gates.json").read_text(encoding="utf-8"))
         self.assertEqual(frozen["overall"], "unverifiable")

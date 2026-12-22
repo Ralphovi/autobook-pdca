@@ -1014,13 +1014,37 @@ def _assemble_matrix(configured: list[dict], *, stub: bool) -> list[dict]:
     return rows
 
 
+def row_name(row: dict) -> str:
+    """A gate row's short name for prose: its rule id, else its check label, on one line
+    (it lands in a Markdown headline / bullet that must not grow a heading)."""
+    return " ".join(str(row.get("rule_id") or row.get("check") or "?").split())
+
+
+def _headline_note(rows: list[dict]) -> str:
+    """The gating rows that reached no verdict here, named after the headline (#41).
+
+    ``overall`` keeps its three values (``_finalize``), and every reader of it is unchanged;
+    this only stops the headline reading as a clean green when a gating row is
+    ``unverifiable`` or ``deferred`` (a deferred row does not count toward ``overall``, so
+    without the note a bundle whose only verdict-bearing gate was deferred headlines
+    ``pass``). Empty when every gating row reached a verdict, so that headline is unchanged.
+    """
+    parts = []
+    for res in ("unverifiable", "deferred"):
+        names = [row_name(r) for r in rows if r.get("gating") and r.get("result") == res]
+        if names:
+            noun = "row" if len(names) == 1 else "rows"
+            parts.append(f"{len(names)} gating {noun} {res}: {', '.join(names)}")
+    return f" ({'; '.join(parts)})" if parts else ""
+
+
 def render_md(result: dict) -> str:
     """Render the validation output as the Check 5/5/1 — Correctness, Conformance,
     Validation — so every element of the matrix is visible (docs 04)."""
     lines = [
         f"# Check gates — {result['issue_dir']}",
         "",
-        f"**Overall (gating): {result['overall']}**",
+        f"**Overall (gating): {result['overall']}**{_headline_note(result['rows'])}",
         "",
         "The Check 5/5/1: 5 correctness · 5 conformance · 1 validation.",
     ]
