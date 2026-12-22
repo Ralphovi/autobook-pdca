@@ -18,10 +18,9 @@
 # A cycle never mutates the human's checkout: with isolation on, (1) is a
 # throwaway worktree; only an explicit isolation-off run touches ../autobook.
 #
-# NOTE ON THE APPLIER: `nox -s applier` is deliberately NOT reachable as a gate.
-# It holds Autobook's GnuCash-era tests, kept only for the one-off conversion of a
-# GnuCash book (B1, proposal 0005 §14); a real book is opened only by a human,
-# attended — never by a driver. Ledger (Beancount) tests are part of `gate` itself.
+# Only `gate` is wired. Ledger (Beancount) tests are part of it; the paperless tests
+# (`nox -s live`, marker `live_paperless`) are not a gate here — C4-verify runs a
+# bundle's own paperless tests in the test environment (engine/scripts/run-verify.sh).
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

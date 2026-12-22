@@ -184,10 +184,9 @@ Autobook's own written rules. No external canon is claimed for any of them; the 
 is the rule itself, and for C1 and C17 a gate.
 
 - **C1 `[GATED]` — The ledger-package boundary.** Only the ledger package imports
-  `beancount`; nothing imports `ofxstatement`; nothing imports `gnucash` except the export
-  half of the one-off conversion; nothing outside the ledger package parses ledger text;
-  everything else reaches the ledger through the typed contracts (`corpus`, `coa`,
-  `existing`, `apply-in`, `apply-out`). *Rationale:* it keeps input, pipeline and staging
+  `beancount`; nothing imports `ofxstatement` or `gnucash`; nothing outside the ledger
+  package parses ledger text; everything else reaches the ledger through the typed
+  contracts (`corpus`, `coa`, `existing`, `apply-in`, `apply-out`). *Rationale:* it keeps input, pipeline and staging
   testable against fixtures with no ledger on disk, and every rule about writing in one
   place. *Mechanically enforced* by ruff `flake8-tidy-imports.banned-api` (`gnucash`,
   `ofxstatement`) and the AST test `tests/test_import_boundary.py` (`beancount`), both in
@@ -321,8 +320,8 @@ is the rule itself, and for C1 and C17 a gate.
   *Source:* AGENTS.md §*The ledger-package boundary is load-bearing*; proposal 0005 §3,
   §4.
 - **C21 — Unattended runs touch only synthetic ledgers.** CI and the PDCA driver run
-  ledger, conversion and paperless tests only against ledgers and books the tests build;
-  a real ledger or GnuCash book is opened only by a human, attended. *Source:* AGENTS.md
+  ledger and paperless tests only against ledgers the tests build and the documents
+  `testenv/seed/` creates; a real ledger is opened only by a human, attended. *Source:* AGENTS.md
   §*Required PR gates* (*Unattended runs only touch synthetic ledgers*).
 
 ## 6. Category → invariant mapping (the active layer) — **project-provided**

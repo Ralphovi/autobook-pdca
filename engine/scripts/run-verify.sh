@@ -32,11 +32,10 @@
 # Autobook adds its repo config (pyproject.toml, noxfile.py, typos.toml, editor and
 # agent files) to that set: reverting it can't change what a test sees.
 #
-# Applier (GnuCash-era conversion) tests and tests that need a live paperless-ngx never
-# run on the host (`-m "not applier and not live_paperless"`, valid even where the
-# target no longer registers one of them — see HOST_SEL below), mirroring Autobook's own
-# gate; they run in the test environment below, or not at all. Ledger (Beancount) tests
-# need neither and run on the host like any other test.
+# Tests that need a live paperless-ngx never run on the host (`-m "not live_paperless"`,
+# valid even where the target does not register the marker — see HOST_SEL below),
+# mirroring Autobook's own gate; they run in the test environment below, or not at all.
+# Ledger (Beancount) tests need no container and run on the host like any other test.
 # ---------------------------------------------------------------------------------
 # The published C4 contract, verbatim from the template skeleton (pdca-harness v0.59.0).
 # tests/test_verify_red_leg.py and tests/test_verify_base.py still assert this wording is
@@ -172,25 +171,25 @@ trap 'rm -f "$REPORT" "$REPORT2"' EXIT
 RAN=0 FAILED=0 ERRORS=0 COLLECT=0
 
 # The host leg's fixed selector stays valid under the target's --strict-markers even when
-# the target no longer registers one of the markers (Autobook dropped `applier`, 2d0c81d;
-# autobook-pdca#40): the pdca_offhost_markers plugin registers both. The test-environment
-# leg drops --strict-markers instead, so a marker the target lacks selects nothing there.
-HOST_SEL=(-p pdca_offhost_markers -m "not applier and not live_paperless")
+# the target does not register the marker (autobook-pdca#40): the pdca_offhost_markers
+# plugin registers it. The test-environment leg drops --strict-markers instead, so a
+# marker the target lacks selects nothing there.
+HOST_SEL=(-p pdca_offhost_markers -m "not live_paperless")
 PLUGIN_PATH="$ENGINE/lib"
 
-# GnuCash-era (`applier`) and paperless tests (autobook-pdca#7). They run in Autobook's throwaway
-# test environment (the worktree's testenv/: GnuCash bindings, PostgreSQL, paperless-ngx;
-# synthetic data only, no outbound network) — and only when the bundle's tests use those
-# markers, so a pipeline-only cycle never starts Docker. One compose project per lane;
+# Paperless tests (autobook-pdca#7, #39). They run in Autobook's throwaway test
+# environment (the worktree's testenv/: paperless-ngx; synthetic data only, no outbound
+# network) — and only when the bundle's tests use the `live_paperless` marker, so a
+# pipeline-only cycle never starts Docker. One compose project per lane;
 # the worktree is mounted read-only, so the red leg's revert is visible inside at once.
 # No Docker, or no testenv/ in the worktree: the container leg is skipped, and a bundle
 # whose only tests need it runs 0 tests — UNVERIFIABLE, never a verdict.
 TESTENV=0
 TESTENV_PROJECT="autobook-pdca-l${PDCA_LANE:-0}"
 TESTENV_COMPOSE=(docker compose -f "$WT/testenv/compose.yaml" -p "$TESTENV_PROJECT")
-if (cd "$WT" && grep -qE '\b(applier|live_paperless)\b' "${TESTS[@]}" 2>/dev/null); then
+if (cd "$WT" && grep -qE '\blive_paperless\b' "${TESTS[@]}" 2>/dev/null); then
   if [ -x "$WT/testenv/run" ] && command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
-    echo "== test environment: starting $TESTENV_PROJECT (book-process / paperless tests)"
+    echo "== test environment: starting $TESTENV_PROJECT (paperless tests)"
     tlog="$(mktemp)"
     if AUTOBOOK_SRC="$WT" AUTOBOOK_TESTENV_PROJECT="$TESTENV_PROJECT" "$WT/testenv/run" up >"$tlog" 2>&1; then
       TESTENV=1
@@ -201,7 +200,7 @@ if (cd "$WT" && grep -qE '\b(applier|live_paperless)\b' "${TESTS[@]}" 2>/dev/nul
     fi
     rm -f "$tlog"
   else
-    echo "   (bundle has book-process / paperless tests, but no Docker or no testenv/ in the worktree: they are not run)"
+    echo "   (bundle has paperless tests, but no Docker or no testenv/ in the worktree: they are not run)"
   fi
 fi
 
@@ -220,7 +219,7 @@ run_tests() {
   echo "   (host: pytest exit $rc; ran $RAN, failed $FAILED, setup errors $ERRORS, import/collection errors $COLLECT)"
   if [ "$TESTENV" -eq 1 ]; then
     AUTOBOOK_SRC="$WT" "${TESTENV_COMPOSE[@]}" exec -T book python3 -m pytest -p no:cacheprovider -q \
-      -o addopts="-ra" -m "applier or live_paperless" \
+      -o addopts="-ra" -m "live_paperless" \
       --junitxml=/tmp/pdca-c4.xml "${TESTS[@]}" 2>&1 || crc=$?
     AUTOBOOK_SRC="$WT" "${TESTENV_COMPOSE[@]}" exec -T book cat /tmp/pdca-c4.xml >"$REPORT2" 2>/dev/null || true
     read -r r2 f2 e2 c2 < <("$PY" "$ENGINE/lib/junit_count.py" "$REPORT2")
@@ -242,7 +241,7 @@ GREEN_RC=0
 run_tests || GREEN_RC=$?
 
 if [ "$RAN" -eq 0 ] && [ "$COLLECT" -eq 0 ] && [ "$ERRORS" -eq 0 ]; then
-  echo "PDCA-UNVERIFIABLE: 0 tests ran with the fix applied (pytest exit $GREEN_RC), so the green leg asserted nothing — the test is skipped, deselected (off-host tests always are), or the file has no test"
+  echo "PDCA-UNVERIFIABLE: 0 tests ran with the fix applied (pytest exit $GREEN_RC), so the green leg asserted nothing — the test is skipped, deselected (on the host, live_paperless tests always are), or the file has no test"
   exit 77
 fi
 if [ "$GREEN_RC" -ne 0 ]; then

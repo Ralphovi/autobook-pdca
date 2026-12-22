@@ -28,10 +28,10 @@
 >
 > **Naming.** The **ledger package** (`src/autobook/book/`) is the only code that
 > imports `beancount`: the **reader** (loads the ledger, never writes) and the **writer**
-> (appends to the owned file, reads back, asserts, undoes; build step 5). The GnuCash-era
-> **`applier`** nox session and pytest marker remain only for the one-off conversion of
-> a GnuCash book (B1, proposal 0005 §14) and go with it; nothing new is built there
-> except the conversion's export half.
+> (appends to the owned file, reads back, asserts, undoes; build step 5). Autobook
+> dropped the one-off book conversion (B1) with Ralphovi/autobook#223, and with it the
+> conversion-era nox session, pytest marker and test image; C4-verify no longer names
+> them (autobook-pdca#39).
 
 ## 1. Tracker integration
 - **System / URL:** GitHub Issues — https://github.com/Ralphovi/autobook/issues.
@@ -52,9 +52,8 @@
   host. `tests/ledger/test_fava.py` starts with `pytest.importorskip("fava")`: Fava is a
   test-only tool the nox test sessions install, so C4-verify on the host skips it
   (reported as a skip, never as a run) and the gate runs it.
-- **GnuCash-era and paperless tests run in Autobook's test environment.** When a
-  bundle's tests use the `applier` (conversion) or `live_paperless` marker, C4-verify
-  starts the worktree's `testenv/` (GnuCash 5.14 bindings, PostgreSQL, paperless-ngx
+- **Paperless tests run in Autobook's test environment.** When a bundle's tests use
+  the `live_paperless` marker, C4-verify starts the worktree's `testenv/` (paperless-ngx
   3.3.0; synthetic data only, no outbound network; one compose project per lane,
   `autobook-pdca-l<lane>`) and runs them there for both legs, so those cycles get a
   real red→green. Without Docker or `testenv/` they do not run and the bundle is
@@ -69,8 +68,7 @@
   `testenv` workflow this way). Autobook's `AGENTS.md` lists the four places its tests
   run and how each gets the dependencies; a brief that adds one says how it reaches each.
   **Real data never enters PDCA:** the backtest on the user's history, the D2
-  linkage run, the GnuCash conversion (B1, #102) and anything that opens a real ledger
-  or a real GnuCash book stay human-run, outside the cycle (the `human-run` label marks
+  linkage run and anything that opens a real ledger stay human-run, outside the cycle (the `human-run` label marks
   the issues whose milestone closes on such a run).
 - **Per-release field updated on a fix:** none. Autobook is pre-release and has no
   version field to maintain; the closed-by-PR link records the fix. Revisit at the
@@ -114,9 +112,10 @@
   Autobook's `AGENTS.md`, not a preference.
 - **Reproduction runner(s) + commands:** `./engine/scripts/run-verify.sh` — `pytest`
   on the bundle's named test files with the worktree's `src/` on `PYTHONPATH` and
-  `-m "not applier and not live_paperless"`. The engine's `pdca_offhost_markers` pytest
-  plugin registers both markers, so the expression stays valid under the target's
-  `--strict-markers` after Autobook dropped `applier`. Wired as `C4-verify`, below.
+  `-m "not live_paperless"`. The engine's `pdca_offhost_markers` pytest plugin
+  registers that marker, so the expression stays valid under the target's
+  `--strict-markers` whatever the target declares (autobook-pdca#40). Wired as
+  `C4-verify`, below.
 - **Verification runner (test suite):** `./engine/nox.sh gate` (delegates to
   `nox -s gate` in the target tree). Wired as `C4-ci`, below.
 - **Platform variants:** none. Linux-first: the writer replaces the owned file with
@@ -128,12 +127,10 @@
   green with them applied. A leg in which no test ran is unverifiable, never a pass;
   see §4.
 
-**Not reachable as a gate: `nox -s applier`.** It holds the GnuCash-era tests, kept
-only for the conversion (B1) and run in the test environment's GnuCash image; a real
-GnuCash book is opened only by a human, attended. The driver never invokes a session
-that exists to open a book. `engine/nox.sh` documents this at the point of delegation.
-Ledger tests need no such exclusion: they are in `nox -s gate` and build their own
-synthetic ledgers.
+**Only `nox -s gate` is a gate.** `nox -s live` (the `live_paperless` tests) is not
+wired; C4-verify runs a bundle's own paperless tests in the test environment instead.
+Ledger tests need no exclusion: they are in `nox -s gate` and build their own synthetic
+ledgers. `engine/nox.sh` documents this at the point of delegation.
 
 ## 4. Conformance ruleset (answers the validation-tooling matrix for this repo)
 For each tier: the **written ruleset** it consumes, its **home**, and the
@@ -165,9 +162,9 @@ unwired because Autobook has no implementation, so most early bundles add new mo
 and have nothing to revert to. This version handles that case: when the reverted test
 can't even import, it reports **unverifiable** (§6, non-gating) instead of failing,
 and the human decides at sign-off. It runs in the driver's per-cycle worktree
-(`$PDCA_WORKTREE`), never in `../autobook`. Applier tests are deselected, so a bundle
-whose only test is an applier test is unverifiable too: `nox -s applier` stays a
-human-run step.
+(`$PDCA_WORKTREE`), never in `../autobook`. `live_paperless` tests are deselected on
+the host, so a bundle whose only test is a paperless test is unverifiable when Docker
+or `testenv/` is missing.
 
 **Advisory reviewers.** Every bundle gets the `adversary` and the `security-review`
 leaf (Check), and every brief gets the `plan-reviewer` (Plan), none gated by a
