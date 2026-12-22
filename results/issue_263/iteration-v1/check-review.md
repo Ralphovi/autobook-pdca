@@ -1,0 +1,17 @@
+Review of #263, which records six residual ledger-reader risks from #137 in Autobook’s chapter 14 threat model.
+
+| Item | Verdict | Basis |
+|------|---------|-------|
+| C1 Spec | PASS | The brief defines six distinct risks, names the follow-up owners, and pins §14.4 as the decision record next to the existing mitigations and open gaps (`docs/design/architecture/14-threat-model.md:119`). |
+| C2 Reproduction (red pre-fix) | PASS | With the patch stashed, the §14.4 text check exited 1 because all six risk markers were absent. The existing #38 reference alone covered a different concurrency risk (`docs/design/architecture/14-threat-model.md:151`). |
+| C3 Change | PASS | The diff adds six accepted-risk entries in the specified section and attributes the future controls to #38 and #134. The surrounding mitigations and open gaps compare byte for byte with the base (`docs/design/architecture/14-threat-model.md:183`, `docs/design/architecture/14-threat-model.md:219`). |
+| C4 Verification (red→green) | PASS | After stash pop the same text check exited 0, and `nox -s docs typos` passed. The frozen full gate passed, while the pytest red→green gate returned UNVERIFIABLE for this docs-only patch (`gate-logs/C4-ci.log:142`, `gate-logs/C4-verify.log:10`). |
+| C5 Causal adequacy | NEEDS-HUMAN [impl] | Qualify the plugin cache exception so it describes possible cache access, including the condition that a readable cache exists. The entry says the call always reads one and implies the plugin load is wholly untouched, although the reader keeps its encryption hooks in place throughout the load (`docs/design/architecture/14-threat-model.md:192`, `src/autobook/book/reader.py:9`, `src/autobook/book/reader.py:601`). |
+| T1 Structure | PASS | All six entries follow the established named-risk format, carry their distinct markers exactly once in their respective entries, and are placed before §14.5 (`docs/design/architecture/14-threat-model.md:183`). |
+| T2 Shape | NEEDS-HUMAN | Decide whether to qualify the scanner’s unconditional cache guarantee with the same plugin exception. Readers of the scanner model can otherwise infer that the entire load is cache-free (`.oss-scanner/threat_model.md:561`, `docs/design/architecture/14-threat-model.md:192`, `gate-logs/T2-threat-model.log:10`). |
+| T3 Runtime | N/A | This is a documentation change with no executable or dependency diff. The collection gate reported that there was no change requiring collection (`docs/design/architecture/14-threat-model.md:183`, `gate-logs/C4-testenv-collect.log:10`). |
+| T4 Contribution | N/A | The contribution artifacts are drafted after Check and the substantive audit re-runs at publish (`gate-logs/T4-contribution.log:10`). |
+| T5 Judgment | NEEDS-HUMAN | Confirm the affected-file prior-art search covered merged and closed or rejected work so §14.4 does not duplicate or reverse an earlier decision. The brief records a path-based main and PR search, but the disposable target exposes a single synthetic base commit (`docs/design/architecture/14-threat-model.md:119`). |
+| Validation — fitness-to-purpose | NEEDS-HUMAN | Decide whether these six risk acceptances and the follow-up ownership are sufficient for B0 sign-off under #137. The brief supplies the issue accounting and the documentation checks establish placement and coverage, while sign-off depends on the accuracy and acceptability of the risk wording (`docs/design/architecture/14-threat-model.md:183`). |
+
+<!-- pdca:leaf-complete -->

@@ -1,0 +1,21 @@
+Review #263’s documentation of six accepted Beancount reader risks from #137 in Autobook’s threat model.
+
+| Item | Verdict | Basis |
+|------|---------|-------|
+| C1 Spec | PASS | The brief defines six distinct accepted risks, their follow-up owners where applicable, and a checkable boundary between the accepted risks and open gaps (`brief.md:3`, `docs/design/architecture/14-threat-model.md:119`). |
+| C2 Reproduction (red pre-fix) | PASS | The six required phrases each returned zero matches in §14.4 of the target’s pre-fix commit, confirming the documentation gap (`docs/design/architecture/14-threat-model.md:119`). |
+| C3 Change | PASS | The six risks are recorded in the designated section, with the scanner edit confined to reconciling its original unconditional cache claim (`docs/design/architecture/14-threat-model.md:183`, `.oss-scanner/threat_model.md:561`). |
+| C4 Verification (red→green) | PASS | The documentation oracle went from zero to one match per required phrase, and the local docs and spelling checks passed. Frozen CI passed and the pytest verification gate reported the docs-only bundle unverifiable (`gate-logs/C4-ci.log:129`, `gate-logs/C4-verify.log:10`). |
+| C5 Causal adequacy | NEEDS-HUMAN [impl] | Limit #38’s guarantee to reads that share the staging-store lock — standalone `export` goes straight to the reader, so the current wording overstates which snapshots the lock protects from Autobook writes (`docs/design/architecture/14-threat-model.md:191`, `AGENTS.md:198`, `src/autobook/cli.py:289`, `src/autobook/cli.py:268`). |
+| T1 Structure | PASS | Six accepted-risk bullets follow the existing section format, and byte comparisons confirm the chapter before §14.4 and from §14.5 onward matches the base (`docs/design/architecture/14-threat-model.md:119`, `docs/design/architecture/14-threat-model.md:225`). |
+| T2 Shape | PASS | The normative and scanner threat models agree on the separate cache behavior of the reader’s own load and a plugin’s load. The frozen touch gate confirms the architectural model was updated (`docs/design/architecture/14-threat-model.md:195`, `.oss-scanner/threat_model.md:561`, `gate-logs/T2-threat-model.log:10`). |
+| T3 Runtime | N/A | Both paths are Markdown, so runtime, dependency, and test environment checks have no changed subject (`gate-logs/C4-testenv-collect.log:10`). |
+| T4 Contribution | N/A | The contribution artifacts are drafted after Check and the substantive audit runs at publish (`gate-logs/T4-contribution.log:10`). |
+| T5 Judgment | NEEDS-HUMAN | Confirm prior-art coverage for both affected paths — the brief records a chapter-path check and lists earlier PRs, and the target has only its synthetic base commit, leaving merged and closed or rejected work for the scanner path unconfirmed (`brief.md:16`, `.oss-scanner/threat_model.md:561`). |
+| Validation — fitness-to-purpose | NEEDS-HUMAN | Decide whether to accept the residual risks and whether the six entries, #262’s reader fixes, and #135’s contract work fully account for #137 — the issue body is absent from the frozen bundle and the automated checks establish coverage of the planned phrases (`brief.md:3`, `docs/design/architecture/14-threat-model.md:183`). |
+
+I compared the target’s `HEAD` blobs with the patched working tree and reran the four `nox -s docs` commands directly. The six checker tests passed, with 179 relative links checked and zero broken links. The threat-model touch and test-environment trigger results also matched a direct check of the changed paths. The full CI result comes from the frozen log, which records 2,929 passing tests (`gate-logs/C4-ci.log:113`).
+
+The snapshot comparison uses bytes, identity, resolved paths, and glob results (`src/autobook/book/reader.py:391`, `src/autobook/book/reader.py:402`, `src/autobook/book/reader.py:423`). The plugin’s nested parse follows the normal parser while the encryption hooks remain installed (`src/autobook/book/reader.py:577`, `src/autobook/book/reader.py:592`). The glob and absolute include entries match the reader’s expansion path, the root-name entry matches its string handling, and the absolute-include and scratch-file refusals match the writer’s preflight specification (`src/autobook/book/reader.py:480`, `src/autobook/book/reader.py:182`, `AGENTS.md:394`).
+
+<!-- pdca:leaf-complete -->

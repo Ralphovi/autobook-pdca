@@ -1,0 +1,20 @@
+Count a repeated word once in kNN distance
+
+Writing a known merchant name several times in a memo made the memo look
+closer to history. The repeats raised the weight of the known n-grams and
+diluted the part of the memo that history has never seen, so a merchant
+that was never booked could pass the distance gate and be pre-marked as
+accepted.
+
+A word repeated within a token now counts once, both in the query and in
+every indexed row. Repeating a known word no longer moves a query closer
+to history, and an identical token, repeats included, still sits at
+distance 0. Text with no repeated word is measured exactly as before.
+
+The threat model and the architecture chapter now state how kNN distance
+is measured, including how a repeated word is counted.
+
+A near-duplicate word (a known word with a suffix or attached punctuation)
+is a different word and still counts. That case is not addressed here.
+
+Fixes #140

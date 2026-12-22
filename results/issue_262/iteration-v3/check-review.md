@@ -1,0 +1,21 @@
+Review #262, which hardens Autobook's ledger reader against duplicate includes, unsafe plugin search paths, non-regular file opens, owned-file races, and contract data in diagnostic representations.
+
+| Item | Verdict | Basis |
+|------|---------|-------|
+| C1 Spec | PASS | The five cases have observable outcomes and explicit compatibility requirements for existing symlink and include layouts (`brief.md:3`). |
+| C2 Reproduction (red pre-fix) | PASS | Five selected tests independently failed on the baseline for alias acceptance, device opens, and representation disclosure. The frozen run records those plus the plugin and owned-file failures (`review-red-output.log:133`, `gate-logs/C4-verify.log:214`). |
+| C3 Change | PASS | The four affected files stay within the reader, its regression tests, the architecture row, and the scanner documentation requested in the carry-forward (`brief.md:11`, `brief.md:22`, `docs/design/architecture/14-threat-model.md:101`). |
+| C4 Verification (red→green) | PASS | All 62 reader tests passed independently after restoring the patch. The frozen run confirms all seven baseline failures, 2,923 CI passes, and 2,935 container-collected tests (`gate-logs/C4-verify.log:224`, `gate-logs/C4-ci.log:113`, `gate-logs/C4-testenv-collect.log:41`). |
+| C5 Causal adequacy | NEEDS-HUMAN [impl] | Preserve the descriptor-based result when the candidate is the main path — after two ordinary saves by rename, the post-open main lookup observed a different file and returned that `main.beancount` “is not included by” itself (`src/autobook/book/reader.py:697`, `src/autobook/book/reader.py:720`, `src/autobook/book/reader.py:737`, `tests/ledger/test_reader.py:875`). |
+| T1 Structure | PASS | Ledger parsing stays inside the ledger package and the independent import-boundary scan passed all 19 checks (`src/autobook/book/reader.py:463`, `tests/test_import_boundary.py:46`). |
+| T2 Shape | FAIL | Correct the scanner model's claim about where trusted plugin code comes from — a clean load with `insert_pythonpath` enabled successfully imported Beancount's installed `auto_accounts` from outside the ledger directory. The touch gate confirms the model was updated (`.oss-scanner/threat_model.md:654`, `gate-logs/T2-threat-model.log:10`). |
+| T3 Runtime | PASS | Snapshot retakes remain bounded at three attempts. The inode-reuse test failed when I disabled the first-name recheck in memory, confirming that it exercises the recovered save path (`src/autobook/book/reader.py:377`, `tests/ledger/test_reader.py:213`, `tests/ledger/test_reader.py:688`). |
+| T4 Contribution | N/A | The contribution artifacts are drafted after Check and the substantive audit runs at publish (`gate-logs/T4-contribution.log:10`). |
+| T5 Judgment | NEEDS-HUMAN | Confirm closed or rejected work by affected path — the brief records merged reader PRs and open issues, while the target's single baseline commit leaves prior dispositions unverified (`brief.md:16`). |
+| Validation — fitness-to-purpose | NEEDS-HUMAN | Accept the tighter ledger-layout requirements — users whose include globs match aliases or whose main-file symlinks put a different directory on the plugin search path will need to change those layouts (`brief.md:19`, `src/autobook/book/reader.py:450`, `src/autobook/book/reader.py:469`). |
+
+The independent run used Python 3.13 and Beancount 3.2.3. It reproduced five baseline failures directly and used the frozen log for the two remaining baseline cases. The patched ledger suite recorded 329 passes and skipped the Fava module locally. Host collection found 2,935 tests. The broader local run recorded 2,820 passes before accounting for 100 Paperless failures or setup errors caused by the sandbox denying socket creation. The frozen Python 3.14 CI run passed the Fava and Paperless tests (`review-full-output.log:76`, `gate-logs/C4-ci.log:52`, `gate-logs/C4-ci.log:113`).
+
+The documentation validator and the lint and format checks on both changed Python files passed locally. The frozen logs cover the pinned lint, format, typing, licence, spelling, and container checks. The restored target diff matched the supplied patch byte for byte (`gate-logs/C4-ci.log:143`, `gate-logs/C4-testenv-collect.log:41`).
+
+<!-- pdca:leaf-complete -->

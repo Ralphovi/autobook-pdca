@@ -1,0 +1,12 @@
+{
+  "mode": "new-pr",
+  "branch": "fix/171-refusal-scan-cost-and-card-issuers",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/265",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-21",
+  "id_pending": false,
+  "patch_digest": "97af05e9ad3c939bfab8e1c53d8217cc1ee85e34e954344404bab3a26b03e3ca",
+  "cut_from": "12f1bee1aeb4315004398f5b215a5df0eb76d292"
+}

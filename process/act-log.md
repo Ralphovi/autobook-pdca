@@ -326,3 +326,70 @@ other 20 were reviewed on 12-02, 12-06 and 12-09.
 - The next Act review finds issues #252–#261 triaged. Any §10 follow-up still unfiled
   counts against #1095.
 - Earlier criteria still stand for #575, #719, #761, #1093, #1094 and #1095.
+
+# Act review — 2026-12-21 — cycles considered: issue_33, issue_137, issue_140, issue_171, issue_172, issue_262, issue_263
+
+New since the 2026-12-14 review: the 7 cycles above. The index lists 48 frozen cycles; the
+other 41 were reviewed on 12-02, 12-06, 12-09 and 12-14.
+
+## What the cycles' records exposed
+- **Earlier fixes held:**
+  - The v0.60.0 update (Ralphovi/autobook-pdca#46) landed. None of the 5 plan-reviewer
+    runs reports "Bash was unavailable".
+  - The fix for C4-verify running 0 tests (#40) landed. Every bundle with a test shows a
+    real red→green, e.g. issue_171: 7 of 662 tests failed without the fix, green with it.
+  - The size backstop now judges production code only (6e5055b). It fired on none of the 7.
+  - The two `split` closes (issue_33, issue_137) were confirmed by the human.
+- **Problems already routed keep recurring, as expected while upstream is pending:**
+  - T5/C1 prior art is NEEDS-HUMAN in every cycle with a patch (#575 open).
+  - issue_262, a split child, had no `notes.json`/`sources/` (#761 open).
+  - §10 follow-ups went unfiled for the 5th review in a row: 6 items across issue_140,
+    172, 262 and 263 (#1095 open). Filed below.
+- **New: the codex Check reviewer can abort with no verdict** (issue_171). `codex exec`
+  exited 1: "This thread is configured to ask a human for approval. `codex exec` runs
+  non-interactively and immediately rejects approval requests"
+  (`results/issue_171/check-review.error.log`). The reviewer argv never set
+  `approval_policy`, so one command that asked to escalate (probably the `python3.13` run)
+  ended the whole review. The bundle had to be signed off with "no advisory review" in §6.
+  The same log shows the codex reviewer loads the user's personal MCP servers
+  (`sparkyfitness`), the codex version of what 0dd6155 fixed for the claude leaves.
+- **New, already being handled locally:** issue_171's `<=3.13`-only defect can go red only
+  when `python3.13` exists on the host. The doctor check is Ralphovi/autobook-pdca#50 (an
+  uncommitted `pdca.toml` change). Its test's interpreter probe is Ralphovi/autobook#266.
+
+## Process deltas
+- Agent-skill/config (instance config value, so this repo): the codex reviewer runs with
+  `-c approval_policy="never"`. A command that needs approval now fails inside the review
+  instead of aborting it. `pdca.toml:246` (`[leaves.reviewer]` argv, with a comment at
+  `:237-239`). Status: applied in the working tree, 2026-12-21; to be committed by the human.
+- No delta for the recurring signals already routed (#575, #761, #1093, #1095, #1241).
+  Asking again adds nothing.
+
+## Follow-ups routed (not process deltas — work handed to an owner)
+- Bugs in Autobook, §10 follow-ups, one issue per cycle (filed in Ralphovi/autobook,
+  human approved):
+  - (a) issue_140: near-duplicate words still dilute the kNN distance; backtest
+    `max_distance` on real history: https://github.com/Ralphovi/autobook/issues/270
+  - (b) issue_172: test that a statement withdrawn by `_all_or_none` raises no hold:
+    https://github.com/Ralphovi/autobook/issues/271
+  - (c) issue_262: tie the owned-file check to the open descriptor:
+    https://github.com/Ralphovi/autobook/issues/272
+  - (d) issue_263: threat model §14.4 (f) and (b) wording gaps:
+    https://github.com/Ralphovi/autobook/issues/273
+  - issue_171's §10 item (missing `</FI>` attribution) was already carried into #172.
+- Open Act item, owner Eduard: keep personal MCP servers out of the codex reviewer, as
+  0dd6155 did for claude leaves. Next step: confirm which codex config override disables
+  `mcp_servers` for one run, then add it to the reviewer argv. Revisit at the next review.
+- Open Act item, owner Eduard: commit the `python3.13` doctor check (#50) along with the
+  reviewer argv change.
+- Still open from earlier reviews: #252–#261 are filed and not yet triaged. The review-file
+  redesign (#214/#215) is still a design phase for the human to schedule.
+
+## How effectiveness will be judged
+- After the `approval_policy` change: in the next 3 cycles, no Check reviewer
+  `check-review.error.log` says it "rejects approval requests", and no §6 item says "leaf
+  produced no usable verdict" for the codex reviewer.
+- The next Act review finds #270–#273 triaged. Any §10 follow-up still unfiled counts
+  against #1095.
+- Criteria from earlier reviews still stand for #575, #719, #761, #1093, #1094, #1095,
+  #1119 and #1241. The 0.60.0 and #40 criteria are met (above).

@@ -1,0 +1,25 @@
+Hold rejected statements' balances against what the call admits
+
+The balance holds raised by a rejected statement file depended on which
+other files were handed in with it. A file judged before a later file in
+the same call was never compared with it, so a conflicting closing
+balance could go unheld, or stay held against a balance that was no
+longer the nearest one. The same files handed over in successive calls
+gave different holds.
+
+Balance holds of rejected files are now those of comparing them with what
+the call finally admits, after the retry and a periodless source's
+all-or-none first call. Which files are admitted does not change, and a
+rejected file keeps the reason it was rejected for. A reconciliation
+rejection names only statements it is actually held against, and may
+name none.
+
+A file of several statements with a malformed one among them is no longer
+attributed to a source, so it now keeps a periodless source from starting
+its chain in that call. A currency element that names no currency is
+detected in every statement of such a file, not only the first.
+
+Proposal 0005 and the threat model describe the comparison the code
+makes: with the nearest admitted balance on either side, not every one.
+
+Fixes #172

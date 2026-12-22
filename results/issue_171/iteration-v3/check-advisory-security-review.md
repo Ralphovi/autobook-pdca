@@ -1,0 +1,11 @@
+Attacker-reachable inputs touched: the OFX statement file bytes, through `_Parse` / `scanned()` in `src/autobook/pipeline/statement_source.py`. Its body boundaries, sign-on FI (ORG/FID), account aggregates and closing balances feed the hold scan that admission runs under the store lock.
+
+Checked against the threat model rubric:
+- **Issuer provenance.** The issuer comes only from the first sign-on path (`_signs_on`, `leaf`) of each top-level body. A body without an FI gets `(None, None)`. `_count` resets the sign-on state on each new top-level element. A nested `<OFX>` or an `<OFX>` inside an element let go of past the depth limit is not a body, and the tests cover both cases. An issuer cannot cross bodies, so a refused file cannot make a second card's `cash_correction` or `balance_conflict` hold land on another issuer's identity.
+- **De-duplication in `scanned()`.** Entries are keyed by identity first, then by `(identity, markers, closings-number)`. Closings are interned through `shapes`, so equal tuples share one object and the `is not` test is sound. An `Identity` key cannot collide with a tuple key. Every distinct (identity, markers, closings) triple is kept, so no hold-relevant entry is dropped. `accounts[0]` is safe because `_report` substitutes `[None]` for an empty list (`statement_source.py:1184`).
+- **Cost and DoS.** Hash work per account is no longer proportional to the number of closings. Issuer text is interned through `each_issuer`, so comparison is by identity. The extra state (`signed`, `bounds`, `issuers`) grows with the number of bodies and issuer changes, which is linear in the file size. The ≤ 4(A+B) hash-count test runs in a ≤ 3.13 subprocess. It skips on 3.14 only when no older interpreter is on PATH, and the brief covers that skip.
+- **Other surfaces.** No ledger write, money float, privacy path or model adapter is touched. The only effect on privacy is that the scan holds ORG/FID strings it already held. The threat-model text edit is consistent with the code.
+
+No finding. The test coverage includes the hostile cases: repeated or alternating issuers, a sign-on nested past the depth limit, a nested OFX, and a sign-on after the statement.
+
+<!-- pdca:leaf-complete -->

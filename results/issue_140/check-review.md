@@ -1,0 +1,23 @@
+Issue #140 fixes kNN scoring so repeating a word in a memo or history row cannot dilute unfamiliar text and move a query through the distance gate.
+
+| Item | Verdict | Basis |
+|------|---------|-------|
+| C1 Spec | NEEDS-HUMAN | Confirm prior-art clearance across the four affected paths — the brief records a classifier-path search and related PRs, and the one-commit target cannot corroborate the full merged and closed/rejected search (`brief.md:20`). |
+| C2 Reproduction (red pre-fix) | PASS | With the classifier hunk stashed, the five-repeat query passed the 0.3 cutoff at 0.241198, and three tests failed on distance assertions (`tests/test_knn.py:609`, `gate-logs/C4-verify.log:65`). |
+| C3 Change | PASS | The change stays within classifier scoring, its tests and distance documentation, preserving the existing zero-cutoff and leave-one-out contract (`src/autobook/pipeline/classifier.py:256`, `docs/design/architecture/05-building-block-view.md:1164`). |
+| C4 Verification (red→green) | PASS | The independent run went from 3 failures to 59 passes and the five-repeat query abstained at 0.592322, corroborated by the frozen verifier, pinned CI and container collection (`tests/test_knn.py:617`, `gate-logs/C4-verify.log:70`, `gate-logs/C4-ci.log:114`, `gate-logs/C4-testenv-collect.log:41`). |
+| C5 Causal adequacy | PASS | Removing duplicate words before counting n-grams addresses the inflated term frequency on both sides, with the original within-word and shared n-gram weights preserved by the no-repeat pins (`src/autobook/pipeline/classifier.py:196`, `src/autobook/pipeline/classifier.py:268`, `tests/test_knn.py:630`). |
+| T1 Structure | PASS | The shared preprocessing sits inside the partition's vectorization path, preserving the original row identity used for leave-one-out (`src/autobook/pipeline/classifier.py:190`, `src/autobook/pipeline/classifier.py:281`). |
+| T2 Shape | PASS | The threat model covers TF-IDF cosine distance and repeated words, and the touch check confirms the classifier has a corresponding threat-model update (`.oss-scanner/threat_model.md:497`, `gate-logs/T2-threat-model.log:10`). |
+| T3 Runtime | PASS | The real scikit-learn rerun covers empty queries, zero-cutoff exact matches and leave-one-out scoring with repeated history words (`tests/test_knn.py:276`, `tests/test_knn.py:659`, `tests/test_knn.py:683`). |
+| T4 Contribution | N/A | Contribution artifacts are drafted after Check and the substantive contribution audit reruns at publish (`gate-logs/T4-contribution.log:10`). |
+| T5 Judgment | NEEDS-HUMAN | Approve the change to which suggestions qualify for pre-marking — a saved `a` authorizes booking, so a change in the confidence gate requires sign-off (`AGENTS.md:624`, `brief.md:25`). |
+| Validation — fitness-to-purpose | NEEDS-HUMAN | Decide whether the current cutoff still gives acceptable precision and coverage on real history — the synthetic results establish distance invariance and the production mix remains unevaluated in this round (`brief.md:25`, `docs/design/architecture/05-building-block-view.md:1888`). |
+
+The independent run used Python 3.13 with cached scikit-learn. Reverting only fitted-row deduplication in memory failed all three targeted cases, including exact-match distances of 0.028883 and 0.002204 at the zero cutoff. The restored patch passed those cases and the existing exclusion pins (`tests/test_knn.py:596`, `tests/test_knn.py:664`, `tests/test_knn.py:676`).
+
+The pinned CI log records 2,919 passing tests plus format, lint, type, licence, spelling and documentation checks. Local documentation, spelling and changed-file Ruff checks passed. The broader local run passed 2,816 tests. The sandbox denied socket creation in all 100 remaining Paperless cases and denied Docker access. The frozen CI run passed the Paperless tests (`tests/test_paperless.py:115`, `tests/test_paperless.py:787`, `gate-logs/C4-ci.log:87`). Host collection found 2,931 tests with the optional Fava module skipped, matching the count in the frozen container run (`tests/ledger/test_fava.py:43`, `gate-logs/C4-ci.log:114`, `gate-logs/C4-ci.log:144`, `gate-logs/C4-testenv-collect.log:40`).
+
+The prior-art investigation queried the supplied Git snapshot by each changed path. It returned only the synthetic base commit. The classifier-path search is documented in the brief, while path-level coverage for `tests/test_knn.py`, `.oss-scanner/threat_model.md` and `docs/design/architecture/05-building-block-view.md` remains unconfirmed. The threat-model edit uses three sentences on the requested topic where the brief asks for one (`brief.md:15`, `brief.md:20`, `.oss-scanner/threat_model.md:497`).
+
+<!-- pdca:leaf-complete -->

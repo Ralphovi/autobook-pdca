@@ -1,0 +1,18 @@
+Record the ledger reader's accepted risks in the threat model
+
+Five known risks of reading a ledger were not written down anywhere, so
+a user could not tell what Autobook does not protect against. Section
+14.4 of the threat model now lists each one, with why it is accepted and
+which issue owns any remaining work:
+
+- saves timed between reads can load a mix of files that never existed;
+- a plugin's own load can use Beancount's pickle cache;
+- an include pattern over symlink cycles can exhaust memory;
+- an absolute include is read;
+- an include pattern can match the writer's reserved files.
+
+The scanner threat model said without exception that no pickle cache is
+read, written or removed. It now says this of Autobook's own load and
+names the plugin case. No code changes.
+
+Fixes #263

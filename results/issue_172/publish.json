@@ -1,0 +1,13 @@
+{
+  "mode": "stacked-pr",
+  "branch": "fix/172-rejected-file-scan-order-and-attribution",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/267",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-21",
+  "id_pending": false,
+  "patch_digest": "9f3b299f82613c536c7d5664068eedfcd356b4a6a7e6642b5143e5770f913c4b",
+  "cut_from": "c6f8971ce21a78f2653dfb983e18a6067fcd6297",
+  "stacks_on": []
+}

@@ -1,0 +1,16 @@
+Refuse doubled and unsafe ledger files when loading
+
+A symlink or hard link to an included file that an include pattern also
+matched was read a second time, so its transactions were counted twice. Such a
+ledger is now refused, naming both paths.
+
+A main file that sets insert_pythonpath and is opened through a symlink in
+another directory is refused too, because a plugin placed beside the link would
+be imported. Without insert_pythonpath, a symlinked main file loads as before.
+
+A device named by an include is refused without being opened. The owned-file
+check judges the file it opened, so a symlink swapped in during the check can
+no longer make another file pass. A loaded ledger's repr no longer shows the
+chart of accounts or transaction memos.
+
+Fixes #262

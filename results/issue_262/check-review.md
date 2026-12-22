@@ -1,0 +1,23 @@
+Autobook #262 hardens the ledger reader against duplicate includes, unsafe plugin directories, device opens, owned-file races, and contract disclosure in `repr`.
+
+| Item | Verdict | Basis |
+|------|---------|-------|
+| C1 Spec | PASS | Each of the five defects has an observable refusal or privacy assertion, and the brief pins which symlinked paths must still work (`brief.md:3`). |
+| C2 Reproduction (red pre-fix) | PASS | Stashing only the reader source kept the regression tests in place and reproduced all five defects across 10 failures (58 passed) (`gate-logs/C4-verify.log:348`). |
+| C3 Change | NEEDS-HUMAN | Decide whether to include the scanner threat-model edit in #262 — it adds a fourth file to the stated scope and resolves a documentation decision carried forward for sign-off (`brief.md:11`, `brief.md:22`, `.oss-scanner/threat_model.md:652`). |
+| C4 Verification (red→green) | PASS | After restoring the source, all 68 reader cases passed locally. The frozen gate also passed all eight nox sessions and collected 2,941 tests in the book image (`gate-logs/C4-verify.log:12`, `gate-logs/C4-ci.log:143`, `gate-logs/C4-testenv-collect.log:41`). |
+| C5 Causal adequacy | NEEDS-HUMAN [impl] | Tie the directory-entry check to the file opened or report that the path changed — switching a parent symlink after open made the reader reject the included file held by its descriptor (`src/autobook/book/reader.py:671`, `src/autobook/book/reader.py:723`, `src/autobook/book/reader.py:741`). |
+| T1 Structure | PASS | Beancount parsing and file checks stay inside the reader, and synthetic regressions exercise the normal read and owned-file entry points (`src/autobook/book/reader.py:301`, `src/autobook/book/reader.py:707`, `tests/ledger/test_reader.py:666`). |
+| T2 Shape | PASS | Both threat models cover the new refusals and the plugin-directory trust boundary. The local changed-path check confirmed the architecture update recorded by the gate (`.oss-scanner/threat_model.md:652`, `docs/design/architecture/14-threat-model.md:101`, `gate-logs/T2-threat-model.log:10`). |
+| T3 Runtime | PASS | The local reader run exercised Linux file operations, including real symlinks, hard links and a character device, and preserved named-directory include resolution and the hard-link owned-file refusal (`tests/ledger/test_reader.py:131`, `tests/ledger/test_reader.py:619`, `tests/ledger/test_reader.py:795`). |
+| T4 Contribution | N/A | The contribution artifacts are drafted after Check, and the substantive audit runs at publish (`gate-logs/T4-contribution.log:10`). |
+| T5 Judgment | NEEDS-HUMAN | Confirm prior-art coverage by affected path — the brief records merged PRs and open issues for the reader, while closed or rejected work and the other touched paths lack evidence in the bundle (`brief.md:16`). |
+| Validation — fitness-to-purpose | NEEDS-HUMAN | Decide whether the stricter load policy fits supported ledgers — users relying on an include alias or a cross-directory symlink with `insert_pythonpath` will now have to change their layout, and pre-open device screening retains the race window the brief accepts (`brief.md:3`, `brief.md:19`, `src/autobook/book/reader.py:451`, `src/autobook/book/reader.py:471`, `src/autobook/book/reader.py:505`). |
+
+The disposable target matched the supplied patch byte for byte after the stash was restored. Local reader tests used Python 3.13 and Beancount 3.2.3. The local ledger suite passed 335 tests and host collection found 2,941, with the optional Fava module skipped in both. Local spelling and docs checks passed. The broader local run passed 2,826 tests. Socket creation was denied in 100 unchanged Paperless cases (one failure and 99 setup errors). The frozen nox gate ran 2,929 tests successfully, including the Paperless cases (`gate-logs/C4-ci.log:86`, `gate-logs/C4-ci.log:113`). The Docker daemon was inaccessible here, so book-image collection comes from the frozen log.
+
+For the owned-file finding, a synthetic ledger included `books/owned.beancount`. Checking it through a stable parent symlink returned `()`. When the parent symlink changed immediately after the candidate was opened, `fstat` confirmed that the descriptor still held the original included file, but the result claimed that `elsewhere/owned.beancount` was absent from the ledger. The directory lookup supplied the path from after the change.
+
+The affected-path Git history check returned only the disposable target’s synthetic base commit. The provided path-search record identifies three merged reader PRs and five open issues (`brief.md:16`).
+
+<!-- pdca:leaf-complete -->

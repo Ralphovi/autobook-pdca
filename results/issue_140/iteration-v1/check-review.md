@@ -1,0 +1,23 @@
+Issue #140 makes Autobook’s kNN distance invariant to repeated words so repetition alone cannot move a novel memo past the distance gate.
+
+| Item | Verdict | Basis |
+|------|---------|-------|
+| C1 Spec | PASS | Word-level invariance, unchanged distances for the three no-repeat controls, and zero distance for an exact match give distinct criteria for abstention and compatibility (`tests/test_knn.py:609`, `tests/test_knn.py:630`, `tests/test_knn.py:639`). |
+| C2 Reproduction (red pre-fix) | PASS | With the classifier hunk stashed, five repetitions moved the distance from 0.592322 to 0.241198 and the query passed the 0.3 cutoff. Two tests failed on distance assertions (`tests/test_knn.py:609`, `gate-logs/C4-verify.log:52`). |
+| C3 Change | PASS | The patch stays within kNN weighting and its tests and documentation. The existing leave-one-out numeric expectations still hold (`src/autobook/pipeline/classifier.py:264`, `tests/test_knn.py:581`). |
+| C4 Verification (red→green) | PASS | The independent stash rerun went from two assertion failures to 56 passes. All four repetition counts then scored 0.592322 and abstained. Frozen CI passed all eight sessions and the container collected 2,928 tests (`tests/test_knn.py:617`, `gate-logs/C4-ci.log:144`, `gate-logs/C4-testenv-collect.log:41`). |
+| C5 Causal adequacy | PASS | Repetition stops adding weight at its source, so unseen n-grams still contribute to query length and the distance gate can reject the novel memo (`src/autobook/pipeline/classifier.py:267`, `src/autobook/pipeline/classifier.py:288`). |
+| T1 Structure | PASS | Fitted rows and query scoring share one word definition, preserving the weighting agreement that an exact match requires (`src/autobook/pipeline/classifier.py:196`, `src/autobook/pipeline/classifier.py:267`). |
+| T2 Shape | PASS | Both documents describe the weighting and the treatment of repeated words. The architecture preserves the qualification for leave-one-out scoring (`.oss-scanner/threat_model.md:497`, `docs/design/architecture/05-building-block-view.md:1149`, `docs/design/architecture/05-building-block-view.md:1164`, `gate-logs/T2-threat-model.log:10`). |
+| T3 Runtime | PASS | The public query still abstains for the reproduced memo and admits the exact match at a zero cutoff. Local collection found the same 2,928 cases as the container gate (`tests/test_knn.py:619`, `tests/test_knn.py:641`, `gate-logs/C4-testenv-collect.log:41`). |
+| T4 Contribution | N/A | The contribution artifacts are drafted after Check. The substantive audit runs at publish (`gate-logs/T4-contribution.log:10`). |
+| T5 Judgment | NEEDS-HUMAN [impl] | Add a regression for repetition inside a multiword indexed token. Reverting only fitted-row deduplication in memory left all 56 tests green, yet the exact-match probe moved from 0 to 0.015536 and failed the zero cutoff (`tests/test_knn.py:639`, `src/autobook/pipeline/classifier.py:196`). |
+| Validation — fitness-to-purpose | NEEDS-HUMAN | Decide whether the existing cutoff is fit for pre-marking `a` with the revised scores, and whether to rerun the real-history backtest before use. The fixture establishes invariance and leaves production precision to sign-off (`src/autobook/pipeline/classifier.py:447`, `src/autobook/pipeline/rules.py:676`, `src/autobook/pipeline/review_file.py:550`). |
+
+The fitted-row probe compared an exact query for `BEISPIELMARKT GMBH` against indexes with `BEISPIELMARKT GMBH` and `BEISPIELMARKT GMBH BEISPIELMARKT`. Both distances were zero with the patch. Only the repeated fit failed with the in-memory mutation.
+
+Prior art was checked from merged history by all four affected file paths at the frozen base. The classifier history traces the weighting to `4a94298` and the threat-model history confirms the earlier #164 rework. The pull-request listing returned 79 merged entries and zero open or closed-unmerged entries. [Classifier history](https://github.com/Ralphovi/autobook/commits/12f1bee1aeb4315004398f5b215a5df0eb76d292/src/autobook/pipeline/classifier.py), [pull requests](https://github.com/Ralphovi/autobook/pulls?q=is%3Apr)
+
+The local reruns used Python 3.13 and scikit-learn 1.10.0. Docs checks, spelling, licence-checker unit tests, and formatting and lint for the two changed Python files passed. The broader local suite passed 2,813 cases. The sandbox denied loopback sockets needed by the Paperless cases, Docker access was unavailable, and Fava was absent. The frozen logs show all 2,916 selected CI tests passing and successful container collection (`gate-logs/C4-ci.log:114`, `gate-logs/C4-testenv-collect.log:41`).
+
+<!-- pdca:leaf-complete -->
