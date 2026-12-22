@@ -1,0 +1,25 @@
+Scan refused files in linear time, each card under its own issuer
+
+When a statement file is refused, admission still scans every statement
+it can read, to raise correction and conflicting-balance holds against
+the right source. Two things were wrong with that scan.
+
+A card's issuer was read once per file, from the first sign-on. In a
+file of several OFX bodies, a later card with the same account number
+but another issuer was scanned under the first issuer. Its correction
+hold went to the wrong card, and its closing balance was never compared
+with its own admitted statements, so a conflicting-balance hold was
+missed. Each body now gives its cards the issuer of its own sign-on,
+wherever it nests it, and a body without one gives none.
+
+The scan also hashed every closing balance again for every account of a
+statement, on Python 3.13 and earlier, which do not keep a tuple's hash.
+A refused file of n accounts and n balances cost about n squared hashes,
+spent while admission holds the store's write lock. The balances of a
+statement are now read once and told apart by a number, so the cost
+grows with the file on every supported interpreter. The same pass
+closes three other ways to make the scan super-linear: balances whose
+amounts hash alike, a statement re-reported for every correction marker,
+and long repeated currency strings. Nothing the scan reports is dropped.
+
+Fixes #171

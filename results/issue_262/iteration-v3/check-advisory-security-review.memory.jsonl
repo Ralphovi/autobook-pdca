@@ -1,0 +1,2 @@
+{"event": "spawn", "bound": "16G"}
+{"ts": "2026-12-21T18:47:04", "elapsed": 15.0, "unit": "run-p19329-i96478555.scope", "memory": 61177856, "peak": 95539200, "procs": 2, "top": [{"cmd": "/home/eddie/.local/bin/claude -p --agent security-review --permission-mode auto --disallowedTools mcp__* --allowedTools Read,Bash,Grep,Glob --setting-sources pr", "n": 1, "rss": 205283328}, {"cmd": "/usr/bin/socat UNIX-LISTEN:/tmp/claude-http-89b0c67d2415de07.sock,fork,reuseaddr TCP:localhost:33707,nodelay,keepalive,keepidle=10,keepintvl=5,keepcnt=3", "n": 1, "rss": 4874240}]}

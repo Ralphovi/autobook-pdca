@@ -1,0 +1,297 @@
+diff --git a/.oss-scanner/threat_model.md b/.oss-scanner/threat_model.md
+index ab70bb8..4f584cf 100644
+--- a/.oss-scanner/threat_model.md
++++ b/.oss-scanner/threat_model.md
+@@ -284,10 +284,16 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+       balances that conflict with an admitted one, and their holds are recorded before
+       it stops; no line is staged. The rejection keeps the reason it was rejected for,
+       and the hold is recorded with it. A rejected statement's valid end-of-day closing
+-      balance is compared with each admitted one of the source and currency: on the
+-      same day, and on a different date by the pair rule above where admitted
+-      statements alone cover every day between them in that currency (for a periodless
+-      source, the same day only). The scan resolves the file's identity against the
++      balance is compared with the admitted ones of the source and currency: with each
++      on the same day, and on a different date by the pair rule above with the nearest
++      one on either side where admitted statements alone cover every day between them
++      in that currency, the earlier first (for a periodless source, the same day only).
++      The nearest suffices, since the admitted balances covered between agree among
++      themselves. Both comparisons are made against the statements the call finally
++      admits, after its retry and a periodless source's all-or-none first call, so the
++      holds this scan records for a rejected file do not depend on where it sorts in
++      the call. The
++      scan resolves the file's identity against the
+       identities staged with admitted statements as well as against the configuration,
+       so a source the configuration no longer maps is still held. The other balance
+       must be an admitted statement's: a hold raised only against a statement that a
+diff --git a/docs/design/proposals/draft/0005-beancount-ledger.md b/docs/design/proposals/draft/0005-beancount-ledger.md
+index eb33910..9fbeef3 100644
+--- a/docs/design/proposals/draft/0005-beancount-ledger.md
++++ b/docs/design/proposals/draft/0005-beancount-ledger.md
+@@ -610,12 +610,22 @@ reason recorded and no line staged, if:
+     held as for a failed recheck, since either file may be the wrong one.
+     Like the correction markers, this is checked for every statement that
+     parses, even one rejected for another reason first (an unresolved
+-    overlap, say); the same scan also compares such a statement's valid
+-    end-of-day closing balance (as above) with every admitted end-of-day
+-    closing balance where admitted statements
+-    alone cover every day between them in that currency, by the pair rule
+-    below (not for a periodless source, whose chained days are inferred:
+-    there only the same-date comparison applies). The scan resolves the
++    overlap, say); for a statement that is rejected, the same scan also compares
++    the statement's valid end-of-day closing balance (as above), by the
++    pair rule below, with the nearest admitted end-of-day closing balance
++    on either side where admitted statements alone cover every day between
++    them in that currency: the nearest earlier one if those days are
++    covered, else the nearest later one if they are, and it names that one
++    statement if the two disagree (not for a periodless source, whose
++    chained days are inferred: there only the same-date comparison
++    applies). The nearest suffices, since the admitted balances covered
++    between agree among themselves: a balance that agrees with the nearest
++    one agrees with every one further on that is covered between, and one
++    that contradicts a further one contradicts the nearest too. For a
++    rejected statement both comparisons are made against the statements
++    the call finally admits, once its admissions are fixed (after the retry
++    and the all-or-none first call below), so the holds this scan records
++    do not depend on where the statement sorts in the call. The scan resolves the
+     file's identity against the identities staged with admitted statements
+     as well as against the configuration, so a source the configuration no
+     longer maps is still held. More generally, **any two end-of-day
+@@ -661,7 +671,8 @@ reason recorded and no line staged, if:
+     admitted", for those not already rejected for a reason of their own,
+     which they keep), and a call holding a file that is rejected without being
+     attributed to exactly one source (it does not parse, its identity is
+-    not configured, or it holds statements of several) starts no
++    not configured, it holds statements of several, or it holds several
++    that cannot all be read as statements) starts no
+     periodless chain; a hold raised only against a
+     statement this discards is discarded with it, as on a gate refusal
+     (§9.3). Its
+diff --git a/src/autobook/pipeline/admission.py b/src/autobook/pipeline/admission.py
+index c73ea24..0685543 100644
+--- a/src/autobook/pipeline/admission.py
++++ b/src/autobook/pipeline/admission.py
+@@ -216,6 +216,7 @@ def admit_statements(
+         decided[group.checksum] = _judge(store, config, coa, group)
+     _retry(store, config, coa, ordered, decided)
+     _all_or_none(store, config, ordered, decided, starting)
++    _scan_rejected(store, config, ordered, decided)
+ 
+     outcomes = []
+     for group in groups.values():
+@@ -306,7 +307,8 @@ def _all_or_none(
+     """A periodless source with no admitted statement starts its chain only from a call
+     in which all its files are admitted (section 5). A rejected file attributed to no
+     single source could be any of theirs, so it starts none. What is withdrawn takes
+-    with it the holds raised only against it; a rejected file keeps its own reason."""
++    with it the holds raised only against it; a rejected file keeps its own reason. (A
++    file withdrawn here is scanned as a rejected one by :func:`_scan_rejected`.)"""
+     failed = {
+         _attributed(config, group)
+         for group in ordered
+@@ -321,18 +323,43 @@ def _all_or_none(
+         if _name(source) in discarded:
+             store.withdraw(group.checksum)
+             _record_rejection(store, group, _Known(source, statement), MISSING_STATEMENT)
+-            _scan_covered(store, config, _scanned(group), group.checksum)
+             decided[group.checksum] = Outcome(0, group.checksum, "rejected", MISSING_STATEMENT)
+ 
+ 
++def _scan_rejected(
++    store: Store, config: Config, ordered: list[_Group], decided: dict[str, Outcome]
++) -> None:
++    """Scan each file the call rejects against the statements it finally admits, once
++    :func:`_retry` and :func:`_all_or_none` have fixed them, so that the holds the file
++    records do not depend on where it sorts in the call (section 5, *Conflicting
++    balances*).
++
++    The comparison over covered days is made here only: it names the nearest balance,
++    and the nearest one at judging can be another than in the end, once a file admitted
++    later covers the days between. The same-date comparison also ran at judging, which
++    its result decides; what it raised there stands against what is still admitted (a
++    withdrawn statement takes its holds with it), and :meth:`Store.hold` writes a hold
++    once, so running it again adds only those against statements admitted since."""
++    for group in ordered:
++        if decided[group.checksum].status == "rejected":
++            scanned = _scanned(group)
++            _scan(store, config, scanned, group.checksum)
++            _scan_covered(store, config, scanned, group.checksum)
++
++
+ def _attributed(config: Config, group: _Group) -> str | None:
+     """The one source a file belongs to, or None: a file that does not parse, whose
+     identity is not configured (or is configured twice), or that holds statements of
+     several. An investment statement belongs to no source, so a file holding one is
+-    attributed to none, whatever cash statements it also holds."""
++    attributed to none, whatever cash statements it also holds; nor is a file of several
++    statements that is misshapen, whose contents cannot all be read as statements."""
+     if group.refused is None:
+         identities: list[ofx.Identity | None] = [_parsed(group).identity]
+-    elif group.refused.reason == ofx.MULTIPLE and not group.refused.investment:
++    elif (
++        group.refused.reason == ofx.MULTIPLE
++        and not group.refused.investment
++        and not group.refused.malformed
++    ):
+         identities = [item.identity for item in group.refused.scanned]
+     else:
+         return None
+@@ -359,7 +386,6 @@ def _judge(store: Store, config: Config, coa: CoaContract, group: _Group) -> Out
+         admitted, lines, rechecks = _statement(store, config, coa, group, known, conflict)
+     except _Reject as exc:
+         _record_rejection(store, group, known, exc.reason)
+-        _scan_covered(store, config, scanned, group.checksum)
+         detail = exc.detail or _detail(group, exc.reason)
+         return Outcome(0, group.checksum, "rejected", exc.reason, detail)
+     store.admit(admitted, lines)
+diff --git a/src/autobook/pipeline/statement_source.py b/src/autobook/pipeline/statement_source.py
+index 0449eea..d598ccd 100644
+--- a/src/autobook/pipeline/statement_source.py
++++ b/src/autobook/pipeline/statement_source.py
+@@ -463,15 +463,24 @@ class Statement:
+ class Refused(Exception):
+     """The file is refused whole. ``reason`` is fixed text; ``scanned`` is what the
+     readable statements yield for the hold scan. ``investment`` says the file also holds
+-    an investment statement, which ``scanned`` does not list and no source maps."""
++    an investment statement, which ``scanned`` does not list and no source maps.
++    ``malformed`` says a file refused for holding several statements is also misshapen
++    (an element repeated, out of place, or not in upper case), so that its contents
++    cannot all be read as statements."""
+ 
+     def __init__(
+-        self, reason: str, scanned: tuple[Scanned, ...] = (), *, investment: bool = False
++        self,
++        reason: str,
++        scanned: tuple[Scanned, ...] = (),
++        *,
++        investment: bool = False,
++        malformed: bool = False,
+     ) -> None:
+         super().__init__(reason)
+         self.reason = reason
+         self.scanned = scanned
+         self.investment = investment
++        self.malformed = malformed
+ 
+ 
+ # --- the tree -------------------------------------------------------------------------
+@@ -1618,7 +1627,7 @@ def read_statements(data: bytes) -> Statement:
+     if parse.broken or parse.tops != 1 or parse.top != "OFX":
+         raise Refused(NOT_OFX, scanned)
+     if parse.cash + parse.invest > 1:
+-        raise Refused(MULTIPLE, scanned, investment=parse.invest > 0)
++        raise Refused(MULTIPLE, scanned, investment=parse.invest > 0, malformed=parse.misshapen)
+     if parse.invest:
+         raise Refused(INVESTMENT, scanned)
+     if parse.statement is None or parse.misshapen:
+diff --git a/tests/test_balance_chain.py b/tests/test_balance_chain.py
+index b8ec643..24fe0d1 100644
+--- a/tests/test_balance_chain.py
++++ b/tests/test_balance_chain.py
+@@ -394,6 +394,58 @@ def test_a_refused_file_is_compared_over_admitted_coverage_too(
+     assert holds(world) == [conflict(rejected, rejected, FIRST_TEN)]
+ 
+ 
++# Each rejected for its own reason (a line dated before its period), whatever else is in
++# the call. EARLY_LINE states 100.00 on 15 February, LATE_LINE 90.00 on the 24th.
++EARLY_LINE = st("20260211", "20260215", "100.00", line("20260209", "-1.00"))
++LATE_LINE = st("20260221", "20260224", "90.00", line("20260219", "-1.00"))
++BEFORE_THE_PERIOD = "line dated before the period starts"
++# Admitted before FIRST_TEN, so that only 11 to 15 February lie uncovered between them.
++LAST_DAYS = st("20260216", "20260228", "91.00", line("20260225", "-4.00"))
++# Covers those days: once admitted, FIRST_TEN is the balance nearest before the 15th.
++MIDDLE = st("20260211", "20260220", "95.00", line("20260213", "-5.00"))
++# GAPPED misses the 11th and 12th, so it is rejected as a missing statement until UNDATED
++# (no closing balance) covers them, and admitted on the retry.
++GAPPED = st(
++    "20260213", "20260220", "94.00", line("20260213", "-5.00"), line("20260218", "-1.00")
++)
++UNDATED = st("20260211", "20260225", None, line("20260213", "-5.00"), line("20260218", "-1.00"))
++
++
++@pytest.mark.parametrize("together", [False, True], ids=["two-calls", "one-call"])
++@pytest.mark.parametrize(
++    ("before", "admitted", "rejected", "against"),
++    [
++        # Judged in one call before NEXT_TEN is in, nothing covers the 11th to the 15th.
++        ((FIRST_TEN,), (NEXT_TEN,), EARLY_LINE, FIRST_TEN),
++        # Judged in one call before MIDDLE is in, the nearest covered balance is the later
++        # one, LAST_DAYS'; the call ends with the earlier one, FIRST_TEN's, covered.
++        ((LAST_DAYS, FIRST_TEN), (MIDDLE,), EARLY_LINE, FIRST_TEN),
++        # Compared with a statement the call admits only on its retry.
++        ((FIRST_TEN,), (GAPPED, UNDATED), LATE_LINE, GAPPED),
++    ],
++    ids=["admitted-after-it", "a-nearer-one-admitted-after-it", "admitted-on-the-retry"],
++)
++def test_the_holds_of_a_rejected_file_do_not_depend_on_where_it_sorts_in_the_call(
++    world: World,
++    before: tuple[bytes, ...],
++    admitted: tuple[bytes, ...],
++    rejected: bytes,
++    against: bytes,
++    together: bool,
++) -> None:
++    for data in before:
++        world.admit(data)
++    if together:
++        expected = [BEFORE_THE_PERIOD, *(None for _ in admitted)]
++        assert reasons(world, rejected, *admitted) == expected
++    else:
++        assert reasons(world, *admitted) == [None for _ in admitted]
++        assert reasons(world, rejected) == [BEFORE_THE_PERIOD]
++    # In both: one hold, raised by the rejected file, against the nearest covered balance
++    # of what the call ends with (and against no balance it was nearest to on the way).
++    assert holds(world) == [conflict(rejected, rejected, against)]
++
++
+ def test_a_periodless_source_has_only_the_same_date_comparison(world: World) -> None:
+     first = old(("20260205", "-10.00"), closes="20260210", balance="100.00")
+     second = old(
+@@ -469,6 +521,29 @@ def test_a_line_in_another_currency_is_not_in_this_currencys_sum(world: World) -
+     assert recorded(world, e2) == passed(e1, 10000)
+ 
+ 
++def test_a_currency_a_statement_only_observes_covers_no_day_and_adds_no_line(
++    world: World,
++) -> None:
++    u1 = usd("01", "31", "500.00")
++    # February is covered in EUR only. Its line in USD only observes the currency: the EUR
++    # statement covers no USD day, and adds no line to the USD sum.
++    dollars = b.Txn("L-USD", "20260215", "-7.00", currency="USD")
++    e2 = eur("02", "28", "90.00", line("20260210", "-10.00"), dollars)
++    u3 = usd("03", "31", "488.00", line("20260310", "-5.00"))
++    for data in (u3, u1, e2):
++        world.admit(data)
++    assert recorded(world, e2) == NO_PREDECESSOR
++    assert recorded(world, u3) == UNCOVERED
++    assert holds(world) == []
++    # A USD February must carry the line itself; then it is in the USD sum, and once,
++    # though two admitted statements hold it: 500.00 - 7.00, then 493.00 - 5.00.
++    u2 = usd("02", "28", "493.00", dollars)
++    assert reasons(world, u2) == [None]
++    assert recorded(world, u2) == passed(u1, 50000)
++    assert recorded(world, u3) == passed(u2, 49300)
++    assert holds(world) == []
++
++
+ # --- 4. a periodless source -------------------------------------------------------------------
+ 
+ P1 = old(("20260105", "-10.00"), closes="20260131", balance="990.00")
+@@ -600,12 +675,18 @@ def test_the_first_call_drops_the_holds_raised_only_against_what_it_discards(
+         base.file_of(base.jan(), base.jan(**OLD)),
+         # A configured cash statement beside an investment statement no source maps.
+         base.file_of(base.jan(), b.investment_statement()),
++        # Two statements of the regular source, the first with its CURDEF written twice:
++        # the file holds several statements, and not all of them can be read as one.
++        base.file_of(base.jan(), base.jan()).replace(
++            b"<CURDEF>EUR", b"<CURDEF>EUR<CURDEF>EUR", 1
++        ),
+     ],
+     ids=[
+         "does-not-parse",
+         "not-configured",
+         "statements-of-several-sources",
+         "with-an-investment-statement",
++        "several-statements-one-malformed",
+     ],
+ )
+ def test_a_file_attributed_to_no_single_source_starts_no_periodless_chain(

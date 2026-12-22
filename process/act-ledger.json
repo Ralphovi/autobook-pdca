@@ -198,5 +198,53 @@
     "status": "open",
     "applied_date": null,
     "location": ""
+  },
+  {
+    "signal": "leaf produced no usable verdict (needs a human)",
+    "raw": "leaf produced no usable verdict (needs a human) \u2014 advisory leaf 'security-review' did not produce findings (produced no artifact); re-run it or adjudicate by hand.",
+    "first_seen": "2026-12-21",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "t5 judgment \u2014 confirm the merged and closed/rejected",
+    "raw": "T5 Judgment \u2014 Confirm the merged and closed/rejected prior art by path for `statement_source.py` and the draft proposal before folding. The brief records path history for admission and balance-chain tests and identifies #171, while the supplied target's single base commit cannot establish the remaining history (`brief.md:13`, `brief.md:21`).",
+    "first_seen": "2026-12-21",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "c1 spec \u2014 confirm prior art by affected",
+    "raw": "C1 Spec \u2014 Confirm prior art by affected path before accepting the scope. The brief records merged history for `admission.py` and `test_balance_chain.py` and a negative closed/unmerged PR search for the affected behavior. The one-commit target provides no independent upstream history or closed-work records (`brief.md:21`).",
+    "first_seen": "2026-12-21",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "t5 judgment \u2014 confirm closed or rejected work",
+    "raw": "T5 Judgment \u2014 Confirm closed or rejected work was checked for both edited paths \u2014 the brief lists merged history by path but reports the closed PR check only for #182, and the disposable target has just the synthetic base commit and no remote refs (`brief.md:229`).",
+    "first_seen": "2026-12-21",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "t5 judgment \u2014 confirm the affected-path search covered",
+    "raw": "T5 Judgment \u2014 Confirm the affected-path search covered closed or rejected work \u2014 the brief records merged reader PRs #133, #239, and #240 and related open issues, while the disposable target has one base commit and no remote to establish whether an earlier decision governs this change (`brief.md:16`).",
+    "first_seen": "2026-12-21",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "t5 judgment \u2014 confirm prior-art coverage for both",
+    "raw": "T5 Judgment \u2014 Confirm prior-art coverage for both affected paths so a merged or declined decision is carried forward. The brief records a chapter and related-PR search, and the disposable copy exposes only the synthetic base commit for both paths (`brief.md:16`, `docs/design/architecture/14-threat-model.md:183`, `.oss-scanner/threat_model.md:561`).",
+    "first_seen": "2026-12-21",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
   }
 ]

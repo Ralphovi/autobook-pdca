@@ -1,0 +1,205 @@
+diff --git a/.oss-scanner/threat_model.md b/.oss-scanner/threat_model.md
+index b6032ac..b2d40ee 100644
+--- a/.oss-scanner/threat_model.md
++++ b/.oss-scanner/threat_model.md
+@@ -494,6 +494,12 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+     It proposes one account only when both pass; otherwise it abstains and names the
+     failed gate. The thresholds have no default in code and come from backtest
+     evidence, and a threshold outside its range is an error, not a clamp.
++    Distance is cosine distance over character n-grams of the whole token, weighted
++    by TF-IDF; text history never contained still counts in the query's length, so
++    it pushes the query away. A word repeated in a token counts once, in the query
++    and in every indexed row, so repeating a known word does not dilute the unknown
++    part of a memo. A near-duplicate (a known word with a suffix or attached
++    punctuation) is a different word and still counts.
+   - Only `observed` and `corrected` rows enter the index, all under one normaliser
+     version; any other row is an error, never a silent skip.
+ - **Review file** (writing built, #32: `pipeline/review_file`, `autobook review-file`;
+diff --git a/docs/design/architecture/05-building-block-view.md b/docs/design/architecture/05-building-block-view.md
+index 50b413f..b2da996 100644
+--- a/docs/design/architecture/05-building-block-view.md
++++ b/docs/design/architecture/05-building-block-view.md
+@@ -1146,8 +1146,10 @@ builder reports conflicts between any two tiers on historical rows.
+   `nearest_distance`, `margin`, `share`, `failed_gates`, and `accepted`). A query
+   never sees another partition, and is compared with every row of its own.
+   - *Distance.* Measured over every n-gram of the query, including those no row
+-    of the partition contains. Each distinct n-gram, counted `c` times in the
+-    query, weighs `(1 + ln c) * idf`, with scikit-learn's smooth idf on the
++    of the partition contains. A word repeated in a token counts once, in the
++    query as in every indexed token, so repeating a known word cannot move a
++    query closer to history. Each distinct n-gram, counted `c` times over the
++    query's distinct words, weighs `(1 + ln c) * idf`, with scikit-learn's smooth idf on the
+     partition's counts: `ln((1 + n) / (1 + df)) + 1` for `n` rows of which `df`
+     contain the n-gram. The idf of one that no row contains is therefore
+     `ln(1 + n) + 1`, the idf a term no row contains would get. The query is
+diff --git a/src/autobook/pipeline/classifier.py b/src/autobook/pipeline/classifier.py
+index 9a45c54..6cf6724 100644
+--- a/src/autobook/pipeline/classifier.py
++++ b/src/autobook/pipeline/classifier.py
+@@ -193,7 +193,7 @@ class _Partition:
+         self._position: Final[dict[IndexRow, int]] = {}
+         for position, row in enumerate(self.rows):
+             self._position.setdefault(row, position)
+-        tokens = [row.token for row in rows]
++        tokens = [_distinct_words(row.token) for row in rows]
+         self._matrix: Any = None
+         self._analyse: Any = None
+         self._vocabulary: dict[str, int] = {}
+@@ -242,8 +242,11 @@ class _Partition:
+     def _distances(self, token: str, exclude: IndexRow | None) -> Any:
+         """The distance from ``token`` to every row, measured over all of its n-grams.
+ 
+-        A query n-gram counted ``c`` times weighs ``(1 + ln c) * idf``, with
+-        scikit-learn's smooth idf on this partition's counts,
++        A word repeated within the token counts once, in the query as in the fitted
++        rows: repeating a word must not move the query closer to history. A query
++        n-gram counted ``c`` times over its distinct words (a repeat inside one word,
++        or one shared by two words) weighs ``(1 + ln c) * idf``, with scikit-learn's
++        smooth idf on this partition's counts,
+         ``idf = ln((1 + n) / (1 + df)) + 1`` for ``n`` rows of which ``df`` contain the
+         n-gram. One that no row contains (``df = 0``) gets the weight of a term no row
+         contains: it matches no row, but it counts in the query's L2 norm, so it moves
+@@ -251,8 +254,9 @@ class _Partition:
+         distance to a row is ``1 - (query . row)``, with the row's fitted vector.
+ 
+         With ``exclude``, ``n`` and the ``df`` of each of its n-grams are one lower, as
+-        if it were not in history. The other rows' vectors keep the idf they were
+-        fitted with.
++        if it were not in history. Its n-grams are a set, as ``df`` counts them, so a
++        repeated word in it already counts once. The other rows' vectors keep the idf
++        they were fitted with.
+         """
+         n = len(self.rows)
+         dropped: set[str] = set()
+@@ -261,7 +265,7 @@ class _Partition:
+             dropped = set(self._analyse(exclude.token))
+         query = np.zeros(len(self._vocabulary))
+         squared = 0.0
+-        for gram, count in Counter(self._analyse(token)).items():
++        for gram, count in Counter(self._analyse(_distinct_words(token))).items():
+             column = self._vocabulary.get(gram)
+             df = 0 if column is None else int(self._document_frequency[column])
+             if gram in dropped:
+@@ -274,6 +278,17 @@ class _Partition:
+         return _clamp(1.0 - (self._matrix @ query) / math.sqrt(squared))
+ 
+ 
++def _distinct_words(text: str) -> str:
++    """``text`` with each repeated word kept once, at its first position.
++
++    A word is a whitespace-separated token after lowercasing, as ``char_wb`` sees it
++    (it never builds an n-gram across two words). Text with no repeated word comes
++    back as the same words, so it is measured as before. Applied to the fitted rows
++    and the query alike, an identical token stays at distance 0.
++    """
++    return " ".join(dict.fromkeys(text.lower().split()))
++
++
+ def _clamp(distances: Any) -> Any:
+     """Cosine distances as the gates see them: in [0, 1], and exactly 0 for identical vectors.
+ 
+diff --git a/tests/test_knn.py b/tests/test_knn.py
+index eff3a00..a423108 100644
+--- a/tests/test_knn.py
++++ b/tests/test_knn.py
+@@ -599,6 +599,100 @@ def test_exclude_lowers_the_df_of_ngrams_it_shares_with_other_rows() -> None:
+     assert left_out.candidate == LEBENSMITTEL
+ 
+ 
++# --- a repeated word counts once (#140) --------------------------------------------
++
++
++def _repeated(unknown: str, known: str, times: int) -> str:
++    return " ".join([unknown, *[known] * times])
++
++
++def test_repeating_a_known_word_does_not_move_the_query_closer() -> None:
++    index = _build([_row("BEISPIELMARKT", LEBENSMITTEL)], max_distance=0.3)
++    once = _query(index, _repeated("NEUERLADEN STROMANBIETER", "BEISPIELMARKT", 1))
++
++    assert once.nearest_distance == pytest.approx(0.592322, rel=1e-6)
++    assert "distance" in once.failed_gates
++    for times in (3, 5, 10):
++        repeated = _query(index, _repeated("NEUERLADEN STROMANBIETER", "BEISPIELMARKT", times))
++        assert repeated.nearest_distance == pytest.approx(once.nearest_distance, abs=1e-12)
++    five = _query(index, _repeated("NEUERLADEN STROMANBIETER", "BEISPIELMARKT", 5))
++    assert "distance" in five.failed_gates
++    assert five.account is None
++
++
++def test_a_repeated_word_counts_once_whatever_its_case() -> None:
++    index = _build([_row("BEISPIELMARKT", LEBENSMITTEL)], max_distance=0.3)
++    once = _query(index, "NEUERLADEN beispielmarkt")
++    mixed = _query(index, "NEUERLADEN Beispielmarkt BEISPIELMARKT beispielmarkt")
++    assert mixed.nearest_distance == pytest.approx(once.nearest_distance, abs=1e-12)
++
++
++def test_text_without_a_repeated_word_is_weighted_as_before() -> None:
++    index = _build(
++        [_row("ANANASHAUS", LEBENSMITTEL), _row("BANANENLAND", MIETE)], max_distance=0.9
++    )
++    # n-grams repeat inside one word, or across two words, but no word repeats.
++    assert _query(index, "ANANAS BANANE").nearest_distance == pytest.approx(0.617124, rel=1e-6)
++    assert _query(index, "ANANASANANAS").nearest_distance == pytest.approx(0.572761, rel=1e-6)
++
++
++def test_an_identical_token_that_repeats_a_word_stays_at_distance_zero() -> None:
++    memo = "BEISPIELMARKT BEISPIELMARKT"
++    index = _build([_row(memo, LEBENSMITTEL)], max_distance=0.0)
++    result = _query(index, memo)
++    assert result.nearest_distance == 0.0
++    assert result.failed_gates == frozenset()
++    # The same row, queried with the word once or ten times, is the same memo.
++    assert _query(index, "BEISPIELMARKT").nearest_distance == 0.0
++    assert _query(index, " ".join(["BEISPIELMARKT"] * 10)).nearest_distance == 0.0
++
++
++@pytest.mark.parametrize(
++    "memo",
++    [
++        # A repeated word beside one that is not: the row's own n-gram counts are uneven.
++        "NEUERLADEN BEISPIELMARKT BEISPIELMARKT",
++        # A repeated word whose n-grams also repeat inside it (`ana`).
++        "ANANAS ANANAS",
++    ],
++)
++def test_an_indexed_token_that_repeats_a_word_is_measured_like_the_query(memo: str) -> None:
++    # The row is fitted under the same weighting as the query, so its own token, a
++    # repeat included, is at distance 0 and passes even `max_distance = 0`.
++    index = _build([_row(memo, LEBENSMITTEL)], max_distance=0.0)
++    result = _query(index, memo)
++    assert result.nearest_distance == 0.0
++    assert result.failed_gates == frozenset()
++    assert result.account == LEBENSMITTEL
++
++
++def test_repeating_a_word_in_an_indexed_token_does_not_move_it_closer() -> None:
++    once = _build([_row("NEUERLADEN BEISPIELMARKT", LEBENSMITTEL)], max_distance=0.0)
++    repeated = _build(
++        [_row(_repeated("NEUERLADEN", "BEISPIELMARKT", 5), LEBENSMITTEL)], max_distance=0.0
++    )
++
++    # The row with the word five times is the same row as the one with it once.
++    assert _query(repeated, "NEUERLADEN BEISPIELMARKT").nearest_distance == 0.0
++    for memo in ("BEISPIELMARKT", "NEUERLADEN STROMANBIETER BEISPIELMARKT"):
++        assert _query(repeated, memo).nearest_distance == pytest.approx(
++            _query(once, memo).nearest_distance, abs=1e-12
++        )
++
++
++def test_exclude_counts_a_repeated_word_of_the_excluded_row_once() -> None:
++    excluded = _row("BEISPIELMARKT BEISPIELMARKT", LEBENSMITTEL)
++    plain = _row("BEISPIELMARKT", LEBENSMITTEL)
++    other = _row("BEISPIEL GMBH", MIETE)
++    with_repeat = _build([excluded, plain, other])
++    without = _build([_row("BEISPIELMARKT", LEBENSMITTEL), plain, other])
++
++    left_out = _query(with_repeat, "BEISPIELMARKT", exclude=excluded)
++    reference = _query(without, "BEISPIELMARKT", exclude=_row("BEISPIELMARKT", LEBENSMITTEL))
++    assert left_out.nearest_distance == pytest.approx(reference.nearest_distance, abs=1e-12)
++    assert left_out.margin == pytest.approx(reference.margin, abs=1e-12)
++
++
+ # --- malformed input ---------------------------------------------------------------
+ 
+ 

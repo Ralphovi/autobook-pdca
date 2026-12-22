@@ -1,0 +1,13 @@
+{
+  "mode": "stacked-pr",
+  "branch": "fix/263-reader-b0-accepted-risks-ch14",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/269",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-21",
+  "id_pending": false,
+  "patch_digest": "79c19550014b6bd9bff4d4fb6a91c3304e8f31fdb9c6a8622f75be21c1f7077e",
+  "cut_from": "76c4911e6d0da337fac36cb71ed0a44d7292d293",
+  "stacks_on": []
+}

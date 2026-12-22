@@ -1,0 +1,12 @@
+{
+  "mode": "new-pr",
+  "branch": "fix/262-reader-load-hardening-b0-findings",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/268",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-21",
+  "id_pending": false,
+  "patch_digest": "934ba1ef09d23d5502578977764af8832b437abead13196426e1be0aa80cff1a",
+  "cut_from": "12f1bee1aeb4315004398f5b215a5df0eb76d292"
+}

@@ -1,0 +1,488 @@
+diff --git a/.oss-scanner/threat_model.md b/.oss-scanner/threat_model.md
+index b6032ac..ecbd4b7 100644
+--- a/.oss-scanner/threat_model.md
++++ b/.oss-scanner/threat_model.md
+@@ -135,7 +135,9 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+     UTF-8 or ASCII (`ENCODING:USASCII` with `CHARSET:NONE`) as "unsupported character
+     set" instead of decoding it as UTF-8 (an ASCII file is read as ASCII: a byte above 127
+     in it does not parse), counts a nested statement as a second one, reads a card's issuer
+-    from the sign-on only, reads amounts and dates in ASCII digits only (a fullwidth or
++    from the sign-on only (in a file of several bodies, each statement from the first
++    sign-on of the top-level `OFX` it stands in, never another body's; an `OFX` below
++    the top level is no body), reads amounts and dates in ASCII digits only (a fullwidth or
+     Arabic-Indic digit is no number), decides whole cents on the exact value of every line
+     and every stated balance (`AVAILBAL` included; a `BALLIST` entry of `BALTYPE` `PERCENT`
+     or `NUMBER` is a rate or a count, no balance), and rejects an amount outside SQLite's
+@@ -166,7 +168,10 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+     and a closing tag finds what it ends in a few steps, an element of no profile by its
+     name in a hash table of the names open (Python's randomized string hash; with
+     `PYTHONHASHSEED` fixed, names could be crafted to share a bucket); tag names are never
+-    interned. However many statements a file holds, its hold scan reads staging a bounded
++    interned. The hold scan tells its entries apart without hashing a statement's closing
++    balances again for each of its accounts, so its time does not rest on an interpreter
++    that keeps a tuple's hash (3.14 does, 3.11 to 3.13 do not). However many statements a
++    file holds, its hold scan reads staging a bounded
+     number of times while the call holds the store (the admitted identities' sources once,
+     each matching source's admitted statements once, each distinct hold written once), so
+     a file of many statements cannot stretch the time the store is held per statement.
+diff --git a/src/autobook/pipeline/statement_source.py b/src/autobook/pipeline/statement_source.py
+index 0a5919f..8af3782 100644
+--- a/src/autobook/pipeline/statement_source.py
++++ b/src/autobook/pipeline/statement_source.py
+@@ -529,7 +529,7 @@ class _Found:
+     def __init__(self, card: bool, slot: int) -> None:
+         self.card = card
+         self.slot = slot  # its place among the statements, in the order they open
+-        self.accounts: list[_Account | None] = []  # one per account aggregate in it
++        self.accounts: list[_Account | Identity | None] = []  # one per account aggregate
+         self.closings: dict[_Closing, None] = {}  # every intact end-of-day closing balance
+         self.curdef: str | None = None  # the first CURDEF directly in it
+         # An intact record in it carries a correction marker, or one that counts at once
+@@ -541,9 +541,14 @@ class _Found:
+             self.accounts.append(account)
+ 
+ 
++# Closing balances as the hold scan tells them apart (`_Parse.scanned`): the first tuple
++# of them read, and its number.
++_Shape = tuple[tuple[EodBalance, ...], int]
++
+ # What a cash statement yields, once it ended: whether it is a card's, its accounts (a
+-# None for none), whether it carries markers, and its closing balances.
+-_Entry = tuple[bool, list[_Account | None], bool, tuple[EodBalance, ...]]
++# None for none; once the scan read one, the identity it read it as), whether it carries
++# markers, and its closing balances.
++_Entry = tuple[bool, list[_Account | Identity | None], bool, tuple[EodBalance, ...]]
+ 
+ 
+ class _Mark:
+@@ -654,7 +659,17 @@ class _Parse:
+         self.cash = 0  # cash statements, at any depth
+         self.invest = 0  # investment statements, at any depth
+         self.statement: _Node | None = None  # the cash statement, while the tree is kept
+-        self.issuer: tuple[str | None, str | None] | None = None  # the sign-on's ORG, FID
++        # The sign-on's ORG and FID in the element at the top level being read (a body):
++        # the first FI on the sign-on's path in it. Each body has its own, so that a
++        # statement takes the one of its own body, and an issuer never crosses to another.
++        self.issuer: tuple[str | None, str | None] | None = None
++        # Where the statements change issuer: the place (`_Found.slot`) of the first one
++        # of each run of bodies of one issuer, and that issuer ((None, None): none).
++        # Written as a body that holds a statement ends (`_body_ended`), so that a run of
++        # bodies of one issuer costs one, however many bodies it has.
++        self.bounds = array("q")
++        self.issuers: list[tuple[str | None, str | None]] = []
++        self.since = 0  # the place the statements of the body being read begin at
+         # An intact record outside every cash statement carries a correction marker, or one
+         # that counts at once (`_mark`) was read in no statement known.
+         self.loose = False
+@@ -829,12 +844,17 @@ class _Parse:
+         if _TEXT.search(self.body, cursor):
+             self.error()  # text after the last tag
+         self._unwind(0)  # an element not ended
++        self._body_ended()
+         self.body = ""  # read: what is kept of it is in the tree and the scan
+ 
+     def _count(self, parent: _Open, name: str) -> bool:
+-        """Count an element at the top level; whether it is the first there."""
++        """Count an element at the top level; whether it is the first there. It begins a
++        body of its own: the one before it ended."""
+         if parent.tag != _ROOT:
+             return True
++        self._body_ended()
++        self.issuer = None
++        self.since = len(self.entries)
+         self.tops += 1
+         if self.tops > 1:
+             self._drop()  # the body is not one element
+@@ -842,6 +862,15 @@ class _Parse:
+         self.top = name
+         return True
+ 
++    def _body_ended(self) -> None:
++        """The element at the top level being read ended: its statements take its issuer."""
++        if self.since == len(self.entries):
++            return  # it holds no statement
++        issuer = self.issuer or (None, None)
++        if not self.issuers or self.issuers[-1] != issuer:
++            self.bounds.append(self.since)
++            self.issuers.append(issuer)
++
+     def leaf(self, name: str, start: int, end: int) -> None:
+         """A leaf element, its text ``body[start:end]`` (none for -1): kept where the
+         reader or the scan reads it, else only checked for its place. One of a level let
+@@ -879,10 +908,11 @@ class _Parse:
+         if len(self.stack) >= _MAX_DEPTH:
+             self.error()
+             self._let_go()
+-        first = False
++        first = top = False
+         if not hidden:
+             first = self._count(parent, name)
+             first = parent.admit(name, self) and first
++            top = parent.tag == _ROOT  # a body, the first or another
+         here = _Open(_Node(name), self._enter(name, at))
+         here.found = None if covers else parent.found
+         here.record = _Mark(here.found, gone=True) if hidden else parent.record
+@@ -901,7 +931,8 @@ class _Parse:
+             self._drop()  # refused, only scanned
+         elif name == "STMTTRN":
+             here.record = _Mark()
+-        if 0 <= parent.path < len(_SIGNON) and name == _SIGNON[parent.path] and first:
++        # Each body's sign-on is read, the first one on its path in it.
++        if 0 <= parent.path < len(_SIGNON) and name == _SIGNON[parent.path] and (first or top):
+             here.path = parent.path + 1
+         if name == "FI":
+             here.collect = here.path == len(_SIGNON)
+@@ -909,7 +940,11 @@ class _Parse:
+             here.collect = here.found is not None
+         elif name == "CURRENCY":
+             here.collect = parent.collect and parent.tag == "LEDGERBAL" and not hidden
+-        here.reads = here.owns or here.collect or here.path > 0
++        # The sign-on's path and FI are levels the scan reads in the first body only, as
++        # they were before another body's issuer was read: what `_let_go` lets go of past
++        # the depth limit, in any body, is what it was, and so is what the scan reports.
++        signon = here.path > 0 and self.tops == 1
++        here.reads = here.owns or (here.collect and here.path < 0) or signon
+         self.idle += not here.reads
+         here.keep = here.keep or here.collect or (self.tree and parent.keep)
+         here.attached = parent.keep and (self.tree or (first and name in parent.once))
+@@ -1128,25 +1163,51 @@ class _Parse:
+         entries[slot] = entry
+ 
+     def scanned(self) -> tuple[Scanned, ...]:
+-        """What the file yields for the hold scan, each entry once. What the statements
+-        left is let go of as it is read, so that it and the result are not both kept."""
+-        org, fid = self.issuer or (None, None)
+-        found: dict[Scanned, None] = {}
+-        previous = None
+-        for slot, entry in enumerate(self.entries):
+-            self.entries[slot] = None
+-            if entry is None or entry is previous:  # a run shares one entry: read once
+-                continue
+-            previous = entry
++        """What the file yields for the hold scan, each entry once, in the order found. A
++        card's issuer is the one of the body its statement is in: a run of statements
++        that shares one entry is read again where the issuer changes. What the statements
++        left is let go of as it is read, so that it and the result are not both kept: an
++        account is replaced by the identity it is read as, which the result holds anyway,
++        and from which it is read again under another issuer.
++
++        An entry is told from another without hashing its closing balances for each of
++        its accounts, as hashing a ``Scanned`` would on an interpreter that keeps no
++        tuple's hash (3.13 and before): they are looked up once each time an entry is
++        read, for the first equal tuple and its number. An identity is found under
++        itself the first time, and with the markers and that number after."""
++        shapes: dict[tuple[EodBalance, ...], _Shape] = {}  # each distinct closings, numbered
++        found: dict[Identity | None | tuple[Identity | None, bool, int], Scanned] = {}
++
++        def add(identity: Identity | None, markers: bool, shape: _Shape) -> None:
++            closings, number = shape
++            kept = found.get(identity)
++            if kept is None:
++                found[identity] = Scanned(identity, markers, closings)
++            elif kept.markers != markers or kept.closings is not closings:
++                key = (identity, markers, number)
++                if key not in found:
++                    found[key] = Scanned(identity, markers, closings)
++
++        entries, bounds, issuers = self.entries, self.bounds, self.issuers
++        run = -1  # the run of bodies of one issuer the statement at `slot` is in
++        previous: tuple[_Entry | None, int] = (None, -1)
++        for slot, entry in enumerate(entries):
++            entries[slot] = None
++            while run + 1 < len(bounds) and bounds[run + 1] <= slot:
++                run += 1
++            if entry is None or (entry is previous[0] and run == previous[1]):
++                continue  # a run shares one entry: read once for each issuer
++            previous = (entry, run)
+             card, accounts, markers, closings = entry
+-            accounts.reverse()
+-            while accounts:
+-                account = accounts.pop()
+-                identity = None if account is None else _identity(card, account, org, fid)
+-                found[Scanned(identity, markers, closings)] = None
++            org, fid = issuers[run] if run >= 0 else (None, None)
++            shape = shapes.setdefault(closings, (closings, len(shapes)))
++            for at, account in enumerate(accounts):
++                identity = _reissued(card, account, org, fid)
++                accounts[at] = identity
++                add(identity, markers, shape)
+         if self.loose:
+-            found[Scanned(None, True, ())] = None
+-        return tuple(found)
++            add(None, True, shapes.setdefault((), ((), len(shapes))))
++        return tuple(found.values())
+ 
+ 
+ # --- the header -----------------------------------------------------------------------
+@@ -1320,6 +1381,20 @@ def _account(node: _Node) -> _Account:
+     )
+ 
+ 
++def _reissued(
++    card: bool, account: _Account | Identity | None, org: str | None, fid: str | None
++) -> Identity | None:
++    """The identity of ``account`` under the issuer ``org``, ``fid``: an account, or the
++    identity it was read as before (`_Parse.scanned`), under this issuer or another."""
++    if account is None:
++        return None
++    if not isinstance(account, Identity):
++        return _identity(card, account, org, fid)
++    if not card or (account.org, account.fid) == (org, fid):
++        return account
++    return Identity("card", account.acctid, org=org, fid=fid)
++
++
+ def _identity(card: bool, account: _Account, org: str | None, fid: str | None) -> Identity:
+     acctid, bankid, branchid, accttype = account
+     if card:
+diff --git a/tests/test_admission.py b/tests/test_admission.py
+index 50c55bd..c5bf045 100644
+--- a/tests/test_admission.py
++++ b/tests/test_admission.py
+@@ -2750,3 +2750,38 @@ def test_a_file_that_cannot_be_read_is_a_usage_error_and_nothing_is_recorded(
+     result = world.propose(world.put(JAN), str(world.root / "in" / "absent.ofx"))
+     assert result.code == 2
+     assert not world.store.exists()
++
++
++# --- the issuer of each card in a file of several bodies --------------------------------------
++
++
++def test_each_card_of_a_refused_file_is_held_under_the_issuer_of_its_own_body(
++    world: World,
++) -> None:
++    # The cards share an ACCTID and are told apart by their issuers: `Card` is EXAMPLE
++    # CARD's, `Card2` the one with FID 9001. The first body is issuer A's (`Card2`); the
++    # second is issuer B's (`Card`), carries a correction and a closing balance that
++    # contradicts the statement admitted for issuer B's card on the same day.
++    admitted = card_file()
++    world.admit(admitted)
++    first = b.ofx(card(balance=None, txns=[]), org="ISSUER A", fid="9001")
++    second = b.ofx(
++        card(
++            balance="-99.00",
++            txns=[b.Txn("C-9", "20260107", "-1.00", correct_fitid="C-1")],
++        ),
++        org="EXAMPLE CARD",
++        fid="1111",
++    )
++    data = first + second
++    assert world.propose(world.put(data)).code == 7
++    assert world.statement(data)["reason"] == "does not parse as OFX"
++
++    identity = importlib.import_module("autobook.pipeline.statement_source").Identity
++    issuer_a = identity("card", "CARD-0001", org="ISSUER A", fid="9001").text()
++    issuer_b = identity("card", "CARD-0001", org="EXAMPLE CARD", fid="1111").text()
++    assert _raised(world, data) == [
++        ("balance_conflict", issuer_b, [checksum(admitted)]),
++        ("cash_correction", issuer_b, []),
++    ]
++    assert issuer_a not in {h["ofx_identity"] for h in _holds(world)}
+diff --git a/tests/test_ofx.py b/tests/test_ofx.py
+index 08136a1..a3a13f9 100644
+--- a/tests/test_ofx.py
++++ b/tests/test_ofx.py
+@@ -9,8 +9,12 @@ from __future__ import annotations
+ 
+ import datetime
+ import importlib
++import shutil
++import subprocess
++import sys
+ import tracemalloc
+ from collections.abc import Callable
++from pathlib import Path
+ from typing import Any
+ 
+ import pytest
+@@ -1747,3 +1751,190 @@ def test_a_closing_tag_finds_what_it_ends_in_a_few_steps_however_many_are_open(
+     with pytest.raises(source.Refused):
+         source.read_statements(data)
+     assert counted.calls < 5 * data.count(b"<"), counted.calls / data.count(b"<")
++
++
++# --- the issuer a scanned card is under -----------------------------------------------------
++
++CARD = b.Stmt(kind="card", acctid="CARD-0001", balance="-30.00", txns=[])
++
++
++def _issuers(data: bytes) -> list[tuple[str | None, str | None]]:
++    """The issuer of each account the scan of a refused ``data`` reads."""
++    scanned = _refusal(data).scanned
++    return [(s.identity.org, s.identity.fid) for s in scanned if s.identity is not None]
++
++
++def test_each_card_of_a_file_of_bodies_is_scanned_under_the_issuer_of_its_own_body() -> None:
++    first = b.ofx(CARD, org="ISSUER A", fid="1111")
++    second = b.ofx(CARD, org="ISSUER B", fid="2222")
++    assert _issuers(first + second) == [("ISSUER A", "1111"), ("ISSUER B", "2222")]
++
++
++def test_a_statement_repeated_in_bodies_of_other_issuers_is_scanned_under_each() -> None:
++    # The three statements yield the same and share one entry: it is read again where the
++    # issuer changes, and its account is still there to be read.
++    first = b.ofx(CARD, org="ISSUER A", fid="1111")
++    second = b.ofx(CARD, org="ISSUER B", fid="2222")
++    issuers = [("ISSUER A", "1111"), ("ISSUER B", "2222")]
++    assert _issuers(first + second + first) == issuers
++    assert _issuers(first + first + second) == issuers
++
++
++def test_a_body_without_a_sign_on_issuer_has_none_and_takes_none_from_another() -> None:
++    issued = b.ofx(CARD, org="ISSUER A", fid="1111")
++    bare = b.ofx(CARD, org=None, fid=None)
++    assert _issuers(issued + bare) == [("ISSUER A", "1111"), (None, None)]
++    assert _issuers(bare + issued) == [(None, None), ("ISSUER A", "1111")]
++    # A statement outside every OFX is in a body of its own, with no sign-on.
++    loose = b.statement(CARD).encode()
++    assert _issuers(issued + loose) == [("ISSUER A", "1111"), (None, None)]
++
++
++def test_an_issuer_read_after_the_statement_is_the_one_of_its_own_body() -> None:
++    # The sign-on stands behind the statement in the second body.
++    first = b.ofx(CARD, org="ISSUER A", fid="1111")
++    second = (
++        "<OFX>\n" + b.statement(CARD) + b.sign_on("ISSUER B", "2222") + "</OFX>\n"
++    ).encode()
++    assert _issuers(first + second) == [("ISSUER A", "1111"), ("ISSUER B", "2222")]
++
++
++def test_an_ofx_nested_in_a_body_is_not_a_body_of_its_own() -> None:
++    nested = b"<OFX>" + b.sign_on("ISSUER B", "2222").encode() + b"</OFX>"
++    data = b.ofx(CARD, nested.decode(), org="ISSUER A", fid="1111")
++    assert _issuers(data) == [("ISSUER A", "1111")]
++
++
++def test_an_ofx_in_an_element_let_go_of_past_the_depth_limit_is_not_a_body() -> None:
++    # `FOO` is let go of to make room for the statements nested in it: what opens in it
++    # after they end is still in it, never at the top level, however the stack looks.
++    signed = b"<OFX>" + b.sign_on("ISSUER B", "2222").encode() + b"</OFX>"
++    data = (
++        b.HEADER.encode()
++        + b"<FOO>"
++        + b"<CCSTMTRS>" * 39
++        + b"<CCACCTFROM><ACCTID>CARD-0001</CCACCTFROM>"
++        + b"</CCSTMTRS>" * 39
++        + signed
++        + b"</FOO>"
++    )
++    assert _issuers(data) == [(None, None)]
++    assert [s.identity.acctid for s in _refusal(data).scanned if s.identity] == ["CARD-0001"]
++
++
++def test_the_first_sign_on_of_a_body_is_the_only_one_read() -> None:
++    twice = b.ofx(CARD, b.sign_on("ISSUER B", "2222"), org="ISSUER A", fid="1111")
++    assert _issuers(twice + b.ofx(CARD, org="ISSUER C", fid="3333")) == [
++        ("ISSUER A", "1111"),
++        ("ISSUER C", "3333"),
++    ]
++
++
++# Past the depth limit, a second body lets go of the levels it let go of before its issuer
++# was read: its sign-on's are no levels the scan reads, as they are in the first body.
++DEEP_SECOND_BODIES = [
++    pytest.param(
++        b"<OFX></OFX><OFX>"
++        + b"<CCSTMTRS>" * 37
++        + b"<SONRS><FI></FI></SONRS></CCSTMTRS><LEDGERBAL><BALAMT>1<DTASOF>20260101"
++        + b"<CURRENCY><CURSYM>EUR</CURRENCY></LEDGERBAL><BANKACCTFROM><ACCTID>B1",
++        ("B1", False, ((100, datetime.date(2026, 1, 1), "EUR"),)),
++        id="a-closing-balance-and-an-account",
++    ),
++    pytest.param(
++        b"<OFX></OFX><OFX><SIGNONMSGSRSV1>"
++        + b"<CCSTMTRS>" * 35
++        + b"<BANKACCTFROM><ACCTID>B0<CCSTMTRS><LEDGERBAL><CURRENCY></CURRENCY></LEDGERBAL>"
++        + b"</CCSTMTRS><STMTTRN><CORRECTFITID></STMTTRN>",
++        ("B0", True, ()),
++        id="a-correction-marker",
++    ),
++]
++
++
++@pytest.mark.parametrize(("body", "expected"), DEEP_SECOND_BODIES)
++def test_a_second_body_nested_past_the_depth_limit_hides_nothing_from_the_scan(
++    body: bytes, expected: tuple[str, bool, tuple[tuple[int, datetime.date, str], ...]]
++) -> None:
++    scanned = _refusal(b.HEADER.encode() + body).scanned
++    read = [
++        (s.identity.acctid, s.markers, tuple((c.amount, c.day, c.currency) for c in s.closings))
++        for s in scanned
++        if s.identity is not None
++    ]
++    assert read == [expected]
++    assert all(not s.markers for s in scanned if s.identity is None)  # none counted loose
++
++
++# --- what the hold scan costs, on every supported interpreter ---------------------------------
++
++_COUNT_HASHES = """
++import importlib
++import sys
++
++sys.path.insert(0, sys.argv[1])
++source = importlib.import_module("autobook.pipeline.statement_source")
++calls = 0
++hash_ = source.EodBalance.__hash__
++
++
++def counted(self):
++    global calls
++    calls += 1
++    return hash_(self)
++
++
++source.EodBalance.__hash__ = counted
++try:
++    source.read_statements(sys.stdin.buffer.read())
++except source.Refused as refused:
++    scanned = refused.scanned
++else:
++    raise SystemExit("the file was not refused")
++shapes = {(len(s.closings), s.identity.acctid is None) for s in scanned}
++print(sys.version_info[0], sys.version_info[1], calls, len(scanned), sorted(shapes))
++"""
++
++
++def _interpreter_that_does_not_cache_tuple_hashes() -> str:
++    """Python 3.14 keeps the hash of a tuple, which hides how often an element is hashed:
++    CPython 3.13 and before do not. The interpreter running pytest if it is one of them,
++    else the first of 3.13, 3.12 and 3.11 on the path."""
++    if (sys.version_info.major, sys.version_info.minor) < (3, 14):
++        return sys.executable
++    for name in ("python3.13", "python3.12", "python3.11"):
++        found = shutil.which(name)
++        if found is not None:
++            return found
++    pytest.skip(
++        "no Python 3.13 or older to run the scan in (the `python3.13` doctor row): this "
++        "interpreter caches the hash of a tuple, so the cost cannot show here"
++    )
++
++
++def test_the_hold_scan_hashes_each_closing_balance_a_bounded_number_of_times() -> None:
++    # A accounts and B closing balances in one statement of a refused file: each account's
++    # entry carries all B balances. Telling the entries apart must not hash them again for
++    # each of the A accounts, as hashing a `Scanned` does where no tuple's hash is kept.
++    n = 1_000
++    data = (
++        b.HEADER.encode()
++        + b"<OFX><STMTRS><CURDEF>EUR"
++        + b"".join(b"<BANKACCTFROM><ACCTID>%d</BANKACCTFROM>" % i for i in range(n))
++        + b"".join(b"<LEDGERBAL><BALAMT>%d<DTASOF>20260101</LEDGERBAL>" % i for i in range(n))
++        + b"</STMTRS></OFX>"
++    )
++    src = str(Path(_source().__file__).resolve().parents[2])
++    run = subprocess.run(  # noqa: S603 - our own interpreter and script
++        [_interpreter_that_does_not_cache_tuple_hashes(), "-I", "-c", _COUNT_HASHES, src],
++        input=data,
++        capture_output=True,
++        timeout=300,
++        check=False,
++    )
++    assert run.returncode == 0, run.stderr.decode()
++    major, minor, calls, entries, shapes = run.stdout.decode().split(maxsplit=4)
++    assert (int(major), int(minor)) < (3, 14), "the scan ran where tuple hashes are kept"
++    assert int(entries) == n  # every account is kept, each with all its closing balances
++    assert shapes.strip() == f"[({n}, False)]"
++    assert int(calls) <= 4 * (n + n), f"{calls} hashes of a closing balance for {n} + {n}"

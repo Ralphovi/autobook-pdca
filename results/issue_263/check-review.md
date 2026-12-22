@@ -1,0 +1,21 @@
+Review of issue #263, which records five existing ledger-reader risks in chapter 14 and qualifies the scanner threat model’s cache claim.
+
+| Item | Verdict | Basis |
+|------|---------|-------|
+| C1 Spec | PASS | The brief defines five distinct disclosures and an objective completion check. Plan explicitly approved omitting the root-name entry that the issue originally requested (`brief.md:5`, `brief.md:100`). |
+| C2 Reproduction (red pre-fix) | PASS | With the patch stashed, §14.4 had 10 entries and zero occurrences of all six required terms. The scanner model had zero `load_file` lines (`docs/design/architecture/14-threat-model.md:119`, `.oss-scanner/threat_model.md:561`). |
+| C3 Change | PASS | The patch stays within the approved documentation scope. The chapter adds exactly five entries, §14.3 and §14.5 compare byte-for-byte with the base, and the scanner change is confined to the cache claim (`docs/design/architecture/14-threat-model.md:183`, `.oss-scanner/threat_model.md:561`). |
+| C4 Verification (red→green) | PASS | After restoring the patch, all six required terms appeared once, the three excluded terms stayed at zero, §14.4 reached 15 entries, and the scanner count reached one. Local docs and typos sessions passed (`docs/design/architecture/14-threat-model.md:119`, `gate-logs/C4-ci.log:150`). |
+| C5 Causal adequacy | PASS | The disclosures match the reader’s snapshot and nested-load boundaries and keep the read-only export exposure visible after #38. The documentation introduces no capability probe or runtime guard (`src/autobook/book/reader.py:391`, `src/autobook/book/reader.py:577`, `docs/design/architecture/14-threat-model.md:224`). |
+| T1 Structure | PASS | Chapter 14 is the canonical place to find the acceptance rationale and owners. The scanner model points readers there for the plugin exception (`docs/design/architecture/14-threat-model.md:119`, `.oss-scanner/threat_model.md:563`). |
+| T2 Shape | PASS | The independent changed-path check and frozen gate confirm that the security-model edit updates chapter 14. The scanner cache claim and chapter agree on the scope of the plugin exception (`gate-logs/T2-threat-model.log:10`, `docs/design/architecture/14-threat-model.md:198`). |
+| T3 Runtime | N/A | Both changed files are documentation. The patch changes no runtime path, dependency, test module, or testenv file (`gate-logs/C4-testenv-collect.log:10`). |
+| T4 Contribution | N/A | The publish gate audits the PR description and commit message once those artifacts are drafted. Check’s audit was deferred by design (`gate-logs/T4-contribution.log:10`). |
+| T5 Judgment | NEEDS-HUMAN | Confirm the recorded prior-art search is sufficient for sign-off. The brief records merged-history and closed-PR searches for both affected paths, and the supplied target’s single synthetic commit and lack of a remote prevented an independent check for a prior disposition (`brief.md:18`). |
+| Validation — fitness-to-purpose | NEEDS-HUMAN | Decide whether to accept these five exposures for ledger users. The plugin cache exception and the possibility of duplicate entries in read-only exports remain relevant after the planned writer preflight (`docs/design/architecture/14-threat-model.md:198`, `docs/design/architecture/14-threat-model.md:219`). |
+
+The independent red→green check verifies documentation coverage. Local `nox -s docs typos` passed, and the frozen full CI log records 2,929 tests passed, 15 deselected, and all eight sessions successful. The pytest red→green wrapper reported `unverifiable` because the patch ships no test, as expected for this documentation change. The test-environment gate found no changed dependency or test surface to collect. (`brief.md:6`, `gate-logs/C4-ci.log:113`, `gate-logs/C4-ci.log:143`, `gate-logs/C4-verify.log:10`, `gate-logs/C4-testenv-collect.log:10`.)
+
+I assessed the wording against the target reader and writer design. For the Beancount 3.2.x cache-versus-parse behavior, the review used source inspection and the observations recorded in the brief. The restored target passes the reverse-apply check against the supplied patch. (`src/autobook/book/reader.py:482`, `src/autobook/book/reader.py:592`, `AGENTS.md:394`, `brief.md:67`.)
+
+<!-- pdca:leaf-complete -->

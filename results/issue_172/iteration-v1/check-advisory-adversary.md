@@ -1,0 +1,28 @@
+# Adversarial review: issue 172, rejected-file-scan-order-and-attribution
+
+**Evidence re-checked.** The gate's red→green is real. `gate-logs/C4-verify.log` shows that with the production hunks reverted, exactly the two new cases fail, each for the reason the brief predicts:
+- `[one-call]` gets `holds == []`.
+- `[several-statements-one-malformed]` gets P1 admitted (`None`, not `MISSING`).
+
+I re-ran `tests/test_balance_chain.py` and `tests/test_admission.py` on the patched `$PDCA_TARGET`: 366 passed. Both new tests go through the production path (`world.propose` → `cli.main` → `admit_statements`). Neither re-implements the logic.
+
+**The fix is refuted.** The order-independence it claims holds only in the direction the new test exercises.
+
+- NEEDS-HUMAN [impl] — **A rejected file's holds still depend on where it sorts in the call: one call can leave an extra stale hold.** `_scan_rejected` (`src/autobook/pipeline/admission.py:329-345`) only *adds* holds against the final admitted set. It never revisits the holds `_judge`'s `_scan_covered` (`admission.py:388`) raised against the smaller set admitted at judge time. `_View.contradicting` (`admission.py:670-688`) names only the nearest covered balance, so a judge-time hold against the nearest *later* balance goes stale once a file admitted later in the call covers the gap to the nearest *earlier* one.
+  - **Setup (reproduced on the patched target).** I wrote a probe test in my scratch dir that uses `tests/test_balance_chain.py`'s helpers.
+    - `LATER = st("20260216","20260228","91.00", line("20260225","-4.00"))` is admitted first, then `FIRST_TEN`. That leaves the 11th–15th as a gap.
+    - `MIDDLE = st("20260211","20260220","95.00", line("20260213","-5.00"))`.
+    - `R = EARLY_LINE`, the brief's own R.
+  - **Two calls** (`MIDDLE`, then `R`): `holds == [conflict(R, R, FIRST_TEN)]`.
+  - **One call** (`reasons(world, R, MIDDLE) == [EARLY_LINE_REASON, None]`): `holds == [conflict(R, R, FIRST_TEN), conflict(R, R, LATER)]`.
+    - At judge time the 11th–15th are uncovered, so R is compared with `LATER` and held against it.
+    - The end scan then compares R with `FIRST_TEN` and adds that hold. Nothing removes the `LATER` hold.
+  - **Why it matters.** This breaks invariant (1) and success criterion (a) of the brief: "a hold the two-call path would not raise also fails the test". Before the fix this case gave `[R vs LATER]`; now it gives a superset. The bundled test (`tests/test_balance_chain.py:401-415`) only covers the case where the judge-time scan raised *nothing*, so it cannot catch this.
+  - **Likely fix.** In `_scan_rejected`, replace the `balance_conflict` holds this call's judging raised for the file with the end scan's result. Don't just add to them. Leave holds from earlier calls alone, because hold clearing is out of scope. Then add this case, both orders, to the parametrized test.
+- NEEDS-HUMAN [impl] — **The new 0005 sentence makes the same false claim.** `docs/design/proposals/draft/0005-beancount-ledger.md:623-625` says "A rejected statement is compared with the statements its call finally admits, so the holds it records do not depend on where it sorts in the call." The case above contradicts it: R is also left held against a statement the final comparison would not name. The `_scan_rejected` docstring (`admission.py:335-340`) says the same. Fix both with the code finding above.
+- **Wording nit (not NEEDS-HUMAN).** In the same rewrite, at `0005-beancount-ledger.md:621-623`, the parenthetical "(this is not done for a periodless source…)" now hangs off the "the nearest suffices" sentence instead of off the scan itself. A reader may take it to say only the *reasoning* is skipped for a periodless source. Otherwise the text matches `_View.contradicting` (nearest on either side, earlier first, one statement named). Requirement (d) is met in substance.
+- **Test (c) is weaker than its stated goal (not NEEDS-HUMAN).** `tests/test_balance_chain.py:493-519` proves February is not covered in USD (`u3` is `UNCOVERED`, and `leaving_out` is held against `u3`, not `u1`). It cannot show "the observed line is not in the USD sum", because the USD sum over an uncovered February is never consulted. The later `passed(u1, 50000)` only shows the line is counted once when `u2` carries it. This is regression-only and green in both legs; I'm noting it, not blocking on it.
+- **Attribution change (3): attempted, could not refute.** `statement_source.py:1630` passes `malformed=parse.misshapen` only on the `MULTIPLE` branch. Single-statement misshapen files still take `NOT_OFX` (`:1633`) and stay unattributed. Header-refused files never reach `MULTIPLE` (`:1626`). `_attributed` (`admission.py:357-364`) returns `None` for the flag, the `MULTIPLE` text is unchanged, and the well-formed several-source siblings stay green. `misshapen` is set for the whole file, so a misshapen element anywhere, not only inside a statement, makes a two-statement file unattributed. That matches the conservative reading the brief records, so it is not a defect.
+- **Withdrawn files: attempted, could not refute.** `_all_or_none` no longer calls `_scan_covered` itself (`admission.py:323-326`). `_scan_rejected` now also runs `_scan` (same date) on a withdrawn file, but `_judge` already ran it while the file was admitted, and `Store.hold` uses `INSERT OR IGNORE` (`staging.py:1012-1026`), so nothing is doubled. Holds against withdrawn files are deleted by `Store.withdraw` before the end scan (`staging.py:1006-1010`). A periodless source's view is empty (`admission.py:538-539`), so its withdrawn coverage cannot leave a stale covered-days hold. `test_the_first_call_drops_the_holds_raised_only_against_what_it_discards` stays green.
+
+<!-- pdca:leaf-complete -->

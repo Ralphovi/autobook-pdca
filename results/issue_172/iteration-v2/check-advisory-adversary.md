@@ -1,0 +1,28 @@
+# Adversarial review — issue 172 (rejected-file scan order and attribution)
+
+I re-ran the evidence on a scratch venv (Python 3.14, beancount 3.x, pytest). On the patched
+`$PDCA_TARGET`, `tests/test_balance_chain.py` and `tests/test_admission.py` pass (370 passed).
+The full suite also passes (2928 passed, 16 skipped). The frozen `gate-logs/C4-verify.log`
+shows the right red: the 3 one-call cases of (a) and the new (b) case fail with the production
+hunks reverted. The tests go through the production path (`world.propose` → `admit_statements`),
+not a copy of it. All probes are scratch files in this leaf's cwd. I made no edit to the target.
+
+## Findings
+
+- NEEDS-HUMAN [human] — **One-call grouping still leaves an extra hold, this time from the pair rule in `_chain`.** `_chain` (`src/autobook/pipeline/admission.py:1220-1226`) records `DOES_NOT_RECONCILE` holds at judge time, against the set admitted at that moment (neighbouring pairs plus failed rechecks with their anchor). `_scan_rejected` (`admission.py:329-347`) never goes back over them. Concrete case (Assets:Checking, no lines anywhere): admit `B=st(0121,0131,"80.00")`, `Y=st(0116,0120,None)`, `A=st(0101,0110,"100.00")`, in that order. Then hand over `R=st(0111,0115,"100.00")` and `X=st(0116,0120,"80.00")`.
+  - **Two calls** (`[X]`, then `[R]`): reasons `[None]`, `[DOES_NOT_RECONCILE]`; holds `[conflict(R,R,X)]`.
+  - **One call** (`[R, X]`, R sorts first): reasons `[DOES_NOT_RECONCILE, None]`; holds `[conflict(R,R,B), conflict(R,R,X)]`.
+
+  The reasons and the final admitted set {A,Y,B,X} are the same both ways. The `{R,B}` hold is stale: X and B agree, and in the two-call order B's recheck anchors on X, not R. This is the same class iteration 1 was sent back for (a judge-time "nearest" hold that is never revisited), reached through `_chain` instead of `_scan_covered`. It already existed before this patch, and the brief's pinned design names only `_scan` and `_scan_covered`. But the brief's invariant (1) is stated for "the holds a call records for a file it rejects", and this case breaks it. A human must decide: is the pair rule's rejection evidence inside #172's invariant (rebuild), or is it a follow-up issue? In the follow-up case the claims below must be narrowed.
+- NEEDS-HUMAN [impl] — **The new prose claims more than the code delivers.** The `_scan_rejected` docstring (`admission.py:332-335`) says the holds "the file records do not depend on where it sorts in the call", with no qualifier. The case above shows that is false for a `DOES_NOT_RECONCILE` rejection. 0005 (`docs/design/proposals/draft/0005-beancount-ledger.md:626-628`) and the threat model (`.oss-scanner/threat_model.md:292-294`) say "the holds this scan records", which is true in the narrow sense but reads as the whole guarantee. If the finding above is deferred, scope the docstring to the scan's holds (same-date and covered-days) and say that the pair rule's holds are judged against what was admitted at the time.
+- NEEDS-HUMAN [impl] — **The same-date half of the fix has no test.** I deleted the end-of-call `_scan(...)` in `_scan_rejected` (`admission.py:346`), leaving only `_scan_covered`, and the **whole suite stays green** (2928 passed). The code is needed, though. Take `FIRST_TEN` admitted, `R = st(0211,0215,"100.00", line(0209,"-1.00"))` (rejected before its period), and `X = st(0211,0215,"95.00", line(0213,"-5.00"))`, with a memo chosen so that X's checksum sorts after R's. Two calls give `[conflict(R,R,X)]`. With that line removed, one call gives `[]`: `_View.contradicting` returns None for a same-day balance (`admission.py:680-681`), and R's judge-time `_scan` ran before X was admitted. The brief's invariant (1) explicitly covers "the same-date comparison and the comparison over covered days alike". Add a parametrize case for it to `test_the_holds_of_a_rejected_file_do_not_depend_on_where_it_sorts_in_the_call` (`tests/test_balance_chain.py:428`).
+
+## Attempted and not refuted
+
+- **Iteration-1 regression.** I put the judge-time `_scan_covered` back into `_judge`. The `a-nearer-one-admitted-after-it-one-call` case (`tests/test_balance_chain.py:428`) then fails and nothing else does. The test pins the earlier stale-hold bug.
+- **Doubled or orphaned holds from the end scan.** `Store.hold` is `INSERT OR IGNORE` on `hold_id` (`src/autobook/staging.py:1012-1026`). `Store.withdraw` deletes holds that name the withdrawn checksum (`staging.py:1006-1010`). The judge-time same-date holds are a subset of the final ones (every same-date balance is compared, not only the nearest). I found no case that doubles a hold or leaves one against a withdrawn statement.
+- **(b) attribution.** `malformed` is set only on the `MULTIPLE` branch (`src/autobook/pipeline/statement_source.py:1630`). Header and `NOT_OFX` refusals already return None in `_attributed` (`admission.py:350-371`), and the semantic checks in `_statement` never raise `Refused`. I found no well-formed multi-statement file that is newly treated as unattributed, other than the conservative reading decided at Plan.
+- **(c) observed-only currency.** I tried a mutation that sums every part's lines in a currency, not only the lines of statements carrying it. Test (c) stays green under it. But a USD statement that covers the day must also carry the observed line (overlap rule), and the line is then counted once by its key, so the difference can't be seen through the chain. That is not a weak test.
+- **(d) spec text.** `0005:613-628` matches `_View.contradicting` (`admission.py:670-688`): the earlier balance first, then the later one, one statement named, same-day balances excluded.
+
+<!-- pdca:leaf-complete -->

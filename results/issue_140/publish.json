@@ -1,0 +1,12 @@
+{
+  "mode": "new-pr",
+  "branch": "fix/140-knn-repeated-words-dilute-distance",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/264",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-21",
+  "id_pending": false,
+  "patch_digest": "80e29d4662b2cc151707b845d641ffae290efab021b32b550e00800f0429236d",
+  "cut_from": "12f1bee1aeb4315004398f5b215a5df0eb76d292"
+}
