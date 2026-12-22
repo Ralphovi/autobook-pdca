@@ -346,22 +346,29 @@ other 41 were reviewed on 12-02, 12-06, 12-09 and 12-14.
   - §10 follow-ups went unfiled for the 5th review in a row: 6 items across issue_140,
     172, 262 and 263 (#1095 open). Filed below.
 - **New: the codex Check reviewer can abort with no verdict** (issue_171). `codex exec`
-  exited 1: "This thread is configured to ask a human for approval. `codex exec` runs
-  non-interactively and immediately rejects approval requests"
-  (`results/issue_171/check-review.error.log`). The reviewer argv never set
-  `approval_policy`, so one command that asked to escalate (probably the `python3.13` run)
-  ended the whole review. The bundle had to be signed off with "no advisory review" in §6.
+  exited 1 after about 3 minutes, and the cause is not known
+  (`results/issue_171/check-review.error.log`). The log shows a startup warning, printed
+  before the review began: "This thread is configured to ask a human for approval.
+  `codex exec` runs non-interactively and immediately rejects approval requests". The
+  reviewer argv never set `approval_policy`. The run then went on; the last memory sample,
+  11 s before exit, still shows `python3.13 -m pytest … tests/test_admission.py
+  tests/test_ofx.py` running. No line ties the exit to a rejected approval request. That
+  an escalated command ended the review is a hypothesis, not a finding. The bundle had to
+  be signed off with "no advisory review" in §6. (Corrected 2026-12-22, #55: this entry
+  first stated the approval rejection as the cause.)
   The same log shows the codex reviewer loads the user's personal MCP servers
   (`sparkyfitness`), the codex version of what 0dd6155 fixed for the claude leaves.
 - **New, already being handled locally:** issue_171's `<=3.13`-only defect can go red only
-  when `python3.13` exists on the host. The doctor check is Ralphovi/autobook-pdca#50 (an
-  uncommitted `pdca.toml` change). Its test's interpreter probe is Ralphovi/autobook#266.
+  when `python3.13` exists on the host. The doctor check is Ralphovi/autobook-pdca#50,
+  committed in 0fb7848 (PR #51). Its test's interpreter probe is Ralphovi/autobook#266.
 
 ## Process deltas
 - Agent-skill/config (instance config value, so this repo): the codex reviewer runs with
-  `-c approval_policy="never"`. A command that needs approval now fails inside the review
-  instead of aborting it. `pdca.toml:246` (`[leaves.reviewer]` argv, with a comment at
-  `:237-239`). Status: applied in the working tree, 2026-12-21; to be committed by the human.
+  `-c approval_policy="never"`. This is a precaution, not a confirmed fix. It removes the
+  startup warning, and if an approval request did end the run, that command now fails
+  inside the review instead. It does not explain the issue_171 exit if the cause was
+  something else. `pdca.toml:246` (`[leaves.reviewer]` argv, with a comment at
+  `:237-239`). Status: committed in c6a7a83 (PR #51, merged 2026-12-22).
 - No delta for the recurring signals already routed (#575, #761, #1093, #1095, #1241).
   Asking again adds nothing.
 
@@ -380,15 +387,18 @@ other 41 were reviewed on 12-02, 12-06, 12-09 and 12-14.
 - Open Act item, owner Eduard: keep personal MCP servers out of the codex reviewer, as
   0dd6155 did for claude leaves. Next step: confirm which codex config override disables
   `mcp_servers` for one run, then add it to the reviewer argv. Revisit at the next review.
-- Open Act item, owner Eduard: commit the `python3.13` doctor check (#50) along with the
-  reviewer argv change.
+- Done: the `python3.13` doctor check (#50) and the reviewer argv change were committed
+  together in PR #51 (0fb7848, c6a7a83).
 - Still open from earlier reviews: #252–#261 are filed and not yet triaged. The review-file
   redesign (#214/#215) is still a design phase for the human to schedule.
 
 ## How effectiveness will be judged
-- After the `approval_policy` change: in the next 3 cycles, no Check reviewer
-  `check-review.error.log` says it "rejects approval requests", and no §6 item says "leaf
-  produced no usable verdict" for the codex reviewer.
+- After the `approval_policy` change: in the next 3 cycles, no §6 item says "leaf produced
+  no usable verdict" for the codex reviewer, and no codex reviewer exits non-zero without a
+  cause shown in its `check-review.error.log`. The approval warning alone does not count:
+  "never" removes it whatever the cause was. If an unexplained exit recurs, diagnose the
+  cause before applying another delta. (Replaced 2026-12-22, #55: the first criterion,
+  no "rejects approval requests" in the log, was met by the setting itself.)
 - The next Act review finds #270–#273 triaged. Any §10 follow-up still unfiled counts
   against #1095.
 - Criteria from earlier reviews still stand for #575, #719, #761, #1093, #1094, #1095,
