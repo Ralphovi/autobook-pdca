@@ -1,0 +1,1053 @@
+diff --git a/.oss-scanner/threat_model.md b/.oss-scanner/threat_model.md
+index ca0f247..4365395 100644
+--- a/.oss-scanner/threat_model.md
++++ b/.oss-scanner/threat_model.md
+@@ -48,25 +48,36 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+   stages from an admitted statement to an approved row. It stages proposals in SQLite
+   (or PostgreSQL; proposal 0005 §11).
+   - The **staging store** (`src/autobook/staging.py`) is built in part (#160, #31):
+-    SQLite at schema version 4, with every table and column of proposal 0005 §11 and the
+-    records of the mined rules: the acceptances and rejections `rules accept` writes, and
+-    the count of corrections review recorded against each rule, which `decide` writes in
+-    the transaction of the decision (version 4). Of the section 11 tables only
+-    `statements`, `statement_lines`, `proposals` and `correction_holds` are written, by
+-    admission (a proposal is staged `pending`, with the line's facts and an `AB-` ULID);
+-    `reviews`, by `review-file`; and the decision columns of `proposals` (`status`,
+-    `approved_account`, `approved_splits`, `human_correction`, `revision`,
+-    `matched_entry`, `match_source`, `applied_entry`), by `decide` (#194, *Review file*,
+-    below); the others are empty. An older store (version 1 to 3) is upgraded in place,
+-    additively, in one transaction when `propose` or `review-file` opens it, or by `rules
+-    accept` in the transaction of its records; `decide` opens the store
+-    as it is and never creates or upgrades one, so a refused file leaves it
++    SQLite at schema version 5, with every table and column of proposal 0005 §11, the
++    owned file the store belongs to, and the records of the mined rules: the acceptances
++    and rejections `rules accept` writes, and the count of corrections review recorded
++    against each rule, which `decide` writes in the transaction of the decision (version
++    4). Of the section 11 tables only `statements`, `statement_lines`, `proposals` and
++    `correction_holds` are written, by admission (a proposal is staged `pending`, with the
++    line's facts and an `AB-` ULID); `reviews`, by `review-file`; and the decision columns
++    of `proposals` (`status`, `approved_account`, `approved_splits`, `human_correction`,
++    `revision`, `matched_entry`, `match_source`, `applied_entry`), by `decide` (#194,
++    *Review file*, below); the others are empty. An older store (version 1 to 4) is
++    upgraded in place, additively, in one transaction when `propose` or `review-file`
++    opens it, or by `rules accept` in the transaction of its records; `decide` opens the
++    store as it is and never creates or upgrades one, so a refused file leaves it
+     byte-identical. On a store older than version 4 it refuses (exit 2, `--check` too) a
+-    decision that would record a correction against a rule, which it could not count. It
+-    is private (directory 0700, file 0600; a store
+-    with wider permissions, another owner or an unknown schema version is refused), and
+-    one `propose` call is one `BEGIN IMMEDIATE` transaction, committed once or not at
+-    all (*Statement admission*, below); a `review-file` or `decide` call is one too.
++    decision that would record a correction against a rule, which it could not count.
++    There is one default store per user, whatever ledger the configuration names, so the
++    first `propose` that commits binds it to the configuration's owned file (version 5:
++    `owned_file`, the parent directory resolved plus the file name, as bytes), and
++    `propose` and `decide` refuse a configuration naming another with exit 2, before any
++    row is read or written. This is the interim until `autobook init` (#38) binds by the
++    store's UUID. Limits: the first `propose` decides, and a store that already mixes two
++    ledgers is not detected; a moved owned file is refused until the configuration points
++    at the old path again; two stores used for one owned file are not detected (#38); an
++    owned path that is itself a symbolic link is known by the link's own path, so pointing
++    it elsewhere is not noticed (#110); `decide` on a store not yet bound checks nothing;
++    `review-file`, `rules accept` and `trial mine` read no configuration and use whichever
++    store `XDG_DATA_HOME` selects. It is private (directory 0700, file 0600; a store with
++    wider permissions, another owner or an unknown schema version is refused), and one
++    `propose` call is one `BEGIN IMMEDIATE` transaction, committed once or not at all
++    (*Statement admission*, below); a `review-file` or `decide` call is one too.
+     PostgreSQL, and what apply, undo and the journal do with the store (`applied`,
+     claims the loaded ledger decides, pre-images), are designed only: their columns and
+     tables exist, and nothing writes them.
+diff --git a/docs/design/architecture/05-building-block-view.md b/docs/design/architecture/05-building-block-view.md
+index 55f852f..eeea761 100644
+--- a/docs/design/architecture/05-building-block-view.md
++++ b/docs/design/architecture/05-building-block-view.md
+@@ -1442,11 +1442,13 @@ fixes is fixed here:
+   `[]` where none is shown. `reviews.baselines` is the specification's (R3).
+ 
+ **As built (#194, #195).** `autobook decide --from FILE [--check] [--config PATH]` first
+-checks the file handed back (`pipeline/handback.py`, below), then loads the main
+-ledger as `propose` does, for its chart of accounts, reads the file, and records its
+-decisions to staging in one `BEGIN IMMEDIATE` transaction begun before the first staging
+-read. It writes no ledger. `--check` does everything but the write. It exits 0 when the
+-decisions are recorded; 3 for a file with no header, with a header that names no recorded
++checks the file handed back (`pipeline/handback.py`, below), then loads the main ledger as
++`propose` does, for its chart of accounts, reads the file, and records its decisions to
++staging in one `BEGIN IMMEDIATE` transaction begun before the first staging read. In it, a
++store that belongs to another owned file than the configuration's is refused (exit 2, *One
++store per owned file*) before any row is read; `decide` never binds an unbound store. It
++writes no ledger. `--check` does everything but the write. It exits 0 when the decisions
++are recorded; 3 for a file with no header, with a header that names no recorded
+ review, or with a row that is not in that review or was proposed again since; 5 for a file
+ that does not parse or a decision R4 refuses, with the line number (the row ID where the
+ refusal is of a row the file does not list) or that the hand-back check refuses, with the
+@@ -1646,7 +1648,8 @@ a refusal exits 2 with no `--out`.
+   unless the rules file holds that rule and it is stale (below).
+ - **The store** may be missing, empty or at version 1: it then holds no record. Version 2
+   holds no acceptance or rejection record either, version 3 holds both and no correction
+-  count, and version 4 holds the counts as well. It is read as it is and never upgraded.
++  count, and version 4 and later hold the counts as well. It is read as it is and never
++  upgraded.
+   One that cannot be read (not private, an unknown version) refuses the run with its fixed
+   reason, for going on would offer rejected candidates again without saying so.
+ - **Stale rules** (`autobook.pipeline.rule_staleness`, proposal 0004 §4, "Rules go
+@@ -1810,8 +1813,9 @@ it was: written `auto = false`, or kept suspended (below).
+   rule the file lacks is appended with `auto = false`. No later acceptance lifts it
+   either: each is held to the bars of the one before, back to these. Where the numbers
+   meet both bars, standard error says that the rule stays suspended, naming its ID only.
+-- **Staging** (version 4) records, in one transaction, each accepted rule (rule ID,
+-  candidate ID, held-out numbers, bars, `mined_cutoff`, the rule's correction count it saw,
++- **Staging** (version 4 and later) records, in one transaction, each accepted rule (rule
++  ID, candidate ID, held-out numbers, bars, `mined_cutoff`, the rule's correction count it
++  saw,
+   whether it keeps a suspension, sequence and time) and each rejected candidate (candidate
+   ID, coverage, correct count). Accepting a candidate drops its rejection. A store that is
+   missing, empty or at version 1 or 2 holds no record; one at version 3 holds the records
+@@ -2102,6 +2106,10 @@ rule_corrections(rule_id PK,             -- version 4: the corrections review re
+           corrections)                    -- against the rule; never lowered
+                                           -- rule_acceptances gains corrections_baseline
+                                           -- (the count it saw) and suspended (0 | 1)
++
++owned_file(id PK,                        -- version 5: 1; at most one row, none while unbound
++          path)                           -- BLOB: the owned file the store belongs to
++                                          -- (*One store per owned file*, below)
+ ```
+ 
+ `line_key` is the bank-supplied line ID, or for sources whose IDs are
+@@ -2129,7 +2137,7 @@ Amounts are integer cents. Document fields are IDs and counts, never content.
+ 
+ **As built (#160, #31).** `staging.py` creates or opens SQLite at
+ `$XDG_DATA_HOME/autobook/staging.sqlite3` (`~/.local/share/…` without it) with `PRAGMA
+-user_version = 4`, and holds every table and column of the block above except the three
++user_version = 5`, and holds every table and column of the block above except the three
+ document columns (`doc_id`, `doc_match`, `doc_candidates`), which come with proposal 0002's
+ linking. `proposals` has the primary key `(source_account, line_key)`, so a line cannot be
+ staged twice. `propose` writes `statements`, `statement_lines`, `proposals` (the line facts,
+@@ -2139,7 +2147,8 @@ standard library, `revision` 0 and `ts`; no disposition yet) and `correction_hol
+ same row). `review-file` writes one `reviews` row per run, and `decide` writes the decision
+ columns of the listed `proposals` (*Review file*, above), and counts in `rule_corrections`
+ each correction against a rule in the same transaction (version 4). `rules accept` writes
+-`rule_acceptances` and `rule_rejections` (version 3, with version 4's two columns).
++`rule_acceptances` and `rule_rejections` (version 3, with version 4's two columns). The
++first `propose` that commits writes `owned_file` (version 5).
+ `clearing_accounts`, `transfers_pending`, `operations` and `preimages` are created empty and
+ nothing writes them yet, and no assertion is recorded.
+ 
+@@ -2148,15 +2157,56 @@ completion, the bookmark directive and the removal of completed statements — a
+ dropping of `released_entry` and of `match_source = rebound`, which the built store
+ still has.
+ 
+-**Upgrade.** An older store (version 1, the four tables `propose` wrote first, version 2 or
+-version 3) is upgraded in place: columns and tables are added in one transaction, and no row is dropped
+-or changed. `propose` and `review-file` upgrade it as they open it, and that upgrade is
+-committed before the call judges any file, so it stands even if the call then fails.
+-`rules accept` upgrades it in the transaction that records, so a call that records nothing
+-leaves its version as it was. `decide` and `trial mine` read a version 2 or 3 store as it
+-is; `decide` refuses on one, with exit 2 and the store unchanged (`--check` too), a decision
+-that would record a correction against a rule, which it could not count, and decides any
+-other as before. A new store has the same schema as an upgraded one.
++**Upgrade.** An older store (version 1, the four tables `propose` wrote first, or version
++2 to 4) is upgraded in place: columns and tables are added in one transaction, and no row
++is dropped or changed. `propose` and `review-file` upgrade it as they open it, and that
++upgrade is committed before the call judges any file, so it stands even if the call then
++fails. `rules accept` upgrades it in the transaction that records, so a call that records
++nothing leaves its version as it was. `decide` and `trial mine` read a version 2 to 4
++store as it is; `decide` refuses on a version 2 or 3 one, with exit 2 and the store
++unchanged (`--check` too), a decision that would record a correction against a rule, which
++it could not count, and decides any other as before. A new store has the same schema as an
++upgraded one. An upgrade adds `owned_file` empty: the store stays unbound until a
++`propose` commits.
++
++**One store per owned file** (proposal 0005 §11.1; interim until `autobook init` (#38)
++binds the two by the store's UUID). The default store is one per user, whatever ledger the
++configuration names, so it records which owned file it belongs to:
++
++- Every `propose` that commits binds an unbound store to its configuration's `[ledger]
++  owned`, in the call's one transaction: exit 0, also when every file is `skipped`, and
++  exit 7, also when every file is rejected, since rejections are that ledger's rows too. A
++  call that ends in exit 2 or 3 leaves an unbound store unbound.
++- `propose` and `decide` (`--check` too) refuse a configuration naming another owned file
++  with exit 2, before any row is read or written. The message names both ways out and no
++  path: for another ledger, an `XDG_DATA_HOME` of its own, as an absolute path (a relative
++  value is ignored, which leads back to the same store); for an owned file that was moved or
++  renamed, its old path again, since a new store would leave the pending rows and decisions
++  behind.
++- The owned file is known by its directory entry: the parent directory resolved, plus the
++  file name as given, never following a link at the name itself (the reader's rule). So a
++  relative and an absolute spelling, `..` and a symlinked directory are one file; the file
++  need not exist, and `[ledger] main` is not compared. The path is stored as bytes, since a
++  directory's name need not be UTF-8. Where the path must be recorded or compared and the
++  file system's encoding cannot write it (`Łedger/` in an ASCII locale), the call is refused
++  with exit 2 and a message that names no path.
++- The record is a property of the store, not data about a statement: removing completed
++  statements (*The ledger leads*) must not remove it.
++
++Its limits:
++
++- The first `propose` decides which ledger an existing store belongs to. A store that
++  already mixes two ledgers is not detected.
++- Moving the owned file changes its path, so the store refuses it until `autobook init`
++  exists. Pointing the configuration back at the old path works.
++- Only one direction is checked: one store, two owned files. Two stores used for one owned
++  file, which proposal 0005 §11.1 also wants refused, need the UUID in the owned file (#38).
++- An owned path that is itself a symbolic link is known by the link's own path. The link and
++  its target count as two owned files, and pointing the link at another file is not noticed
++  (#110).
++- `decide` on a store that no `propose` has bound yet cannot check anything.
++- `review-file` reads no configuration: it lists the rows of whichever store
++  `XDG_DATA_HOME` selects. `rules accept` and `trial mine` name no owned file either.
+ 
+ **Queries.** `pending_queue(store)` is the pending review queue and `status_counts(store)`
+ the number of proposals per status. Both leave out rows dispositioned `out_of_scope`
+@@ -2354,7 +2404,7 @@ Exit codes (proposal 0005 §4.3):
+ |------|---------|---------|
+ | 0 | Done | as the command says |
+ | 1 | Nothing to do | nothing |
+-| 2 | Usage or configuration error | nothing |
++| 2 | Usage or configuration error, a staging store that belongs to another owned file included | nothing |
+ | 3 | The batch gate or the version gate refused | nothing, except the source holds a refused `propose` records (proposal 0005 §9.3) |
+ | 4 | The ledger is not writable as expected: the owned file is not included, its root-name options differ from the main file's, a ledger file changed during the run, another Autobook run holds the writer lock — or a **conflict**: the owned file was saved, or its permissions changed, during the write | nothing, in a refusal. In a conflict, staging records nothing as applied, but the entries may still be in the ledger (a save that kept them, such as an edited narration, stays at the owned path): the user's saved version is at the owned path, every displaced version is kept as a file beside the journal, and `autobook status` names them; the driver reports a conflict for the user to resolve, not a clean refusal, and must not retry until `autobook status` shows it resolved |
+ | 5 | The review file, or the candidate file of `rules accept`, did not parse, or is not private (proposal 0005 §12); the line number or the reason is on standard error | nothing from the review file; for `apply`, a journal recovery that ran before the parse stands and is reported |
+@@ -2377,10 +2427,11 @@ autobook propose [--config PATH] [--producer FILE STRING]… [--originals-from -
+ ```
+ 
+ It reads the configuration (`$XDG_CONFIG_HOME/autobook/config.toml`, or `--config`), opens
+-the staging store (`$XDG_DATA_HOME/autobook/staging.sqlite3`), loads the ledger the
+-configuration names through the reader as `export` does (for the `coa`), and admits each
+-`FILE` as *Admission and dedup* describes. It writes staging only: never the ledger. It
+-starts no editor or other program.
++the staging store (`$XDG_DATA_HOME/autobook/staging.sqlite3`), checks that the store
++belongs to the configuration's owned file, binding one that is unbound (*One store per
++owned file*), loads the ledger the configuration names through the reader as `export` does
++(for the `coa`), and admits each `FILE` as *Admission and dedup* describes. It writes
++staging only: never the ledger. It starts no editor or other program.
+ 
+ - `--producer FILE STRING` attaches a producer string to the `FILE` argument of the same path
+   string, and `--originals-from -` reads the original checksums from standard input as
+@@ -2406,9 +2457,12 @@ starts no editor or other program.
+   tells what admission did.
+ - **Exit codes:** 0 when nothing is rejected (a call whose files are all skipped included); 7
+   when any statement is rejected, the others of the call proceeding and every decision
+-  committed once; 2 for a usage, configuration or store error and for a ledger that does not
+-  load (provisional, above). In exit 2 the store's rows are left as they were (a version 1
+-  store may already have been upgraded, *Staging store*).
++  committed once; 3 for a gate that refuses the run (a source's `periodless` setting that is
++  not the one its admitted statements record); 2 for a usage, configuration or store error,
++  a store that belongs to another owned file, and for a ledger that does not load
++  (provisional, above). In exit 2 the store's rows are left as they were (an older store may
++  already have been upgraded, *Staging store*). On a refused store nothing is printed on
++  standard output, with `--json` too.
+ 
+ ### `autobook export`
+ 
+diff --git a/src/autobook/cli.py b/src/autobook/cli.py
+index 90505c1..ea0767d 100644
+--- a/src/autobook/cli.py
++++ b/src/autobook/cli.py
+@@ -437,6 +437,9 @@ def _admit(
+         # begun before the first staging read, committed once at the end. Whatever raises
+         # inside, the ledger that does not load included, leaves the store as it was.
+         with store.transaction():
++            # Before the ledger is loaded and any row is read: a store of another owned
++            # file is refused, and an unbound one is bound if the call commits.
++            store.bind_owned_file(config.owned)
+             coa, _ = _read_ledger(config.main, [source.account for source in config.sources])
+             outcomes = admission.admit_statements(store, config, coa, handed)
+         for outcome in outcomes:
+@@ -529,7 +532,7 @@ def _decide_handed(  # noqa: PLR0911 - one per refusal
+         except handback.RefusedError as exc:
+             return _fail(str(exc), _EXIT_REVIEW_FILE)
+         try:
+-            notices = _decided(data, coa, check=args.check)
++            notices = _decided(data, coa, config.owned, check=args.check)
+         except review_parser.StaleReviewError as exc:
+             return _fail(str(exc), _EXIT_GATE)
+         except review_parser.ReviewFileError as exc:
+@@ -548,8 +551,9 @@ def _decide_handed(  # noqa: PLR0911 - one per refusal
+     return 0
+ 
+ 
+-def _decided(data: bytes, coa: CoaContract, *, check: bool) -> list[str]:
+-    """Record the decisions of the saved file ``data``; what to tell the user."""
++def _decided(data: bytes, coa: CoaContract, owned: Path, *, check: bool) -> list[str]:
++    """Record the decisions of the saved file ``data``, in the store of the owned file
++    ``owned``; what to tell the user."""
+     # The file's framing and header first, so that staging is not even opened for a file
+     # refused on them.
+     review_parser.read_review_id(data)
+@@ -562,6 +566,7 @@ def _decided(data: bytes, coa: CoaContract, *, check: bool) -> list[str]:
+         # `propose`'s stopgap until the writer lock of #38: BEGIN IMMEDIATE before the
+         # first staging read, one commit at the end.
+         with store.transaction():
++            store.check_owned_file(owned)  # never binds: only `propose` does
+             return decide.decide(store, data, coa, check=check)
+     finally:
+         store.close()
+diff --git a/src/autobook/config.py b/src/autobook/config.py
+index 52f8b2c..c346998 100644
+--- a/src/autobook/config.py
++++ b/src/autobook/config.py
+@@ -8,7 +8,7 @@ What is read so far::
+ 
+     [ledger]
+     main  = "ledger/main.beancount"        # relative paths are from this file's directory
+-    owned = "ledger/autobook.beancount"    # recorded; nothing uses it yet
++    owned = "ledger/autobook.beancount"    # the staging store is bound to it (`staging`)
+ 
+     [[sources]]
+     account  = ["Assets", "Checking"]      # the ledger account, as path components
+@@ -137,7 +137,7 @@ def _config(raw: dict[str, Any], base: Path) -> Config:
+     paths = {}
+     for key in ("main", "owned"):
+         value = ledger.get(key)
+-        if not isinstance(value, str) or not value:
++        if not isinstance(value, str) or not value or "\0" in value:  # no path has a NUL
+             raise ConfigError(f"[ledger] needs {key} as a path")
+         paths[key] = base / value
+     entries = raw.get("sources", [])
+diff --git a/src/autobook/staging.py b/src/autobook/staging.py
+index ddc5fa1..d81682d 100644
+--- a/src/autobook/staging.py
++++ b/src/autobook/staging.py
+@@ -9,8 +9,9 @@ package's writer records there what it applied and what undo may remove (proposa
+ section 10; designed only). **Standard library only, and never `beancount`.**
+ 
+ What is built: the SQLite store at ``$XDG_DATA_HOME/autobook/staging.sqlite3``
+-(``~/.local/share/…`` without it), ``PRAGMA user_version = 4``, with every table and
+-column of section 11 and the records of the mined rules: ``rule_acceptances`` and
++(``~/.local/share/…`` without it), ``PRAGMA user_version = 5``, with every table and
++column of section 11, the owned file the store belongs to, and the records of the mined
++rules: ``rule_acceptances`` and
+ ``rule_rejections`` (version 3), which ``rules accept`` writes and ``trial mine`` reads,
+ and ``rule_corrections`` with the two columns version 4 adds to ``rule_acceptances``: how
+ many corrections review recorded against each rule, and how many each acceptance saw
+@@ -31,6 +32,28 @@ a decision that would record a correction against a rule, which it could not cou
+ store with group or other permissions, another owner, or an unknown schema version is
+ refused (:class:`StoreError`). The PostgreSQL URI is not built.
+ 
++**One store per owned file** (proposal 0005 section 11.1). There is one default store per
++user, whatever ledger a configuration names. ``owned_file`` (version 5) records which
++owned file a store belongs to: the first ``propose`` that commits binds it
++(:meth:`Store.bind_owned_file`), and ``propose`` and ``decide`` then refuse a configuration
++that names another. A store with no record is unbound, and ``decide`` neither refuses nor
++binds it. The record is a property of the store, not data about a statement: nothing that
++removes a statement's rows may remove it. It is the interim until ``autobook init`` (#38)
++binds the two by the store's UUID, and it has limits:
++
++* The first ``propose`` decides which ledger an existing store belongs to. A store that
++  already mixes two ledgers is not detected.
++* A moved owned file has a new path, so the store refuses it until ``init`` exists.
++  Pointing the configuration back at the old path works.
++* Only one direction is checked, one store with two owned files. Two stores used for one
++  owned file need the UUID in the owned file (#38).
++* An owned path that is itself a symbolic link is known by the link's own path: the link
++  and its target count as two owned files, and pointing the link elsewhere is not noticed
++  (#110).
++* ``decide`` on an unbound store cannot check anything.
++* ``review-file`` reads no configuration: it lists the rows of whichever store
++  ``XDG_DATA_HOME`` selects.
++
+ :func:`pending_queue` and :func:`status_counts` leave out rows dispositioned
+ ``out_of_scope`` (proposal 0005 section 8).
+ 
+@@ -78,7 +101,7 @@ __all__ = [
+     "status_counts",
+ ]
+ 
+-SCHEMA_VERSION: Final = 4
++SCHEMA_VERSION: Final = 5
+ 
+ # Version 1. A new store is made as version 1 and then upgraded, so a new store and an
+ # upgraded one have the same schema.
+@@ -244,6 +267,15 @@ ALTER TABLE rule_acceptances ADD COLUMN suspended INTEGER NOT NULL DEFAULT 0
+     CHECK (suspended IN (0, 1));
+ """
+ 
++# Version 5: the owned file the store belongs to (proposal 0005 section 11.1), at most one.
++# Additive only: an older store gets the table empty, and so is unbound.
++_SCHEMA_5: Final = """
++CREATE TABLE owned_file (
++    id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
++    path BLOB NOT NULL
++);
++"""
++
+ _SELECT: Final = (
+     "SELECT checksum, source_account, status, reason, period_start, period_end,"
+     " coverage_start, closing_balance, balance_currency, closing_balance_date,"
+@@ -261,6 +293,19 @@ _BUSY_SECONDS: Final = 5.0
+ _REVIEW_VERSION: Final = 2  # the first version that holds a review
+ _RULE_RECORDS_VERSION: Final = 3  # the version that added the two tables
+ _RULE_CORRECTIONS_VERSION: Final = 4  # the version that counts corrections against a rule
++_OWNED_FILE_VERSION: Final = 5  # the version that records the owned file
++
++# Both ways out, and no path: a `StoreError`'s text holds none.
++_OTHER_OWNED_FILE: Final = (
++    "the staging store belongs to another owned file; nothing was recorded. For another "
++    "ledger, set XDG_DATA_HOME to a directory of its own, given as an absolute path (a "
++    "relative value is ignored). If the owned file was moved or renamed, put it back at "
++    "its old path: a new store would leave the pending rows and decisions behind"
++)
++_UNENCODABLE_OWNED_FILE: Final = (
++    "the path of the owned file cannot be written in the file system's encoding; nothing "
++    "was recorded. Run Autobook in a UTF-8 locale"
++)
+ 
+ 
+ class StoreError(Exception):
+@@ -579,7 +624,9 @@ def _upgrade(connection: sqlite3.Connection) -> None:
+         _run(connection, _SCHEMA_2)
+     if version < _RULE_RECORDS_VERSION:
+         _run(connection, _SCHEMA_3)
+-    _run(connection, _SCHEMA_4)
++    if version < _RULE_CORRECTIONS_VERSION:
++        _run(connection, _SCHEMA_4)
++    _run(connection, _SCHEMA_5)
+     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+ 
+ 
+@@ -632,6 +679,27 @@ class Store:
+         one, which ``decide`` opens as it is, cannot."""
+         return _schema(self._db)[0] >= _RULE_CORRECTIONS_VERSION
+ 
++    # --- the owned file ------------------------------------------------------------
++
++    def check_owned_file(self, owned: Path) -> None:
++        """Refuse (:class:`StoreError`) a store that belongs to another owned file than
++        ``owned``. An unbound store, one older than version 5 included, passes. Writes
++        nothing."""
++        if _schema(self._db)[0] < _OWNED_FILE_VERSION:
++            return
++        row = self._db.execute("SELECT path FROM owned_file").fetchone()
++        if row is not None and row[0] != _owned_entry(owned):
++            raise StoreError(_OTHER_OWNED_FILE)
++
++    def bind_owned_file(self, owned: Path) -> None:
++        """:meth:`check_owned_file`, then record ``owned`` as the file an unbound store
++        belongs to. For a store at :data:`SCHEMA_VERSION`, in the transaction already
++        begun, so that a call that fails leaves the store unbound."""
++        self.check_owned_file(owned)
++        self._db.execute(
++            "INSERT OR IGNORE INTO owned_file (id, path) VALUES (1, ?)", (_owned_entry(owned),)
++        )
++
+     # --- reads ---------------------------------------------------------------------
+ 
+     def statement(self, checksum: str) -> StatementRow | None:
+@@ -1171,6 +1239,18 @@ def status_counts(store: Store) -> dict[str, int]:
+     return dict(rows.fetchall())
+ 
+ 
++def _owned_entry(owned: Path) -> bytes:
++    """The directory entry ``owned`` names: its directory resolved, plus the name as given,
++    never following a link at the name itself (the rule of the ledger reader's
++    ``owned_file_problems``). The file need not exist. As bytes: a directory's name need
++    not be UTF-8, and SQLite takes no such text. A path the file system's encoding cannot
++    write, as in an ASCII locale, names no file there: :class:`StoreError`."""
++    try:
++        return os.fsencode(os.path.join(os.path.realpath(owned.parent), owned.name))
++    except UnicodeEncodeError:
++        raise StoreError(_UNENCODABLE_OWNED_FILE) from None
++
++
+ def _day(text: str | None) -> datetime.date | None:
+     return None if text is None else datetime.date.fromisoformat(text)
+ 
+diff --git a/tests/test_admission.py b/tests/test_admission.py
+index d8f5ad6..4588200 100644
+--- a/tests/test_admission.py
++++ b/tests/test_admission.py
+@@ -2644,7 +2644,7 @@ def test_the_store_is_private(world: World) -> None:
+     assert stat.S_IMODE(world.store.stat().st_mode) == 0o600
+ 
+ 
+-@pytest.mark.parametrize("version", [0, 5, 99])
++@pytest.mark.parametrize("version", [0, 6, 99])
+ def test_a_store_with_another_schema_version_is_refused(world: World, version: int) -> None:
+     world.admit(JAN)
+     db = sqlite3.connect(world.store)
+@@ -2657,9 +2657,9 @@ def test_a_store_with_another_schema_version_is_refused(world: World, version: i
+     assert world.snapshot() == before
+ 
+ 
+-def test_a_new_store_has_schema_version_4(world: World) -> None:
++def test_a_new_store_has_schema_version_5(world: World) -> None:
+     world.admit(JAN)
+-    assert world.query("PRAGMA user_version") == [{"user_version": 4}]
++    assert world.query("PRAGMA user_version") == [{"user_version": 5}]
+ 
+ 
+ @pytest.mark.parametrize("mode", [0o640, 0o604, 0o644, 0o660])
+diff --git a/tests/test_rule_staleness.py b/tests/test_rule_staleness.py
+index c8ae4ba..a28de74 100644
+--- a/tests/test_rule_staleness.py
++++ b/tests/test_rule_staleness.py
+@@ -300,8 +300,8 @@ class World(test_decide.World):
+         return int(self.sql("PRAGMA user_version")[0]["user_version"])
+ 
+     def downgrade(self, version: int) -> None:
+-        """The store as version 3 or 2 left it: what version 4 added taken out."""
+-        statements = ["DROP TABLE rule_corrections"]
++        """The store as version 3 or 2 left it: what versions 4 and 5 added taken out."""
++        statements = ["DROP TABLE rule_corrections", "DROP TABLE owned_file"]
+         if version == 3:
+             statements += [
+                 "ALTER TABLE rule_acceptances DROP COLUMN corrections_baseline",
+@@ -1218,7 +1218,7 @@ def test_rules_accept_upgrades_an_older_store_in_the_commit_of_its_record(
+     assert (world.snapshot(), world.version()) == (before, version)
+     world.accepted(_edited(text, status="a"))
+ 
+-    assert world.version() == 4
++    assert world.version() == 5
+     (record,) = world.acceptances()
+     assert (record["corrections_baseline"], record["suspended"]) == (0, 0)
+ 
+diff --git a/tests/test_rules_accept.py b/tests/test_rules_accept.py
+index 4a83292..59c7601 100644
+--- a/tests/test_rules_accept.py
++++ b/tests/test_rules_accept.py
+@@ -2986,7 +2986,7 @@ def test_a_store_that_cannot_be_taken_is_refused_by_check_and_run(
+         )
+     else:
+         world.query("PRAGMA user_version = 9")
+-        message = "error: the staging store has schema version 9; Autobook uses 4\n"
++        message = "error: the staging store has schema version 9; Autobook uses 5\n"
+ 
+     world.refused(2, message)
+ 
+@@ -3046,7 +3046,7 @@ def test_trial_mine_refuses_a_store_it_cannot_read(
+         )
+     elif fault == "version-9":
+         world.query("PRAGMA user_version = 9")
+-        message = "error: the staging store has schema version 9; Autobook uses 4\n"
++        message = "error: the staging store has schema version 9; Autobook uses 5\n"
+     else:
+ 
+         def failing(store: staging.Store) -> Any:
+@@ -3129,7 +3129,7 @@ def test_propose_upgrades_a_version_2_store(
+     with contextlib.closing(sqlite3.connect(world.store)) as db:
+         db.executescript(
+             "DROP TABLE IF EXISTS rule_acceptances; DROP TABLE IF EXISTS rule_rejections;"
+-            " DROP TABLE IF EXISTS rule_corrections;"
++            " DROP TABLE IF EXISTS rule_corrections; DROP TABLE IF EXISTS owned_file;"
+             " PRAGMA user_version = 2;"
+         )
+ 
+diff --git a/tests/test_staging.py b/tests/test_staging.py
+index b2bae93..1ef92bb 100644
+--- a/tests/test_staging.py
++++ b/tests/test_staging.py
+@@ -713,6 +713,8 @@ COLUMNS = {
+         suspended""",
+     "rule_rejections": "candidate_id held_out_coverage held_out_correct rejected_ts",
+     "rule_corrections": "rule_id corrections",
++    # Version 5: the owned file the store belongs to.
++    "owned_file": "id path",
+ }
+ NOT_YET_WRITTEN = (
+     "clearing_accounts",
+@@ -735,8 +737,8 @@ def version(world: World) -> int:
+     return int(row["user_version"])
+ 
+ 
+-def assert_version_4(world: World) -> None:
+-    assert version(world) == 4
++def assert_version_5(world: World) -> None:
++    assert version(world) == 5
+     for table, names in COLUMNS.items():
+         assert columns(world, table) == set(names.split()), table
+     for table in NOT_YET_WRITTEN:
+@@ -760,10 +762,10 @@ INSERT_PROPOSAL = (
+ )
+ 
+ 
+-def test_a_fresh_store_has_every_table_and_column_of_version_4(world: World) -> None:
++def test_a_fresh_store_has_every_table_and_column_of_version_5(world: World) -> None:
+     admit(world, MARCH)
+     assert world.store == world.root / "autobook" / "staging.sqlite3"
+-    assert_version_4(world)
++    assert_version_5(world)
+ 
+ 
+ def test_a_line_is_staged_once_by_the_primary_key(world: World) -> None:
+@@ -853,7 +855,7 @@ def test_a_version_1_store_is_upgraded_in_place_with_every_row_kept(world: World
+     result = world.propose(world.put(again))
+     assert result.code == 0, result.err
+ 
+-    assert_version_4(world)
++    assert_version_5(world)
+     assert world.store.stat().st_ino == inode
+     for table in VERSION_1_TABLES:
+         assert set(before[table]) <= set(rows(world, table, names[table])), table
+@@ -876,7 +878,7 @@ def test_a_failed_upgrade_leaves_the_version_1_store_as_it_was(world: World) ->
+     assert world.query("SELECT type, name, sql FROM sqlite_master ORDER BY name") == before
+ 
+ 
+-@pytest.mark.parametrize("unknown", [5, 99])
++@pytest.mark.parametrize("unknown", [6, 99])
+ def test_an_unknown_version_is_refused(world: World, unknown: int) -> None:
+     admit(world, MARCH)
+     write(world, f"PRAGMA user_version = {unknown}")
+diff --git a/tests/test_store_binding.py b/tests/test_store_binding.py
+new file mode 100644
+index 0000000..9309e52
+--- /dev/null
++++ b/tests/test_store_binding.py
+@@ -0,0 +1,458 @@
++"""One staging store serves one owned file (#177; proposal 0005 section 11.1).
++
++The store is one per user, whatever ledger a configuration names. Each ledger here is a
++directory of its own, with ``tests/test_admission.py``'s ledger and configuration, and all
++of them share one ``XDG_DATA_HOME``. The commands are called as
++``autobook.cli.main([...])``, and the store is read back with the standard library's
++``sqlite3``. Everything is invented. Nothing of Autobook is imported at module scope.
++"""
++
++from __future__ import annotations
++
++import contextlib
++import importlib
++import os
++import sqlite3
++import subprocess
++import sys
++from collections.abc import Callable
++from pathlib import Path
++from typing import Any
++
++import pytest
++
++from tests import test_admission as base
++from tests import test_decide
++
++World = base.World
++# Assigned, not imported by name: pytest finds the fixtures in this module's namespace.
++descriptor_1_restored = base.descriptor_1_restored
++
++REFUSAL = "the staging store belongs to another owned file"
++
++Ledger = Callable[[str], World]
++
++
++@pytest.fixture
++def ledger(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
++) -> Ledger:
++    """A ledger and configuration in a directory of their own; the store is shared."""
++    base._environment(tmp_path, monkeypatch)
++
++    def make(name: str) -> World:
++        root = tmp_path / name
++        root.mkdir()
++        made = World(root, monkeypatch, capsys)
++        made.store = tmp_path / "autobook" / "staging.sqlite3"
++        return made
++
++    return make
++
++
++def owned(world: World, value: str) -> None:
++    """Point the configuration's ``[ledger] owned`` at ``value``."""
++    world.write_config(head=f'main = "ledger.beancount"\nowned = "{value}"\n')
++
++
++def rows(world: World) -> dict[str, list[tuple[Any, ...]]]:
++    """Every row of every table of the store."""
++    names = world.query("SELECT name FROM sqlite_master WHERE type = 'table'")
++    return {
++        row["name"]: sorted(
++            (tuple(r.values()) for r in world.query(f"SELECT * FROM {row['name']}")),  # noqa: S608
++            key=repr,
++        )
++        for row in names
++    }
++
++
++def version(world: World) -> int:
++    [row] = world.query("PRAGMA user_version")
++    return int(row["user_version"])
++
++
++def older(world: World, to: int) -> None:
++    """The store as version ``to`` (2 to 4) left it: unbound, its rows kept."""
++    statements = ["DROP TABLE IF EXISTS owned_file"]
++    if to == 3:
++        statements += [
++            "DROP TABLE rule_corrections",
++            "ALTER TABLE rule_acceptances DROP COLUMN corrections_baseline",
++            "ALTER TABLE rule_acceptances DROP COLUMN suspended",
++        ]
++    elif to == 2:
++        statements += [
++            "DROP TABLE rule_corrections",
++            "DROP TABLE rule_acceptances",
++            "DROP TABLE rule_rejections",
++        ]
++    with contextlib.closing(sqlite3.connect(world.store)) as db:
++        for statement in statements:
++            db.execute(statement)
++        db.execute(f"PRAGMA user_version = {to}")
++        db.commit()
++
++
++def refused(world: World, data: bytes, **kwargs: Any) -> str:
++    """``propose`` of ``data`` is refused for its owned file: exit 2, no result on
++    standard output, every row of the store as it was. What it said."""
++    before = rows(world)
++    result = world.propose(world.put(data), **kwargs)
++    assert (result.code, result.out) == (2, ""), result.err
++    assert REFUSAL in result.err
++    assert rows(world) == before
++    return result.err
++
++
++# --- propose --------------------------------------------------------------------------
++
++
++@pytest.mark.parametrize("as_json", [False, True], ids=["text", "json"])
++@pytest.mark.parametrize("data", [base.JAN, base.FEB], ids=["same-file", "another-file"])
++def test_propose_refuses_a_store_of_another_owned_file(
++    ledger: Ledger, data: bytes, as_json: bool
++) -> None:
++    a, b = ledger("a"), ledger("b")
++    a.admit(base.JAN)
++
++    refused(b, data, as_json=as_json)
++
++    # The store still serves its own ledger.
++    assert a.admit(base.FEB).out == "file 1: admitted\n"
++
++
++def test_the_refusal_names_both_ways_out_and_no_path(ledger: Ledger, tmp_path: Path) -> None:
++    a, b = ledger("a"), ledger("b")
++    a.admit(base.JAN)
++
++    err = refused(b, base.JAN)
++
++    # Another ledger: a data directory of its own.
++    assert "XDG_DATA_HOME" in err
++    assert "absolute path" in err
++    assert "relative value is ignored" in err
++    # A moved owned file: back to its old path, not to a new store.
++    assert "moved or renamed, put it back at its old path" in err
++    assert "pending rows and decisions" in err
++    assert str(tmp_path) not in err
++    assert "autobook.beancount" not in err
++
++
++def test_a_data_directory_of_its_own_serves_each_ledger(
++    ledger: Ledger, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
++) -> None:
++    for name in ("a", "b"):
++        world = ledger(name)
++        data_home = tmp_path / f"data-{name}"
++        monkeypatch.setenv("XDG_DATA_HOME", str(data_home))
++        world.store = data_home / "autobook" / "staging.sqlite3"
++
++        assert world.admit(base.JAN).out == "file 1: admitted\n"
++
++
++# --- one owned file, spelled differently ----------------------------------------------
++
++
++def _absolute(a: World, tmp_path: Path) -> str:
++    return str(a.root / "autobook.beancount")
++
++
++def _dot_dot(a: World, tmp_path: Path) -> str:
++    (a.root / "sub").mkdir()
++    return "sub/../autobook.beancount"
++
++
++def _linked_directory(a: World, tmp_path: Path) -> str:
++    (tmp_path / "alias").symlink_to(a.root)
++    return str(tmp_path / "alias" / "autobook.beancount")
++
++
++def _dot_dot_after_a_link(a: World, tmp_path: Path) -> str:
++    """``..`` goes up from where the link points, not from where the link is."""
++    (a.root / "sub").mkdir()
++    (tmp_path / "elsewhere").mkdir()
++    (tmp_path / "elsewhere" / "deep").symlink_to(a.root / "sub")
++    return str(tmp_path / "elsewhere" / "deep" / ".." / "autobook.beancount")
++
++
++@pytest.mark.parametrize("exists", [False, True], ids=["no-file", "file"])
++@pytest.mark.parametrize(
++    "spelling", [_absolute, _dot_dot, _linked_directory, _dot_dot_after_a_link]
++)
++def test_one_owned_file_spelled_differently_is_no_mismatch(
++    ledger: Ledger,
++    tmp_path: Path,
++    spelling: Callable[[World, Path], str],
++    exists: bool,
++) -> None:
++    a, b = ledger("a"), ledger("b")
++    if exists:
++        (a.root / "autobook.beancount").write_text("", encoding="utf-8")
++    a.admit(base.JAN)  # bound as the relative "autobook.beancount"
++
++    owned(a, spelling(a, tmp_path))
++    a.admit(base.FEB)
++
++    refused(b, base.JAN)
++
++
++def test_another_main_with_the_same_owned_file_is_no_mismatch(ledger: Ledger) -> None:
++    a, b = ledger("a"), ledger("b")
++    a.admit(base.JAN)
++    owned(b, str(a.root / "autobook.beancount"))  # b's own main, a's owned file
++
++    assert b.admit(base.FEB).out == "file 1: admitted\n"
++
++
++def test_an_owned_directory_that_is_not_utf8_binds_and_compares(ledger: Ledger) -> None:
++    a, b = ledger("a"), ledger("b")
++    directory = a.root / os.fsdecode(b"dir-\xff")
++    directory.mkdir()
++    (a.root / "link").symlink_to(directory)
++    (a.root / "second-link").symlink_to(directory)
++    owned(a, "link/autobook.beancount")
++
++    a.admit(base.JAN)
++    owned(a, "second-link/autobook.beancount")
++    a.admit(base.FEB)
++
++    refused(b, base.JAN)
++
++
++def test_an_owned_path_with_a_nul_is_a_configuration_error(ledger: Ledger) -> None:
++    a = ledger("a")
++    owned(a, r"sub\u0000/autobook.beancount")  # TOML's escape for NUL
++
++    result = a.propose(a.put(base.JAN))
++
++    assert (result.code, result.out) == (2, ""), result.err
++    assert "[ledger] needs owned as a path" in result.err
++
++
++def ascii_process(*argv: str) -> base.Result:
++    """The command in a process of its own whose file-system encoding is ASCII: Python
++    fixes that encoding as it starts."""
++    ascii_only = {"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
++    child = subprocess.run(  # noqa: S603 - the interpreter running this test
++        [sys.executable, "-c", base.CONSOLE_SCRIPT, str(base.PYPROJECT), *argv],
++        env={**os.environ, **ascii_only},
++        stdin=subprocess.DEVNULL,
++        capture_output=True,
++        check=False,
++        timeout=120,
++    )
++    return base.Result(child.returncode, child.stdout.decode(), child.stderr.decode())
++
++
++def refused_as_unencodable(result: base.Result, world: World) -> None:
++    assert (result.code, result.out) == (2, ""), result.err
++    assert "cannot be written in the file system's encoding" in result.err
++    assert "nothing was recorded" in result.err
++    assert "Traceback" not in result.err
++    assert str(world.root) not in result.err
++    assert "autobook.beancount" not in result.err
++
++
++@pytest.mark.parametrize("name", ["Łedger/autobook.beancount", "Łautobook.beancount"])
++def test_propose_refuses_an_owned_path_the_file_system_encoding_cannot_write(
++    ledger: Ledger, name: str
++) -> None:
++    a, b = ledger("a"), ledger("b")
++    owned(a, name)
++
++    result = ascii_process("propose", "--config", str(a.config), a.put(base.JAN))
++
++    refused_as_unencodable(result, a)
++    # The store is unbound still, and the same path binds where it can be written.
++    a.admit(base.JAN)
++    refused(b, base.JAN)
++
++
++# --- the first propose binds ----------------------------------------------------------
++
++
++def test_a_version_4_store_keeps_its_rows_and_is_bound_by_the_first_propose(
++    ledger: Ledger,
++) -> None:
++    a, b = ledger("a"), ledger("b")
++    a.admit(base.JAN)
++    older(a, 4)
++    before = rows(a)
++
++    a.admit(base.FEB)
++
++    assert version(a) == 5
++    after = rows(a)
++    for table, held in before.items():
++        assert set(held) <= set(after[table]), table
++    refused(b, base.JAN)
++
++
++def test_a_call_that_skips_every_file_binds(ledger: Ledger) -> None:
++    a, b = ledger("a"), ledger("b")
++    a.admit(base.JAN)
++    older(a, 4)
++
++    assert a.admit(base.JAN).out == "file 1: skipped\n"
++
++    refused(b, base.FEB)
++
++
++def test_a_call_that_rejects_every_file_binds(ledger: Ledger) -> None:
++    a, b = ledger("a"), ledger("b")
++
++    result = a.propose(a.put(b"not an OFX file"))
++
++    assert result.code == 7, result.err
++    refused(b, base.JAN)
++
++
++def test_a_call_whose_ledger_does_not_load_leaves_the_store_unbound(ledger: Ledger) -> None:
++    a, b = ledger("a"), ledger("b")
++    (a.root / "ledger.beancount").write_text("not a directive\n", encoding="utf-8")
++
++    result = a.propose(a.put(base.JAN))
++
++    assert result.code == 2, result.err
++    b.admit(base.JAN)
++
++
++def test_a_call_the_version_gate_refuses_leaves_the_store_unbound(ledger: Ledger) -> None:
++    a, b = ledger("a"), ledger("b")
++    a.admit(base.JAN)
++    older(a, 4)
++    # The first source, Assets:Checking, is periodless now; its statement says it was not.
++    ids = 'ids = "synthesised"\n'
++    changed = base.SOURCES.replace(ids, f"{ids}periodless = true\n", 1)
++    a.config.write_text(
++        f'[ledger]\nmain = "ledger.beancount"\nowned = "autobook.beancount"\n{changed}',
++        encoding="utf-8",
++    )
++
++    result = a.propose(a.put(base.FEB))
++
++    assert result.code == 3, result.err
++    b.admit(base.FEB)
++
++
++# --- decide ---------------------------------------------------------------------------
++
++
++def saved_review(world: World) -> tuple[str, str]:
++    """A saved review of the store that approves its first row: that row's proposal ID
++    and the file."""
++    cli = importlib.import_module("autobook.cli")
++    world.capsys.readouterr()
++    assert cli.main(["review-file"]) == 0
++    text = world.capsys.readouterr().out
++    first = world.query("SELECT proposal_id FROM proposals ORDER BY post_date")[0]
++    proposal: str = first["proposal_id"]
++    line = test_decide._id(text, proposal)
++    return proposal, test_decide._edit(text, line, status="a", account="Expenses:Food")
++
++
++def save(world: World, saved: str) -> str:
++    """The file, as a driver hands it back; its path."""
++    path = world.root / "saved.review"
++    path.write_text(saved, encoding="utf-8")
++    path.chmod(0o600)
++    return str(path)
++
++
++def decide(world: World, config: Path, saved: str, *options: str) -> base.Result:
++    cli = importlib.import_module("autobook.cli")
++    path = save(world, saved)
++    world.capsys.readouterr()
++    code = cli.main(["decide", "--from", path, "--config", str(config), *options])
++    captured = world.capsys.readouterr()
++    return base.Result(code, captured.out, captured.err)
++
++
++def status(world: World, proposal: str) -> str:
++    [row] = world.query("SELECT status FROM proposals WHERE proposal_id = ?", proposal)
++    return str(row["status"])
++
++
++@pytest.mark.parametrize("check", [False, True], ids=["decide", "decide --check"])
++def test_decide_refuses_a_store_of_another_owned_file(ledger: Ledger, check: bool) -> None:
++    a, b = ledger("a"), ledger("b")
++    a.admit(base.JAN)  # binds the store
++    proposal, saved = saved_review(a)
++    before = a.store.read_bytes()
++    flags = ["--check"] if check else []
++
++    result = decide(a, b.config, saved, *flags)
++
++    assert (result.code, result.out) == (2, ""), result.err
++    assert REFUSAL in result.err
++    assert "nothing was recorded" in result.err
++    assert a.store.read_bytes() == before
++
++    result = decide(a, a.config, saved, *flags)
++    assert result.code == 0, result.err
++    assert status(a, proposal) == ("pending" if check else "approved")
++
++
++@pytest.mark.parametrize("check", [False, True], ids=["decide", "decide --check"])
++def test_decide_refuses_an_owned_path_the_file_system_encoding_cannot_write(
++    ledger: Ledger, check: bool
++) -> None:
++    a = ledger("a")
++    a.admit(base.JAN)  # binds the store
++    _, saved = saved_review(a)
++    path = save(a, saved)
++    owned(a, "Łedger/autobook.beancount")
++    before = a.store.read_bytes()
++
++    result = ascii_process(
++        "decide", "--from", path, "--config", str(a.config), *(["--check"] if check else [])
++    )
++
++    refused_as_unencodable(result, a)
++    assert a.store.read_bytes() == before
++
++
++@pytest.mark.parametrize("to", [2, 3, 4])
++def test_decide_on_an_older_store_neither_binds_nor_upgrades_it(
++    ledger: Ledger, to: int
++) -> None:
++    a, b = ledger("a"), ledger("b")
++    a.admit(base.JAN)
++    proposal, saved = saved_review(a)
++    older(a, to)
++
++    result = decide(a, b.config, saved)
++
++    assert result.code == 0, result.err
++    assert status(a, proposal) == "approved"
++    assert version(a) == to
++    assert a.query("SELECT name FROM sqlite_master WHERE name = 'owned_file'") == []
++
++
++def test_decide_on_a_new_unbound_store_does_not_bind_it(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
++) -> None:
++    base._environment(tmp_path, monkeypatch)
++    staged = test_decide.World(tmp_path, capsys)  # its rows are written directly
++    proposal = staged.stage(proposed_account=test_decide.FOOD)
++    text = staged.review()
++    saved = test_decide._edit(text, test_decide._id(text, proposal), status="a")
++    other = tmp_path / "other.toml"
++    config = staged.config.read_text(encoding="utf-8")
++    other.write_text(config.replace('owned = "autobook', 'owned = "other'), encoding="utf-8")
++
++    code, err = staged.decide(saved)
++    assert code == 0, err
++    staged.config, first = other, staged.config
++    code, err = staged.decide(saved, "--check")
++    assert code == 0, err
++
++    # Still unbound: the first `propose` decides, whatever `decide` was called with.
++    cli = importlib.import_module("autobook.cli")
++    statement = tmp_path / "jan.ofx"
++    statement.write_bytes(base.JAN)
++    assert cli.main(["propose", "--config", str(first), str(statement)]) == 0
++    capsys.readouterr()
++    assert cli.main(["propose", "--config", str(other), str(statement)]) == 2
++    assert REFUSAL in capsys.readouterr().err

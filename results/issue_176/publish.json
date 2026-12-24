@@ -1,0 +1,12 @@
+{
+  "mode": "new-pr",
+  "branch": "fix/176-skip-malformed-paperless-metadata",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/275",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-22",
+  "id_pending": false,
+  "patch_digest": "ce71c6bdee647d1f987b4f683c376580244c6ca4e4fa7ba3e7830cfdcb18e0a9",
+  "cut_from": "272265eff5f5b6ffad04b6ab165d2bc1c0eeccc6"
+}

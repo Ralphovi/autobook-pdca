@@ -1,0 +1,12 @@
+{
+  "mode": "new-pr",
+  "branch": "fix/234-mistyped-path-is-usage-error",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/280",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-22",
+  "id_pending": false,
+  "patch_digest": "d254a54fff5f53a6fc5efe5a428e149454bb7e0ffa0eaa2ff361f8768f49b3d1",
+  "cut_from": "eaa33babf47636201efe09d42fccdcf6e1739955"
+}

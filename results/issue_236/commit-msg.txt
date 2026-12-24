@@ -1,0 +1,16 @@
+docs: say how to keep a hand-run review file private
+
+Run by hand, `autobook review-file > review.txt` under the usual umask 022
+makes a file that other users of the machine can read, although it holds
+counterparty names. `autobook decide --from` then refuses it, and nothing
+said so beforehand.
+
+`autobook review-file --help` now says that the file must be private, gives
+a command that creates it so, and says what to do about a file that exists
+already or that `decide` refuses. `decide --help` states the requirement,
+and the architecture's runtime view describes the whole loop by hand,
+including where to keep the file and deleting it afterwards.
+
+What `decide` accepts is unchanged.
+
+Fixes #236

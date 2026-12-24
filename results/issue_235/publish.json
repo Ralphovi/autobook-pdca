@@ -1,0 +1,13 @@
+{
+  "mode": "stacked-pr",
+  "branch": "fix/235-say-why-no-acl-support-refuses",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/283",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-22",
+  "id_pending": false,
+  "patch_digest": "113ce0089d884833b2a61847ff6c48b33d715219099b7a37eac6702e315f8ca8",
+  "cut_from": "e1350e2d8c39b1c2bf42b11bab4478f71b3d38e6",
+  "stacks_on": []
+}

@@ -1,0 +1,350 @@
+diff --git a/docs/design/architecture/05-building-block-view.md b/docs/design/architecture/05-building-block-view.md
+index eeea761..52b269b 100644
+--- a/docs/design/architecture/05-building-block-view.md
++++ b/docs/design/architecture/05-building-block-view.md
+@@ -656,7 +656,7 @@ runs of whitespace to one space and strip both ends. The token may be empty when
+ the memo is all noise. The raw memo is never changed or discarded: it is returned in
+ `NormalisedMemo.raw_memo` and stays the stored form in the corpus.
+ 
+-Two profiles ship in the package, in `src/autobook/pipeline/profiles/`:
++Three profiles ship in the package, in `src/autobook/pipeline/profiles/`:
+ 
+ - `default` strips noise in general form, in this order: the `SAGT DANKE`
+   boilerplate; card fragments (`KARTE <digits>`); reference fragments
+@@ -688,6 +688,22 @@ Two profiles ship in the package, in `src/autobook/pipeline/profiles/`:
+ | `SVWZ+`, `CRED+`, `ABWA+`, `ABWE+` | The tag is removed and the value kept; the `default` rules then clean it | They tell merchants apart: the purpose text, the creditor ID (a registered business identifier, allowed in shareable data by section 8.5), the ultimate debtor and the ultimate creditor (the real payee when a provider pays on a merchant's behalf) |
+ | `EREF+`, `KREF+`, `MREF+`, `DEBT+`, `COAM+`, `OAMT+`, `IBAN+`, `BIC+`, `BREF+`, `RREF+`, `PURP+` | The tag and its value are removed, up to the next tag of the set or the end | References and amounts change from one payment to the next. An IBAN must never reach the model adapter (section 8.5) and may belong to a person, and so may the originator ID after `DEBT+`. A BIC names a bank, not a merchant |
+ 
++- `sepa-separated` extends `default` and handles the same tags the same way, for an
++  export that separates its fields. A tag starts only where no letter or digit stands
++  right before it, so `SVWZ+ARABIC+ KAFFEE` gives `ARABIC+ KAFFEE`. A tag after a
++  space, a line break or punctuation (`BEISPIELMARKT/IBAN+…`) is still found, and line
++  breaks may split it as under `sepa`. One rule protects an account mapped to this
++  profile by mistake, whose export glues its fields: `IBAN+` and `DEBT+` are also
++  found glued to the text before them when their value starts like an IBAN (two
++  letters, then two digits, with white space allowed before and between them). The
++  tag and its whole value are then removed, up to the next tag of the set, glued or
++  not, or the end, and that tag is handled by its own role.
++
++Choose between `sepa` and `sepa-separated` per source account, in `accounts.toml`,
++by what the account's export does. Use `sepa-separated` only if the export never puts
++a tag directly after a letter or a digit. If it does (`EREF+NOTPROVIDEDSVWZ+…`), or
++you do not know, use `sepa`. Autobook does not guess this from the memo.
++
+ Known limit, on purpose: a value kept from `ABWA+`/`ABWE+`, and the `SVWZ+` text,
+ can be a person's name, and an IBAN the sender typed into the `SVWZ+` text is not
+ removed (a rule for any IBAN-shaped text would also remove creditor IDs, which have
+@@ -700,14 +716,20 @@ Current limits of the package profiles:
+   is not recognised. It does not end the value before it, and after a kept value its
+   own value stays in the token, even an IBAN. So the producer must keep such a tag
+   whole.
+-- Because a tag is found with no word boundary in front, a word that ends in a tag's
+-  letters and is followed by `+` is read as that tag: `ARABIC+` leaves `ARA`. Since
+-  line breaks may split a tag, the same happens across a wrapped value: a line that
+-  ends in the first letters of a tag (`…IB`, `…SV`), followed by a line that starts
+-  with the rest of that tag and `+` (`AN+`, `WZ+`), is read as the tag and ends the
+-  value. This matching problem is open, tracked in Ralphovi/autobook#183. It is to
+-  be solved by a different approach, not by anchoring tags, which would miss glued
+-  fields.
++- `sepa` finds a tag with no word boundary in front, so a word that ends in a tag's
++  letters and is followed by `+` is read as that tag: `ARABIC+` leaves `ARA`. An
++  account whose export separates its fields avoids this with `sepa-separated`.
++- `sepa-separated` does not split a glued field. Its merchant can be lost
++  (`EREF+NOTPROVIDEDSVWZ+BEISPIELMARKT` gives an empty token), and a glued value
++  stays in the token unless it follows `IBAN+` or `DEBT+` and starts like an IBAN, so
++  a malformed account number can stay. A word that ends in `IBAN` or `DEBT`, followed
++  by `+` and text that starts like an IBAN, is read as the tag.
++- Under both, line breaks may split a tag, so a word broken across lines right before
++  a tag's letters (`ARA`, line break, `BIC+`) is still read as the tag. So is a tag
++  made up by the wrap itself: a line that ends in the first letters of a tag (`…IB`,
++  `…SV`), followed by a line that starts with the rest of that tag and `+` (`AN+`,
++  `WZ+`). `sepa-separated` reads it as the tag only where no letter or digit stands
++  right before those first letters, or under its `IBAN+`/`DEBT+` rule above.
+ - A numeric name joined by punctuation other than `&` (`24/7`), or by `&` with
+   spaces around it (`1 & 1`), is still erased. Conversely, digits joined by `&`
+   cannot be told apart from a pair of references, so `BEISPIELMARKT 4711&0815`
+diff --git a/src/autobook/pipeline/profiles/sepa.toml b/src/autobook/pipeline/profiles/sepa.toml
+index cc9d29b..6e1baf6 100644
+--- a/src/autobook/pipeline/profiles/sepa.toml
++++ b/src/autobook/pipeline/profiles/sepa.toml
+@@ -3,6 +3,8 @@
+ #
+ # The package maps no account to it; the user's accounts.toml does. Format, override
+ # and version rules: docs/design/architecture/05-building-block-view.md, section 5.2.
++# For an export that separates its fields, `sepa-separated` handles the same tags and
++# keeps a value word such as ARABIC+ whole. A change to the tag set belongs in both files.
+ #
+ # The full tag set:
+ #   EREF+ KREF+ MREF+ CRED+ DEBT+ COAM+ OAMT+ SVWZ+ ABWA+ ABWE+ IBAN+ BIC+ BREF+ RREF+ PURP+
+diff --git a/tests/test_normaliser.py b/tests/test_normaliser.py
+index 8554cfc..98f7eee 100644
+--- a/tests/test_normaliser.py
++++ b/tests/test_normaliser.py
+@@ -364,6 +364,183 @@ def test_an_unmapped_account_uses_the_default_profile(tmp_path: Path) -> None:
+     assert (result.profile, result.token) == ("default", memo)
+ 
+ 
++def test_sepa_reads_a_value_word_that_ends_in_a_tag_as_the_tag(tmp_path: Path) -> None:
++    # The price of finding glued tags; `sepa-separated` is for exports that do not glue.
++    result = _sepa(tmp_path).normalise("SVWZ+ARABIC+ KAFFEE", GIROKONTO)
++    assert (result.profile, result.token) == ("sepa", "ARA")
++
++
++# --- (b2) `sepa-separated`: a tag starts where no letter or digit stands before it --
++
++# A kept purpose text, for the memos of an export that is mapped here by mistake.
++MERCHANT = "SVWZ+BEISPIELMARKT"
++
++
++def _separated(directory: Path) -> normaliser.Normaliser:
++    """A normaliser whose user directory maps GIROKONTO, and only it, to `sepa-separated`."""
++    _map(directory, "sepa-separated")
++    return normaliser.load(directory)
++
++
++def _sepa_and_separated(directory: Path) -> tuple[normaliser.Normaliser, ...]:
++    return _sepa(directory / "sepa"), _separated(directory / "separated")
++
++
++def _tokens(norms: tuple[normaliser.Normaliser, ...], memo: str) -> list[str]:
++    return [norm.normalise(memo, GIROKONTO).token for norm in norms]
++
++
++@pytest.mark.parametrize("before", ["ARA", "MÜ", "X1"])
++@pytest.mark.parametrize("tag", SEPA_TAGS)
++def test_sepa_separated_keeps_a_value_word_that_ends_in_a_tag(
++    tag: str, before: str, tmp_path: Path
++) -> None:
++    word = f"{before}{tag}"
++    result = _separated(tmp_path).normalise(f"SVWZ+{word} KAFFEE", GIROKONTO)
++    assert (result.profile, result.token) == ("sepa-separated", f"{word} KAFFEE")
++
++
++@pytest.mark.parametrize("tag", SEPA_TAGS)
++def test_sepa_separated_does_not_end_a_dropped_value_inside_a_word(
++    tag: str, tmp_path: Path
++) -> None:
++    memo = f"SVWZ+MIETE EREF+ZZZ ARA{tag} KAFFEE"
++    result = _separated(tmp_path).normalise(memo, GIROKONTO)
++    assert (result.profile, result.token) == ("sepa-separated", "MIETE")
++
++
++@pytest.mark.parametrize(
++    "memo",
++    [
++        pytest.param(_all_tags(SEPA_TAGS, " "), id="spaced"),
++        pytest.param(_all_tags(SEPA_TAGS[::-1], " "), id="reversed"),
++        pytest.param(_all_tags(SEPA_TAGS, " ").lower(), id="lower-case"),
++        pytest.param(_all_tags((*DROPPED_VALUES, *KEPT_VALUES), "\n"), id="one-tag-per-line"),
++    ],
++)
++def test_sepa_separated_gives_the_sepa_token_for_separated_fields(
++    memo: str, tmp_path: Path
++) -> None:
++    sepa, separated = _tokens(_sepa_and_separated(tmp_path), memo)
++    assert separated == sepa
++
++
++@pytest.mark.parametrize("letters", [1, 2, 3, 4])
++@pytest.mark.parametrize(
++    "line_break", ["\n", "\r\n", "\r", "\n\n"], ids=["lf", "crlf", "cr", "two-lf"]
++)
++def test_sepa_separated_gives_the_sepa_token_for_split_tags(
++    line_break: str, letters: int, tmp_path: Path
++) -> None:
++    """The memos of the three split-tag matrices of `sepa`, for every tag."""
++    all_split = _all_tags(SEPA_TAGS, " ")
++    for tag in SEPA_TAGS:
++        all_split = all_split.replace(tag, _split(tag, line_break, letters))
++    memos = [all_split]
++    for tag, value in KEPT_VALUES.items():
++        dropped = f"EREF+{DROPPED_VALUES['EREF+']} "
++        memos.append(f"{dropped}{_split(tag, line_break, letters)}{value}")
++    for tag, value in DROPPED_VALUES.items():
++        kept = f"SVWZ+{KEPT_VALUES['SVWZ+']} "
++        memos.append(f"{kept}{_split(tag, line_break, letters)}{value}")
++    norms = _sepa_and_separated(tmp_path)
++    for memo in memos:
++        sepa, separated = _tokens(norms, memo)
++        assert separated == sepa, memo
++
++
++@pytest.mark.parametrize("mark", ["/", "-", ".", ",", ":", ";", ")", "*", "?", "_", "+"])
++def test_sepa_separated_finds_a_tag_right_after_punctuation(mark: str, tmp_path: Path) -> None:
++    norms = _sepa_and_separated(tmp_path)
++    for tag, value in (("IBAN+", DROPPED_VALUES["IBAN+"]), ("BIC+", DROPPED_VALUES["BIC+"])):
++        sepa, separated = _tokens(norms, f"{MERCHANT}{mark}{tag}{value}")
++        assert separated == sepa
++        assert tag not in separated
++        assert value not in separated
++    # The tag after the mark also ends a dropped value, and a kept one is removed.
++    memo = f"EREF+{DROPPED_VALUES['EREF+']}{mark}{MERCHANT}"
++    assert _tokens(norms, memo) == ["BEISPIELMARKT", "BEISPIELMARKT"]
++
++
++@pytest.mark.parametrize("tag", ["IBAN+", "DEBT+"])
++def test_sepa_separated_drops_a_separated_value_of_any_shape(tag: str, tmp_path: Path) -> None:
++    memo = f"{MERCHANT} {tag}0815 ZZZKONTO"
++    result = _separated(tmp_path).normalise(memo, GIROKONTO)
++    assert (result.profile, result.token) == ("sepa-separated", "BEISPIELMARKT")
++
++
++# An account mapped to `sepa-separated` whose export glues its fields. What follows
++# MERCHANT in the memo, and the token where it is not just the merchant.
++_IBAN = f"IBAN+{DROPPED_VALUES['IBAN+']}"
++_DEBT = f"DEBT+{DROPPED_VALUES['DEBT+']}"
++
++
++@pytest.mark.parametrize(
++    ("rest", "expected"),
++    [
++        pytest.param(_IBAN, "BEISPIELMARKT", id="iban"),
++        pytest.param(_DEBT, "BEISPIELMARKT", id="debt"),
++        pytest.param(_DEBT + _IBAN, "BEISPIELMARKT", id="debt-iban"),
++        pytest.param(_IBAN + _DEBT, "BEISPIELMARKT", id="iban-debt"),
++        pytest.param(_IBAN + "BIC+ZZZZDEFFXXX", "BEISPIELMARKT", id="iban-bic"),
++        pytest.param(_IBAN + "SVWZ+MUSTER", "BEISPIELMARKT MUSTER", id="iban-svwz"),
++        pytest.param(_IBAN + "SV\nWZ+MUSTER", "BEISPIELMARKT MUSTER", id="iban-split-svwz"),
++        pytest.param("IBAN+\nDE00ZZZ00000000000000", "BEISPIELMARKT", id="break-after-plus"),
++        pytest.param("IBAN+DE\n00ZZZ00000000000000", "BEISPIELMARKT", id="break-in-start"),
++        pytest.param("IBAN+ DE00ZZZ00000000000000", "BEISPIELMARKT", id="space-after-plus"),
++        pytest.param("IBAN+D E 0 0ZZZ 0000", "BEISPIELMARKT", id="spaced-out"),
++        pytest.param("IBAN+DE00ZZZ0000\nABCD000000", "BEISPIELMARKT", id="break-in-value"),
++        pytest.param("IB\nAN+DE00ZZZ00000000000000", "BEISPIELMARKT", id="split-tag"),
++        pytest.param(_IBAN.lower(), "BEISPIELMARKT", id="lower-case"),
++    ],
++)
++def test_sepa_separated_leaks_no_iban_shaped_value_of_a_glued_tag(
++    rest: str, expected: str, tmp_path: Path
++) -> None:
++    norms = _sepa_and_separated(tmp_path)
++    assert _tokens(norms, f"{MERCHANT}{rest}") == [expected, expected]
++
++
++@pytest.mark.parametrize("filler", [" ", "\n", "\r\n"], ids=["space", "lf", "crlf"])
++@pytest.mark.parametrize("tag", ["IBAN+", "DEBT+"])
++def test_sepa_separated_removes_a_glued_iban_wherever_it_is_wrapped(
++    tag: str, filler: str, tmp_path: Path
++) -> None:
++    """``filler`` at each position of the field, alone or followed by each tag of the set."""
++    field = f"{tag}{DROPPED_VALUES[tag]}"
++    # A space inside a tag makes it no tag at all, under `sepa` too.
++    first = len(tag) if filler == " " else 1
++    followers = [("", "BEISPIELMARKT")]
++    for next_tag, value in {**KEPT_VALUES, **DROPPED_VALUES}.items():
++        expected = f"BEISPIELMARKT {value}" if next_tag in KEPT_VALUES else "BEISPIELMARKT"
++        followers.append((f"{next_tag}{value}", expected))
++        followers.append((f"{_split(next_tag, chr(10), 2)}{value}", expected))
++    norms = _sepa_and_separated(tmp_path)
++    for at in range(first, len(field) + 1):
++        for follower, expected in followers:
++            memo = f"{MERCHANT}{field[:at]}{filler}{field[at:]}{follower}"
++            assert _tokens(norms, memo) == [expected, expected], memo
++
++
++@pytest.mark.parametrize(
++    ("memo", "expected"),
++    [
++        # A glued field is not split, so the merchant is lost ...
++        pytest.param("EREF+NOTPROVIDEDSVWZ+BEISPIELMARKT", "", id="merchant-lost"),
++        # ... or a value that does not start like an IBAN stays in the token.
++        pytest.param(
++            f"{MERCHANT}IBAN+0815ZZZ", "BEISPIELMARKTIBAN+0815ZZZ", id="malformed-stays"
++        ),
++        # A word that ends in IBAN or DEBT, before text that starts like an IBAN.
++        pytest.param("SVWZ+ARAIBAN+ ZZ12 KAFFEE", "ARA", id="word-before-iban-shape"),
++        # A word broken across lines right before a tag's letters, as under `sepa`.
++        pytest.param("SVWZ+ARA\nBIC+ KAFFEE", "ARA", id="word-broken-before-tag"),
++    ],
++)
++def test_the_limits_of_sepa_separated(memo: str, expected: str, tmp_path: Path) -> None:
++    assert _separated(tmp_path).normalise(memo, GIROKONTO).token == expected
++
++
+ # --- (c) user profiles replace package profiles -----------------------------------
+ 
+ 
+diff --git a/src/autobook/pipeline/profiles/sepa-separated.toml b/src/autobook/pipeline/profiles/sepa-separated.toml
+new file mode 100644
+index 0000000..ea4900d
+--- /dev/null
++++ b/src/autobook/pipeline/profiles/sepa-separated.toml
+@@ -0,0 +1,78 @@
++# The `sepa-separated` profile: `sepa` for an account whose export separates its fields,
++# then everything `default` strips. The tag set and each tag's handling are those of
++# `sepa`. The difference is where a tag starts: here, only where no letter or digit
++# stands right before it, so a value word such as ARABIC+ is not read as BIC+.
++#
++# The package maps no account to it; the user's accounts.toml does. An account whose
++# export glues the fields (EREF+NOTPROVIDEDSVWZ+...) belongs to `sepa`: here a glued tag
++# is not found, except as rule 1 says. Format, override and version rules:
++# docs/design/architecture/05-building-block-view.md, section 5.2.
++#
++# Line breaks may split a tag as under `sepa`. A line break is not a letter or a digit,
++# so a word broken right before a tag's letters (ARA, line break, BIC+) is still read
++# as the tag.
++
++extends = "default"
++
++# 1. The protection for an account mapped here by mistake, whose export glues its fields:
++#    IBAN+ and DEBT+ are found anywhere, as `sepa` finds them, when the value starts like
++#    an IBAN (two letters, then two digits), with any white space before and inside that
++#    start. The tag and its whole value are removed, up to the next tag of the full set,
++#    glued or not, or the end. The space left in their place lets the rules below handle
++#    that next tag. A value of any other shape is left to rule 2. It comes first, because
++#    rules 2 and 3 do not find a glued tag.
++[[rules]]
++pattern = '''(?sx)
++# IBAN+ or DEBT+,
++(?: I[\r\n]*B[\r\n]*A[\r\n]*N | D[\r\n]*E[\r\n]*B[\r\n]*T ) [\r\n]*\+
++# a value that starts like an IBAN,
++\s* [A-Z] \s* [A-Z] \s* \d \s* \d
++# and the rest of it,
++.*?
++# up to the next tag of the full set, glued or not, or the end.
++(?= (?: E[\r\n]*R[\r\n]*E[\r\n]*F | K[\r\n]*R[\r\n]*E[\r\n]*F | M[\r\n]*R[\r\n]*E[\r\n]*F
++      | C[\r\n]*R[\r\n]*E[\r\n]*D | D[\r\n]*E[\r\n]*B[\r\n]*T | C[\r\n]*O[\r\n]*A[\r\n]*M
++      | O[\r\n]*A[\r\n]*M[\r\n]*T | S[\r\n]*V[\r\n]*W[\r\n]*Z | A[\r\n]*B[\r\n]*W[\r\n]*A
++      | A[\r\n]*B[\r\n]*W[\r\n]*E | I[\r\n]*B[\r\n]*A[\r\n]*N | B[\r\n]*I[\r\n]*C
++      | B[\r\n]*R[\r\n]*E[\r\n]*F | R[\r\n]*R[\r\n]*E[\r\n]*F | P[\r\n]*U[\r\n]*R[\r\n]*P
++    ) [\r\n]*\+
++  | \Z
++)
++'''
++
++# 2. Dropped tags, removed with their value up to the next tag of the full set or the
++#    end, as in `sepa`: EREF+ KREF+ MREF+ DEBT+ COAM+ OAMT+ IBAN+ BIC+ BREF+ RREF+ PURP+.
++#    (?<![^\W_]) means: no letter or digit right before. It stands before the dropped
++#    tag and before the tag that ends its value.
++[[rules]]
++pattern = '''(?sx)
++# A dropped tag,
++(?<![^\W_])
++(?: E[\r\n]*R[\r\n]*E[\r\n]*F | K[\r\n]*R[\r\n]*E[\r\n]*F | M[\r\n]*R[\r\n]*E[\r\n]*F
++  | D[\r\n]*E[\r\n]*B[\r\n]*T | C[\r\n]*O[\r\n]*A[\r\n]*M | O[\r\n]*A[\r\n]*M[\r\n]*T
++  | I[\r\n]*B[\r\n]*A[\r\n]*N | B[\r\n]*I[\r\n]*C         | B[\r\n]*R[\r\n]*E[\r\n]*F
++  | R[\r\n]*R[\r\n]*E[\r\n]*F | P[\r\n]*U[\r\n]*R[\r\n]*P
++) [\r\n]*\+
++# its value,
++.*?
++# up to the next tag of the full set or the end.
++(?= (?<![^\W_])
++    (?: E[\r\n]*R[\r\n]*E[\r\n]*F | K[\r\n]*R[\r\n]*E[\r\n]*F | M[\r\n]*R[\r\n]*E[\r\n]*F
++      | C[\r\n]*R[\r\n]*E[\r\n]*D | D[\r\n]*E[\r\n]*B[\r\n]*T | C[\r\n]*O[\r\n]*A[\r\n]*M
++      | O[\r\n]*A[\r\n]*M[\r\n]*T | S[\r\n]*V[\r\n]*W[\r\n]*Z | A[\r\n]*B[\r\n]*W[\r\n]*A
++      | A[\r\n]*B[\r\n]*W[\r\n]*E | I[\r\n]*B[\r\n]*A[\r\n]*N | B[\r\n]*I[\r\n]*C
++      | B[\r\n]*R[\r\n]*E[\r\n]*F | R[\r\n]*R[\r\n]*E[\r\n]*F | P[\r\n]*U[\r\n]*R[\r\n]*P
++    ) [\r\n]*\+
++  | \Z
++)
++'''
++
++# 3. Kept tags, as in `sepa`: SVWZ+ CRED+ ABWA+ ABWE+. The tag is removed and its value
++#    stays.
++[[rules]]
++pattern = '''(?x)
++(?<![^\W_])
++(?: S[\r\n]*V[\r\n]*W[\r\n]*Z | C[\r\n]*R[\r\n]*E[\r\n]*D
++  | A[\r\n]*B[\r\n]*W[\r\n]*A | A[\r\n]*B[\r\n]*W[\r\n]*E
++) [\r\n]*\+
++'''

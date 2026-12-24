@@ -403,3 +403,85 @@ other 41 were reviewed on 12-02, 12-06, 12-09 and 12-14.
   against #1095.
 - Criteria from earlier reviews still stand for #575, #719, #761, #1093, #1094, #1095,
   #1119 and #1241. The 0.60.0 and #40 criteria are met (above).
+
+# Act review — 2026-12-22 — cycles considered: issue_176, issue_177, issue_183, issue_191, issue_234, issue_235, issue_236
+
+New since the 2026-12-21 review: the 7 cycles above. The index lists 55 frozen cycles; the
+other 48 were reviewed on 12-02, 12-06, 12-09, 12-14 and 12-21.
+
+## What the cycles' records exposed
+- **Earlier fixes held:**
+  - The codex Check reviewer gave a verdict in all 7 cycles. None has a
+    `check-review.error.log`, and no §6 item says "leaf produced no usable verdict".
+  - #252–#261 and #270–#273 are all triaged (severity, area and priority labels).
+  - The size backstop did not fire, and every slice's size estimate held (score 3).
+- **Problems already routed keep recurring, as expected while upstream is pending:**
+  - T5/C1 prior art is NEEDS-HUMAN in all 7 (#575 open).
+  - Plan-review findings the revised brief had already answered still show up as open §6
+    items in all 7 (upstream #692/#642, local Ralphovi/autobook-pdca#42, parked).
+  - A new example of #642 (issue_177): round v1's C4-ci was confirmed FLAKY. The final §6
+    carries that item forward as "both runs in gate-logs/C4-ci.log". The final round's
+    re-gate overwrote that log with a single pass, and the current `check-gates.json` row
+    has no `flaky` flag. The failed sample is now only in `iteration-v1/gate-logs/C4-ci.log`.
+  - §10 follow-ups went unfiled for the 6th review in a row: 9 items across issue_177,
+    183, 191, 234 and 236 (#1095 open). Filed below.
+- **New, recurring: the T2 path list misses security-relevant modules** (issue_183, 234,
+  235). `engine/scripts/check-threat-model-touch.sh` matched a fixed list of name patterns:
+  - It reported "no security-relevant path touched" for `pipeline/handback.py`, the
+    ACL/privacy check (issue_234, 235). issue_234's own §10 flagged this.
+  - It said the same for `pipeline/profiles/*.toml`, which keep IBANs out of the output
+    (issue_183, criterion "leaks no account number").
+  - The list also missed `normaliser`, `mining`, `decide`, `contracts`, `batch_gate`,
+    `cli` and every `rule_*` module. `*rules*` does not match `rule_pattern.py`, the module
+    of issue_186's memory finding.
+- **Seen once, no delta:** issue_235's brief states the build order after #234 in prose and
+  declares only `Conflicts`. #1093's planner rule covers it.
+
+## Process deltas
+- Ruleset rule (instance config, so this repo): T2 now fails safe. Every file under
+  `src/autobook/**` counts as security-relevant, except `__init__.py`. `AGENTS.md`,
+  `SECURITY.md` and ch.14 are still covered. A new module is now covered by default instead
+  of being missed. `engine/scripts/check-threat-model-touch.sh:19-25`.
+  - Replayed on the bundles: issue_183, 235 and 236 now give UNVERIFIABLE (a §6 item),
+    because each touched a security-relevant path without a threat-model update.
+    issue_176 and 234 pass, because they updated the threat model.
+  - Status: set aside on 2026-12-24 (local branch `wip/t2-fail-safe-threat-model`): it breaks
+    `test_unrelated_change_passes` and its `__init__.py` exemption drops coverage. Tracked in
+    Ralphovi/autobook-pdca#65.
+- No delta for the recurring signals already routed (#575, #642/#692/#42, #761, #1093,
+  #1095, #1241). Asking again adds nothing.
+
+## Follow-ups routed (not process deltas — work handed to an owner)
+- Bugs in Autobook, §10 follow-ups, one issue per cycle (filed in Ralphovi/autobook,
+  human approved):
+  - (a) issue_177: a refused `propose` still upgrades an unbound v4 store to v5:
+    https://github.com/Ralphovi/autobook/issues/285
+  - (b) issue_183: the `sepa-separated` leak text understates a wrong mapping; NFD marks at
+    the tag boundary: https://github.com/Ralphovi/autobook/issues/286
+  - (c) issue_191: pin tier-4 (iii), creditor-ID limits, refuse `EREF+` IDs, invalid-rule
+    hint: https://github.com/Ralphovi/autobook/issues/287
+  - (d) issue_234: an `EIO` on the descriptor close escapes `cli.main` as a traceback:
+    https://github.com/Ralphovi/autobook/issues/288
+  - (e) issue_236: put the `0700` directory step before the umask command; qualify the
+    `0600` claim: https://github.com/Ralphovi/autobook/issues/289
+  - issue_234's second §10 item (the T2 path list) is the process delta above.
+- Harness evidence (upstream, human approved): commented the issue_177 example of a
+  carried-forward §6 item citing an overwritten gate log on eduralph/pdca-harness#642:
+  https://github.com/eduralph/pdca-harness/issues/642#issuecomment-7974594343
+- Open Act item, owner Eduard, carried from 12-21: keep personal MCP servers out of the
+  codex reviewer. `pdca.toml:246` still has no `mcp_servers` override. Next step unchanged.
+- Open Act item, owner Eduard: fix and land the T2 change (#65); commit this entry and the 7
+  new bundles.
+- Still open from earlier reviews: the review-file redesign (#214/#215) is still a design
+  phase for the human to schedule.
+
+## How effectiveness will be judged
+- After the T2 change: in the next cycles, no bundle that touches `src/autobook/**`
+  without a threat-model update reports "no security-relevant path touched". If T2
+  items for trivial changes show up in at least half of the next 5 cycles' §6, narrow the
+  rule with explicit exemptions rather than going back to a name list.
+- The next Act review finds #285–#289 triaged. Any §10 follow-up still unfiled counts
+  against #1095.
+- The `approval_policy` criterion is met (7 cycles, no codex no-verdict), and so is the
+  #252–#273 triage criterion. Criteria from earlier reviews still stand for #575, #642,
+  #692, #719, #761, #1093, #1094, #1095, #1119 and #1241.

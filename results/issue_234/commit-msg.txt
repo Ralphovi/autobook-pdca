@@ -1,0 +1,14 @@
+fix: exit 2, not 5, for a --from path through a file or too long
+
+`decide --from` and `rules accept --from` exited 5 and said the file was
+refused because it could not be checked, when the path ran through a regular
+file or held a name too long for the file system. No file had been handed
+back, so whoever ran the command was sent looking for a privacy problem.
+
+Both commands now treat these as they treat a missing file: exit 2, "cannot
+read the review file" or "cannot read the candidate file". This applies when
+the first lstat fails with ENOENT, ENOTDIR or ENAMETOOLONG. Every other error
+there, a symlink loop included, is still a refusal with exit 5, and so is a
+file that disappears after the check.
+
+Fixes #234

@@ -1,0 +1,23 @@
+Review of #177, which binds a staging store to one owned ledger file so `propose` and `decide` refuse cross-ledger use.
+
+| Item | Verdict | Basis |
+|------|---------|-------|
+| C1 Spec | PASS | The interim scope turns the one-store rule into observable criteria for admission, saved decisions, and existing stores (`docs/design/proposals/draft/0005-beancount-ledger.md:2594`, `brief.md:12`). |
+| C2 Reproduction (red pre-fix) | PASS | With the production changes stashed, the same statement under the second ledger exited 0 as skipped, and the second ledger's `decide` exited 0 on the first ledger's review (`tests/test_store_binding.py:113`, `tests/test_store_binding.py:378`, `review-red.log:460`, `review-red.log:1192`). |
+| C3 Change | PASS | Both configured commands preserve the original ledger's staging when they refuse a different owned file, including JSON admission and the saved review check (`tests/test_store_binding.py:97`, `tests/test_store_binding.py:378`). |
+| C4 Verification (red→green) | PASS | The independent Python 3.13 rerun went from 38 failures to 708 passes, matching the frozen verifier (`review-red.log:1369`, `review-green.log:11`, `gate-logs/C4-verify.log:1394`). |
+| C5 Causal adequacy | PASS | The ledger identity is checked before either command uses the bound store's business rows, closing the shared-store cause for admission and decision recording (`src/autobook/cli.py:442`, `src/autobook/cli.py:569`). |
+| T1 Structure | PASS | The additive migration preserves existing rows, and legacy reviews remain usable with their original schema (`src/autobook/staging.py:613`, `tests/test_store_binding.py:275`, `tests/test_store_binding.py:417`). |
+| T2 Shape | PASS | The threat model covers the private path record and its limits, and the refusal gives both recovery paths without disclosing either owned path (`.oss-scanner/threat_model.md:66`, `tests/test_store_binding.py:125`, `gate-logs/T2-threat-model.log:10`). |
+| T3 Runtime | PASS | Two concurrent first proposals against one unbound store produced one admission, one exit-2 mismatch, and one binding, while the exit-2 and exit-3 rollback tests left the store available for a later bind (`src/autobook/staging.py:651`, `tests/test_store_binding.py:311`, `tests/test_store_binding.py:321`). |
+| T4 Contribution | N/A | The contribution artifacts are drafted after Check and the publish gate reruns their audit (`gate-logs/T4-contribution.log:10`). |
+| T5 Judgment | PASS | Path-based prior art corroborates the interim scope, and the ASCII-locale regressions confirm a path-free exit-2 refusal with staging preserved (`tests/test_store_binding.py:258`, `tests/test_store_binding.py:398`). |
+| Validation — fitness-to-purpose | NEEDS-HUMAN | Confirm that first-commit assignment of an existing store and recovery through the old path are acceptable until UUID binding lands — an already-mixed store goes undetected, and moving the owned file can interrupt access to pending work (`docs/design/architecture/05-building-block-view.md:2198`). |
+
+The independent checks also passed documentation lint and link checks, spelling, the import boundary, the licence checker's unit tests, and Ruff lint on the changed Python files. The local Ruff version was 0.15.0 and reported formatting on an untouched hunk at `tests/test_admission.py:2730`. The frozen nox gate passed its pinned formatter, lint, types, licences, docs, spelling, and all 3,026 selected tests (`gate-logs/C4-ci.log:115`, `gate-logs/C4-ci.log:145`).
+
+Local collection and the frozen Docker collector each collected 3,038 tests. Local collection skipped the optional Fava module. In the broader local run, 2,905 tests passed and all 118 failed tests or setup errors came from the sandbox denying loopback sockets in `tests/test_paperless.py`. Docker daemon access was also denied locally, so the Docker build and collection are evidenced by the frozen log (`review-full.log:4414`, `gate-logs/C4-testenv-collect.log:10`, `gate-logs/C4-testenv-collect.log:41`).
+
+The prior-art check matched changed file paths against 84 merged PRs and queried closed-unmerged PRs separately, which returned zero. The merged history for `cli.py`, `config.py`, and `staging.py` showed earlier admission, decision, and schema work with the shared-store gap still present. UUID binding remains a separate follow-up. [Admission PR #165](https://github.com/Ralphovi/autobook/pull/165), [decide PR #225](https://github.com/Ralphovi/autobook/pull/225), [schema PR #251](https://github.com/Ralphovi/autobook/pull/251), [writer issue #38](https://github.com/Ralphovi/autobook/issues/38).
+
+<!-- pdca:leaf-complete -->

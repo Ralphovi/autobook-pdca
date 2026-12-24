@@ -1,0 +1,23 @@
+Refuse a staging store that belongs to another owned file
+
+There is one default staging store per user, whatever ledger the
+configuration names. A statement admitted for one ledger was reported as
+skipped for a second one, with exit 0, so the second never got its lines.
+decide could likewise record decisions on the other ledger's rows.
+
+The store now records which owned file it belongs to. The first propose
+that commits binds it, and from then on propose and decide refuse a
+configuration that names another owned file, with exit 2 and both ways
+out: a separate XDG_DATA_HOME for another ledger, or putting a moved
+owned file back.
+
+The store schema goes to version 5, so an older Autobook refuses an
+upgraded store. propose also exits 2 now when the owned path cannot be
+written in the file system's encoding, as in an ASCII locale, and a NUL
+in a ledger path is a configuration error.
+
+This is the interim until autobook init binds the two by the store's
+UUID. The first propose decides, a mistyped owned path included, and
+there is no command to rebind a store.
+
+Fixes #177

@@ -1,0 +1,13 @@
+{
+  "mode": "stacked-pr",
+  "branch": "fix/191-mining-creditor-id-and-seed-edges",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/278",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-22",
+  "id_pending": false,
+  "patch_digest": "04540f85e86a2588cfa9db30c03fa8ddd839d62ac207f27c0ae89550367ebde4",
+  "cut_from": "c68b1f86e29562b65cbc84fd79c3ed39a23acbb2",
+  "stacks_on": []
+}

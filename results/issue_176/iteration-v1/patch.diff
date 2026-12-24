@@ -1,0 +1,572 @@
+diff --git a/.oss-scanner/threat_model.md b/.oss-scanner/threat_model.md
+index 4b0dbc2..7bd4fe6 100644
+--- a/.oss-scanner/threat_model.md
++++ b/.oss-scanner/threat_model.md
+@@ -1025,18 +1025,19 @@ itself (report a bug in them only if Autobook's use of it is what makes it harmf
+   (which documents it skipped, or one consistent read of paperless); where that goes is
+   not decided yet.
+   - If the copy that carries an earlier link is missing from a batch's read for any
+-    reason (deleted, retyped to an unconfigured type, its total no longer readable, or
+-    its `created` date moved out of the range), or has since been given a new checksum,
+-    another copy of the same invoice can link again.
++    reason (deleted, retyped to an unconfigured type, its total no longer readable, its
++    `/metadata/` answer malformed, or its `created` date moved out of the range), or has
++    since been given a new checksum, another
++    copy of the same invoice can link again.
+   - Bills are read first, so a bill retyped to a credit note between the matcher's two
+     queries is returned by both and becomes a conflict. A credit note retyped to a bill
+     between them is returned by neither, so the matcher never sees it.
+   - A copy that disagrees with its twin but is missing from the read, for any of the
+     reasons above, makes no conflict: the copies that were read agree, and the invoice
+     can link. Which copies are read depends on the batch's posting dates.
+-  - A bill the reader skips (its total missing, or not one the reader accepts) is no
+-    candidate, so a row whose other candidate was skipped can link. `skipped` counts
+-    such documents but does not name them.
++  - A bill the reader skips (its total missing or not one the reader accepts, or its
++    `/metadata/` answer malformed) is no candidate, so a row whose other candidate was
++    skipped can link. `skipped` counts such documents but does not name them.
+   - A bill and a credit note that share a checksum are one conflicting invoice. If both
+     get a new checksum between the two queries, the matcher reads the bill with the old
+     one and the credit note with the new one: two consistent invoices, and each can
+diff --git a/docs/design/architecture/05-building-block-view.md b/docs/design/architecture/05-building-block-view.md
+index b2da996..40cbea2 100644
+--- a/docs/design/architecture/05-building-block-view.md
++++ b/docs/design/architecture/05-building-block-view.md
+@@ -832,8 +832,13 @@ bill types, then once for the credit-note types, each for the documents created
+ the earliest posting date minus `after_days` to the latest plus `before_days` (both
+ ends included, clamped to the calendar). With no credit-note type there is no second
+ query. A bill's kind (bill or credit note) is the query that returned it: a `Bill`
+-carries its type's ID, not its name. An empty batch asks nothing. An error from the reader propagates unchanged; no document aborts the
+-batch.
++carries its type's ID, not its name. An empty batch asks nothing. An error from the
++reader propagates unchanged. A document whose total is not usable, or whose
++`/metadata/` answer is malformed, is no such error: the reader skips that document and
++counts it (*The paperless client*). Two things that a single document can cause still
++stop the batch: a malformed row for it in the document list, which cannot be checked
++against the query, and a status other than 200 on its `/metadata/`, such as a 404 for a
++document deleted after the list was read.
+ 
+ The rules are computed for the whole batch at once, so whether a row is linked depends
+ only on the rows and the bills as sets, never on their order:
+@@ -890,10 +895,11 @@ documents it skipped, or one consistent read of paperless. Where that goes is no
+ decided yet.
+ 
+ - If the copy that carries an earlier link is missing from a batch's read for any
+-  reason (deleted, retyped to an unconfigured type, its total no longer readable, or
+-  its `created` date moved out of the range), or has since been given a new checksum,
+-  the matcher cannot see that the invoice was used, and another copy can link again.
+-  Storing the linked checksums belongs to staging.
++  reason (deleted, retyped to an unconfigured type, its total no longer readable, its
++  `/metadata/` answer malformed, or its `created` date moved out of the range), or has
++  since been given a new checksum, the
++  matcher cannot see that the invoice was used, and another copy can link again. Storing
++  the linked checksums belongs to staging.
+ - Bills are read first, so a bill retyped to a credit note between the two queries is
+   returned by both queries and becomes a conflict. A credit note retyped to a bill
+   between them is returned by neither, so the matcher never sees it.
+@@ -902,9 +908,9 @@ decided yet.
+   can link. Which copies are read depends on the range the batch's posting dates span,
+   so a row's link can depend on the other rows of the batch, though still only on the
+   batch as a set.
+-- A bill the reader skips (its total missing, or not one the reader accepts) is no
+-  candidate, so a row whose other candidate was skipped can link. `skipped` counts
+-  such documents but does not name them.
++- A bill the reader skips (its total missing or not one the reader accepts, or its
++  `/metadata/` answer malformed) is no candidate, so a row whose other candidate was
++  skipped can link. `skipped` counts such documents but does not name them.
+ - A bill and a credit note that share a checksum are one conflicting invoice. If both
+   get a new checksum between the two queries, the matcher reads the bill with the old
+   one and the credit note with the new one: two consistent invoices, and each can link.
+@@ -940,7 +946,13 @@ reason; nothing is rounded or defaulted. The currency is carried as it is.
+ 
+ The checksum is the `original_checksum` of `/api/documents/{id}/metadata/`
+ without `?version=`, so it is the **current version's**: one stored file, one
+-checksum, which is what grouping the copies of a bill into one invoice needs.
++checksum, which is what grouping the copies of a bill into one invoice needs. It is
++asked for only once the total is accepted. An HTTP 200 answer that is not JSON, or has
++no non-empty string `original_checksum`, skips that document and counts it as
++`malformed_metadata`. Any other status still raises `PaperlessRefusedError`, and no
++answer, or one that breaks off, `PaperlessUnreachableError`. So if every `/metadata/`
++request is answered with 200 and something else, every bill is skipped, the read
++succeeds and only the count shows it.
+ 
+ The client is built from the instance's URL (`http` or `https`) and the token,
+ which `lookup_token` reads from the Secret Service (section 8.8). Both refuse a
+@@ -967,7 +979,7 @@ error quotes the token, a configured name or anything paperless sent, or chains
+ an exception that does (`__cause__` and `__context__` are empty).
+ 
+ Errors are all `PaperlessError`, raised as such when an answer is not what the
+-API gives:
++API gives (one document's `/metadata/` excepted: that document is skipped, above):
+ 
+ | Error | Means |
+ |-------|-------|
+diff --git a/docs/design/architecture/06-runtime-view.md b/docs/design/architecture/06-runtime-view.md
+index f3244e5..de7159b 100644
+--- a/docs/design/architecture/06-runtime-view.md
++++ b/docs/design/architecture/06-runtime-view.md
+@@ -605,6 +605,8 @@ the Secret Service (section 8.8) and paperless asked. The window, the currency,
+ names and the field name have no default either. A refused input, a secret error, a
+ paperless error (unreachable, refused, audit log disabled, a name it does not show, an
+ answer not understood) gives a one-line message on stderr, exit code 2 and no report.
++One document's `/metadata/` answered with 200 but malformed is not such an error: that
++document is skipped and counted in the report's `documents.skipped`.
+ The message names the kind of error and at most the setting it was raised at, never a
+ value, the token or the URL. Exit code 2 is provisional for these, as for every refusal
+ of this module; the codes of proposal 0005 §4.3 are not implemented here. A missing
+diff --git a/src/autobook/pipeline/paperless.py b/src/autobook/pipeline/paperless.py
+index 28f7b9c..b76e976 100644
+--- a/src/autobook/pipeline/paperless.py
++++ b/src/autobook/pipeline/paperless.py
+@@ -100,7 +100,11 @@ _T = TypeVar("_T")
+ 
+ 
+ class PaperlessError(Exception):
+-    """Base of the client's errors; raised itself when an answer cannot be understood."""
++    """Base of the client's errors; raised itself when an answer cannot be understood.
++
++    One document's metadata is the exception: a bill whose ``/metadata/`` answer is
++    malformed is skipped and counted (:class:`SkipReason`), not raised.
++    """
+ 
+ 
+ class PaperlessUnreachableError(PaperlessError):
+@@ -131,13 +135,20 @@ class PaperlessSecretError(PaperlessError):
+ 
+ 
+ class SkipReason(StrEnum):
+-    """Why a document of a bill type produced no :class:`Bill`."""
++    """Why a document of a bill type produced no :class:`Bill`.
++
++    Its total is not usable, or its ``/metadata/`` answer is malformed. The total is
++    judged first, and metadata is only asked for when it is usable, so a document is
++    counted under one reason.
++    """
+ 
+     MISSING = "missing_total"
+     NO_CURRENCY = "no_currency"
+     UNPARSEABLE = "unparseable_total"
+     TOO_MANY_DECIMALS = "too_many_decimals"
+     NOT_POSITIVE = "not_positive"
++    # A 200 answer that is not JSON, or has no non-empty string `original_checksum`.
++    MALFORMED_METADATA = "malformed_metadata"
+ 
+ 
+ @dataclass(frozen=True)
+@@ -183,7 +194,9 @@ class PaperlessReader(Protocol):
+     ) -> BillQueryResult:
+         """The documents of the named types created in the range, both ends included.
+ 
+-        ``total_field`` names the monetary custom field that holds the total.
++        ``total_field`` names the monetary custom field that holds the total. A document
++        whose total is not usable, or whose metadata is malformed, is left out of
++        ``bills`` and counted in ``skipped`` under its :class:`SkipReason`.
+         """
+         ...
+ 
+@@ -472,6 +485,10 @@ class PaperlessClient:
+             if isinstance(total, SkipReason):
+                 skipped[total] += 1
+                 continue
++            checksum = self._original_checksum(listed.document_id)
++            if checksum is None:
++                skipped[SkipReason.MALFORMED_METADATA] += 1
++                continue
+             bills.append(
+                 Bill(
+                     document_id=listed.document_id,
+@@ -481,7 +498,7 @@ class PaperlessClient:
+                     correspondent_id=listed.correspondent_id,
+                     document_type_id=listed.document_type_id,
+                     tag_ids=listed.tag_ids,
+-                    original_checksum=self._original_checksum(listed.document_id),
++                    original_checksum=checksum,
+                 )
+             )
+         return BillQueryResult(bills=tuple(bills), skipped=dict(skipped))
+@@ -529,10 +546,20 @@ class PaperlessClient:
+         row = self._named("custom_fields", name, "total_field")
+         return _shaped("custom field", _monetary_field, row)
+ 
+-    def _original_checksum(self, document_id: int) -> str:
++    def _original_checksum(self, document_id: int) -> str | None:
++        """The checksum in the document's metadata, or None if that answer is malformed.
++
++        Only the body of a 200 answer is judged here. No answer and any other status
++        raise, as everywhere. `_json` is not used: its errors share a base class with
++        those two, so catching it would swallow them.
++        """
+         # No `?version=`: the current version's original, one checksum per stored file.
+-        metadata = self._json(f"{self._prefix}/api/documents/{document_id:d}/metadata/")
+-        return _shaped("document metadata", _str_at, metadata, "original_checksum")
++        status, body = self._get(f"{self._prefix}/api/documents/{document_id:d}/metadata/")
++        if status != HTTPStatus.OK:
++            raise PaperlessRefusedError(status)
++        with contextlib.suppress(*_SHAPE_ERRORS):
++            return _str_at(json.loads(body), "original_checksum")
++        return None
+ 
+     # -- HTTP ----------------------------------------------------------------------
+ 
+diff --git a/tests/fakes/paperless.py b/tests/fakes/paperless.py
+index cee36e2..3b1cb0c 100644
+--- a/tests/fakes/paperless.py
++++ b/tests/fakes/paperless.py
+@@ -1,8 +1,9 @@
+ """An in-memory `PaperlessReader` over synthetic documents. No network.
+ 
+ It keeps the live client's contract: the same filtering with inclusive date bounds,
+-the same skip reasons (it parses totals with the client's own `parse_total`), history
+-and probe semantics, and the same errors. `tests/fakes/paperless_contract.py` holds the
++the same skip reasons (it parses totals with the client's own `parse_total`; a document
++whose `original_checksum` is empty stands for one with malformed metadata), history and
++probe semantics, and the same errors. `tests/fakes/paperless_contract.py` holds the
+ assertions both are checked against.
+ """
+ 
+@@ -76,6 +77,10 @@ class FakePaperless:
+             if isinstance(total, SkipReason):
+                 skipped[total] += 1
+                 continue
++            if not document.original_checksum:
++                # By value: the module still imports where the reason does not exist.
++                skipped[SkipReason("malformed_metadata")] += 1
++                continue
+             bills.append(
+                 Bill(
+                     document_id=number,
+diff --git a/tests/test_bill_matcher.py b/tests/test_bill_matcher.py
+index b52affa..0aa9b07 100644
+--- a/tests/test_bill_matcher.py
++++ b/tests/test_bill_matcher.py
+@@ -187,11 +187,13 @@ def counts(report: bm.BillMatchReport) -> tuple[int, int, list[int]]:
+ def assert_mixed_pairs_are_stable(
+     mixed: bm.BillMatchReport, *stable: bm.BillMatchReport
+ ) -> None:
+-    """Every pair a mixed read makes is the same pair in each stable read."""
+-    for match in mixed.matches:
+-        if match.doc_match in ("linked", "weak"):
+-            for each in stable:
+-                assert outcome(each)[match.key][:2] == (match.doc_match, match.doc_id)
++    """Every pair a mixed read makes is the same pair in each stable read, and it makes
++    one: without a pair there would be nothing to compare."""
++    paired = [match for match in mixed.matches if match.doc_match in ("linked", "weak")]
++    assert paired, "the mixed read pairs no row"
++    for match in paired:
++        for each in stable:
++            assert outcome(each)[match.key][:2] == (match.doc_match, match.doc_id)
+ 
+ 
+ # --- readers around the fake: each only chooses which fake answers -----------------
+@@ -723,6 +725,42 @@ def test_dates_at_the_ends_of_the_calendar_do_not_abort_the_batch() -> None:
+     assert outcome(report) == {"first": ("linked", 3, 1), "last": ("linked", 4, 1)}
+ 
+ 
++def test_a_document_with_malformed_metadata_costs_that_document_only() -> None:
++    rows = [
++        make_row("out", 4290),
++        make_row("other", 1000),
++        make_row("in", 490, sign="in"),
++        make_row("broken", 5500),
++    ]
++    documents = [
++        document(3, "EUR42.90"),
++        document(4, "EUR10.00"),
++        document(7, "EUR4.90", type_id=GUTSCHRIFT),
++    ]
++    # An empty checksum is the fake's malformed metadata.
++    broken_bill = dataclasses.replace(document(5, "EUR55.00"), original_checksum="")
++    broken_note = dataclasses.replace(
++        document(8, "EUR66.00", type_id=GUTSCHRIFT), original_checksum=""
++    )
++    without = read(documents, rows)
++
++    report = read([*documents, broken_bill], rows)
++
++    assert report.matches == without.matches
++    assert outcome(report) == {
++        "out": ("linked", 3, 1),
++        "other": ("linked", 4, 1),
++        "in": ("linked", 7, 1),
++        "broken": ("none", None, 0),
++    }
++    assert report.bills == without.bills
++    assert dict(report.skipped) == {SkipReason("malformed_metadata"): 1}
++    # One skipped by each query: the counts add up.
++    both = read([*documents, broken_bill, broken_note], rows)
++    assert both.matches == without.matches
++    assert dict(both.skipped) == {SkipReason("malformed_metadata"): 2}
++
++
+ def test_errors_from_the_reader_propagate_unchanged() -> None:
+     rows = [make_row("r", 4290)]
+     error = PaperlessUnreachableError("paperless could not be reached (TimeoutError)")
+@@ -778,58 +816,91 @@ def test_copies_that_differ_in_one_matched_field_never_pair() -> None:
+ 
+ 
+ def test_a_document_seen_under_two_checksums_joins_both_invoices() -> None:
+-    rows = [make_row("r", 4290)]
++    # "own" and its document 9 stay out of it all: the pair the mixed read makes.
++    rows = [make_row("r", 4290), make_row("own", 1100)]
+     stays = [
+         document(4, "EUR42.90", checksum=SHARED),
+         document(5, "EUR42.90", checksum=OTHER),
+         document(7, "EUR42.90", checksum=THIRD),
++        document(9, "EUR11.00"),
+     ]
+     state_1 = [document(3, "EUR99.99", checksum=SHARED), *stays]
+     state_2 = [document(3, "EUR99.99", checksum=OTHER, type_id=GUTSCHRIFT), *stays]
+     stable_1, stable_2 = read(state_1, rows), read(state_2, rows)
+-    assert outcome(stable_1) == {"r": ("ambiguous", None, 3)}
+-    assert outcome(stable_2) == {"r": ("ambiguous", None, 3)}
++    own: Result = ("linked", 9, 1)
++    assert outcome(stable_1) == {"r": ("ambiguous", None, 3), "own": own}
++    assert outcome(stable_2) == {"r": ("ambiguous", None, 3), "own": own}
+     mixed = read_two_states(state_1, state_2, rows)
+-    # One invoice {3, 4, 5}, conflicting, and document 7.
+-    assert outcome(mixed) == {"r": ("ambiguous", None, 2)}
+-    assert counts(mixed) == (2, 1, [7])
++    # One invoice {3, 4, 5}, conflicting, document 7, and document 9 for "own".
++    expected: dict[Hashable, Result] = {"r": ("ambiguous", None, 2), "own": own}
++    assert outcome(mixed) == expected
++    assert counts(mixed) == (2, 1, [7, 9])
+     assert_mixed_pairs_are_stable(mixed, stable_1, stable_2)
++    # The fake returns bills by ID, so shuffling its documents would change nothing: give
++    # the pure function the forms the mixed read saw, shuffled.
++    forms = [form for form in forms_of(state_1) if form.kind == "bill"]
++    forms += [form for form in forms_of(state_2) if form.kind == "credit_note"]
+     for seed in SEEDS:
+         rng = random.Random(seed)  # noqa: S311  # test data, not a security context
+-        shuffled = read_two_states(
+-            rng.sample(state_1, len(state_1)), rng.sample(state_2, len(state_2)), rows
++        pure = bm.match_bills(
++            rng.sample(rows, len(rows)),
++            rng.sample(forms, len(forms)),
++            config=make_config(),
++            already_linked=(),
+         )
+-        assert outcome(shuffled) == {"r": ("ambiguous", None, 2)}, seed
+-        assert counts(shuffled) == (2, 1, [7]), seed
++        assert outcome(pure) == expected, seed
++        assert (pure.duplicates_dropped, pure.conflicts) == (2, 1), seed
++        assert [bill.document_id for bill in pure.bills] == [7, 9], seed
+ 
+ 
+ def test_a_document_retyped_between_the_queries_never_pairs() -> None:
+-    rows = [make_row("out", 4290), make_row("in", 4290, sign="in")]
+-    others = [document(7, "EUR42.90"), document(8, "EUR42.90", type_id=GUTSCHRIFT)]
++    rows = [make_row("out", 4290), make_row("in", 4290, sign="in"), make_row("own", 1100)]
++    others = [
++        document(7, "EUR42.90"),
++        document(8, "EUR42.90", type_id=GUTSCHRIFT),
++        document(9, "EUR11.00"),
++    ]
+     state_1 = [document(3, "EUR42.90"), *others]
+     state_2 = [document(3, "EUR42.90", type_id=GUTSCHRIFT), *others]
+     stable_1, stable_2 = read(state_1, rows), read(state_2, rows)
+-    assert outcome(stable_1) == {"out": ("ambiguous", None, 2), "in": ("linked", 8, 1)}
+-    assert outcome(stable_2) == {"out": ("linked", 7, 1), "in": ("ambiguous", None, 2)}
++    own: Result = ("linked", 9, 1)
++    assert outcome(stable_1) == {
++        "out": ("ambiguous", None, 2),
++        "in": ("linked", 8, 1),
++        "own": own,
++    }
++    assert outcome(stable_2) == {
++        "out": ("linked", 7, 1),
++        "in": ("ambiguous", None, 2),
++        "own": own,
++    }
+     mixed = read_two_states(state_1, state_2, rows)
+-    assert outcome(mixed) == {"out": ("ambiguous", None, 2), "in": ("ambiguous", None, 2)}
+-    assert counts(mixed) == (0, 1, [7, 8])
++    assert outcome(mixed) == {
++        "out": ("ambiguous", None, 2),
++        "in": ("ambiguous", None, 2),
++        "own": own,
++    }
++    assert counts(mixed) == (0, 1, [7, 8, 9])
+     assert_mixed_pairs_are_stable(mixed, stable_1, stable_2)
+ 
+ 
+ def test_a_copy_retyped_between_the_queries_never_pairs() -> None:
+-    rows = [make_row("r", 4290)]
++    rows = [make_row("r", 4290), make_row("own", 1100)]
++    other = document(9, "EUR11.00")
+     state_1 = [
+         document(4, "EUR42.90", checksum=SHARED),
+         document(6, "EUR42.90", checksum=SHARED),
++        other,
+     ]
+-    state_2 = [state_1[0], document(6, "EUR42.90", checksum=SHARED, type_id=GUTSCHRIFT)]
++    retyped = document(6, "EUR42.90", checksum=SHARED, type_id=GUTSCHRIFT)
++    state_2 = [state_1[0], retyped, other]
+     stable_1, stable_2 = read(state_1, rows), read(state_2, rows)
+-    assert outcome(stable_1) == {"r": ("linked", 4, 1)}
+-    assert outcome(stable_2) == {"r": ("ambiguous", None, 1)}
++    own: Result = ("linked", 9, 1)
++    assert outcome(stable_1) == {"r": ("linked", 4, 1), "own": own}
++    assert outcome(stable_2) == {"r": ("ambiguous", None, 1), "own": own}
+     mixed = read_two_states(state_1, state_2, rows)
+-    assert outcome(mixed) == {"r": ("ambiguous", None, 1)}
+-    assert counts(mixed) == (1, 1, [])
++    assert outcome(mixed) == {"r": ("ambiguous", None, 1), "own": own}
++    assert counts(mixed) == (1, 1, [9])
+     assert_mixed_pairs_are_stable(mixed, stable_1, stable_2)
+ 
+ 
+diff --git a/tests/test_linkage.py b/tests/test_linkage.py
+index 0989be4..4ca625f 100644
+--- a/tests/test_linkage.py
++++ b/tests/test_linkage.py
+@@ -242,6 +242,7 @@ def test_the_report_holds_the_planted_numbers(tmp_path: Path) -> None:
+                 "unparseable_total": 1,
+                 "too_many_decimals": 1,
+                 "not_positive": 1,
++                "malformed_metadata": 0,
+             },
+             "duplicates_dropped": 2,
+             "outside_types": 4,
+diff --git a/tests/test_paperless.py b/tests/test_paperless.py
+index fd2d596..98fa006 100644
+--- a/tests/test_paperless.py
++++ b/tests/test_paperless.py
+@@ -14,6 +14,7 @@ without them each test fails on its own instead of the module failing to collect
+ 
+ from __future__ import annotations
+ 
++import dataclasses
+ import datetime
+ import decimal
+ import json
+@@ -992,7 +993,6 @@ def _list_body(*rows: dict[str, Any]) -> str:
+     ("path", "body", "call"),
+     [
+         ("/api/custom_fields/", NOT_JSON, "bills"),
+-        ("/metadata/", NOT_JSON, "bills"),
+         ("/history/", NOT_JSON, "history"),
+         ("/api/document_types/", json.dumps({"count": TITLE, "next": None}), "bills"),
+         ("/api/document_types/", _list_body({"id": 2, "title": TITLE}), "bills"),
+@@ -1011,19 +1011,16 @@ def _list_body(*rows: dict[str, Any]) -> str:
+             ),
+             "bills",
+         ),
+-        ("/metadata/", json.dumps({"original_filename": TITLE}), "bills"),
+         ("/history/", json.dumps([{"timestamp": CONTENT, "actor": None}]), "history"),
+         ("/api/documents/", json.dumps({"count": TITLE}), "probe"),
+     ],
+     ids=[
+         "answer-list",
+-        "answer-metadata",
+         "answer-history",
+         "list-page",
+         "name-lookup",
+         "custom-field",
+         "document-list",
+-        "document-metadata",
+         "document-history",
+         "document-count",
+     ],
+@@ -1054,6 +1051,102 @@ def test_an_answer_that_is_not_v10_chains_to_nothing(
+     _assert_leaks_nothing(raised.value, caplog)
+ 
+ 
++# What `/metadata/` can answer with HTTP 200 that gives no checksum. Each sends something of
++# paperless's own along, which nothing may repeat.
++MALFORMED_METADATA = {
++    "not-json": NOT_JSON.encode(),
++    "not-text": b"\x80" + NOT_JSON.encode(),
++    "nested-too-deeply": TOO_DEEP,
++    "array": json.dumps([TITLE, CONTENT]).encode(),
++    "missing": json.dumps({"original_filename": TITLE}).encode(),
++    **{
++        name: json.dumps({"original_checksum": value, "original_filename": TITLE}).encode()
++        for name, value in (("null", None), ("empty", ""), ("number", 42))
++    },
++}
++ONE_METADATA = f"/api/documents/{world.BILL_MARKET.id}/metadata/"
++
++
++def _without(bills: tuple[Any, ...], number: int) -> list[Any]:
++    return [bill for bill in bills if bill.document_id != number]
++
++
++@pytest.mark.parametrize("body", MALFORMED_METADATA.values(), ids=MALFORMED_METADATA.keys())
++def test_a_document_with_malformed_metadata_is_skipped_and_counted(
++    server: Loopback, body: bytes, caplog: pytest.LogCaptureFixture
++) -> None:
++    from autobook.pipeline.paperless import SkipReason
++
++    caplog.set_level(logging.DEBUG)
++    server.override = lambda request: Reply(body=body) if request.path == ONE_METADATA else None
++
++    result = _bills(_client(server.url))
++
++    assert list(result.bills) == _without(_expected_bills(), world.BILL_MARKET.id)
++    usual = {SkipReason(reason): count for reason, count in world.EXPECTED_SKIPS.items()}
++    assert result.skipped == usual | {SkipReason("malformed_metadata"): 1}
++    said = repr(result) + caplog.text + repr([record.__dict__ for record in caplog.records])
++    for forbidden in FORBIDDEN:
++        assert forbidden not in said
++
++
++@pytest.mark.parametrize(
++    "broken",
++    [
++        Reply(raw=b""),
++        Reply(raw=f"{TITLE} {CONTENT} {TOKEN} is not a status line\r\n\r\n".encode()),
++        Reply(raw=f"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n\r\n{TITLE}".encode()),
++        Reply(delay=2.0),
++    ],
++    ids=["closed", "not-http", "breaks-off", "timeout"],
++)
++def test_no_answer_for_one_document_s_metadata_stops_the_read(
++    server: Loopback, broken: Reply, caplog: pytest.LogCaptureFixture
++) -> None:
++    """Not that document's fault: paperless was not heard, so nothing is skipped."""
++    from autobook.pipeline.paperless import PaperlessUnreachableError
++
++    caplog.set_level(logging.DEBUG)
++    server.override = lambda request: broken if request.path == ONE_METADATA else None
++
++    with pytest.raises(PaperlessUnreachableError) as raised:
++        _bills(_client(server.url, timeout=0.5))
++
++    assert [r.path for r in server.requests][-1] == ONE_METADATA
++    _assert_leaks_nothing(raised.value, caplog)
++
++
++def test_the_fake_skips_a_document_with_malformed_metadata() -> None:
++    from autobook.pipeline.paperless import SkipReason
++    from tests.fakes.paperless import FakePaperless
++
++    others = (
++        world.BILL_ENERGY,
++        world.BILL_ENERGY_DUP,
++        world.BILL_NO_CORR,
++        world.CREDIT_NOTE,
++        world.BILL_USD,
++    )
++    broken = dataclasses.replace(world.BILL_MARKET, original_checksum="")
++
++    result = _bills(FakePaperless((broken, *others)))
++
++    assert list(result.bills) == _without(_expected_bills(), world.BILL_MARKET.id)
++    assert result.skipped == {SkipReason("malformed_metadata"): 1}
++
++    # A document whose total is unusable too is counted once, under the total's reason:
++    # the client never asks for its metadata.
++    no_total = dataclasses.replace(broken, id=20, amounts={})
++
++    both = _bills(FakePaperless((broken, no_total, *others)))
++
++    assert both.bills == result.bills
++    assert both.skipped == {
++        SkipReason("malformed_metadata"): 1,
++        SkipReason("missing_total"): 1,
++    }
++
++
+ def test_a_list_that_changes_while_it_is_read_loses_no_bill(server: Loopback) -> None:
+     """A list is asked for in paperless's largest page, so it is read in one request.
+ 
