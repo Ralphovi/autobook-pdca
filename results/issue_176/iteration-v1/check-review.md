@@ -1,0 +1,23 @@
+Review issue #176, which isolates malformed Paperless bill metadata to the affected document and makes the matcher’s order and stability tests exercise their intended cases.
+
+| Item | Verdict | Basis |
+|------|---------|-------|
+| C1 Spec | PASS | The criteria give document-local failures and batch failures distinct observable outcomes, and specify what the matcher regressions must catch (`brief.md:9`). |
+| C2 Reproduction (red pre-fix) | PASS | With the reader fix stashed, three local tests failed and all eight malformed replies raised `PaperlessError` in a client replay. The frozen HTTP run records the same abort on the loopback transport (`tests/test_paperless.py:1075`, `gate-logs/C4-verify.log:244`). |
+| C3 Change | PASS | The reader, its synthetic counterpart, the report assertion, and the matcher tests address the approved scope (`brief.md:24`, `src/autobook/pipeline/paperless.py:484`, `tests/test_bill_matcher.py:841`). |
+| C4 Verification (red→green) | PASS | Local pytest went from 3 failures to 125 passes. Frozen evidence covers the socket tests and records 11 red and 235 green, a green nox gate, and 2,991 test-environment collections (`gate-logs/C4-verify.log:705`, `gate-logs/C4-ci.log:144`, `gate-logs/C4-testenv-collect.log:41`). |
+| C5 Causal adequacy | NEEDS-HUMAN [impl] | Make the non-JSON skip rule cover nonstandard constants — an HTTP 200 metadata body containing `NaN` alongside a checksum still admits the bill to matching and records zero metadata skips (`src/autobook/pipeline/paperless.py:560`, `docs/design/architecture/05-building-block-view.md:950`). |
+| T1 Structure | PASS | Both bill queries share the reader’s failure policy and their counts reach the matcher report through the existing reader contract (`src/autobook/pipeline/paperless.py:488`, `src/autobook/pipeline/bill_matcher.py:559`). |
+| T2 Shape | PASS | The malformed-body tests check that response content stays out of logs and skip results, and the threat model accounts for the match risks of a skipped copy or competitor (`tests/test_paperless.py:1087`, `.oss-scanner/threat_model.md:1027`, `gate-logs/T2-threat-model.log:10`). |
+| T3 Runtime | PASS | Refusal and transport interruption still abort the read, and version 1 linkage reports expose the per-reason counts including zero (`src/autobook/pipeline/paperless.py:557`, `tests/test_paperless.py:1112`, `src/autobook/pipeline/trial.py:818`, `tests/test_linkage.py:245`). |
+| T4 Contribution | N/A | The contribution artifacts are drafted after Check and the substantive audit runs at publish (`gate-logs/T4-contribution.log:10`). |
+| T5 Judgment | NEEDS-HUMAN | Confirm the closed or rejected work has no overlapping fix — the brief records the affected-path search and lists four merged PRs, and the single-commit review snapshot cannot corroborate the closed history (`brief.md:29`). |
+| Validation — fitness-to-purpose | NEEDS-HUMAN | Confirm that skip counts give enough visibility at sign-off — six malformed replies yielded a successful read with zero bills, and skipping one competitor in a separate synthetic matcher run changed a two-candidate ambiguity into a link (`docs/design/architecture/05-building-block-view.md:911`, `docs/design/architecture/05-building-block-view.md:953`). |
+
+The local review used the disposable target and restored the patch after the red leg. The sandbox denied TCP sockets and Docker, and offline nox could not install its pinned toolchain. The Python 3.13 rerun deselected 110 socket-dependent tests and collected 2,991 tests separately. The client replay supplied synthetic HTTP status and body values at the transport boundary. Ruff 0.15.0 passed on the five changed Python files, and the local spelling and docs checks passed. The frozen logs show the pinned nox sessions, real loopback tests, and test-environment collection.
+
+The in-memory order mutation passed the original test and failed the revised test at seed 3. All 20 seeds exercised distinct form orders. Each revised stability case compared document 9 across both stable reads and rejected a mixed result after its only pair was removed (`src/autobook/pipeline/bill_matcher.py:314`, `tests/test_bill_matcher.py:193`, `tests/test_bill_matcher.py:843`, `tests/test_bill_matcher.py:884`, `tests/test_bill_matcher.py:904`).
+
+For the causal adequacy finding, a synthetic metadata response of `{"original_checksum":"synthetic","extra":NaN}` produced a bill for document 3 and a `malformed_metadata` count of zero in the client replay. The documented behavior requires one skip for a non-JSON body (`docs/design/architecture/05-building-block-view.md:950`).
+
+<!-- pdca:leaf-complete -->

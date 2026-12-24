@@ -1,0 +1,432 @@
+diff --git a/.oss-scanner/threat_model.md b/.oss-scanner/threat_model.md
+index 4365395..48229ea 100644
+--- a/.oss-scanner/threat_model.md
++++ b/.oss-scanner/threat_model.md
+@@ -388,11 +388,16 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+     nothing but `--out`.
+   - Tier-1 rules are keyed on a creditor ID extracted from the counterparty-influenced
+     `raw_memo`. The ID is trusted only from a memo with exactly one `CRED+` tag that
+-    stands before any `SVWZ+`, `ABWA+` or `ABWE+` tag, so text in the purpose field can at
+-    most remove a row's creditor ID, sending it to the merchant-pattern tier; it cannot
+-    substitute one. The rule assumes the bank writes the creditor ID before the purpose
+-    text; the report counts refused IDs by reason so a real history can show where it
+-    does not hold.
++    stands before any `SVWZ+`, `ABWA+` or `ABWE+` tag, and only as an ASCII value in the
++    creditor-identifier shape, a German one (`DE`) with exactly 18 characters. Text after
++    one of those three tags can at most remove a row's creditor ID, sending it to the
++    merchant-pattern tier; it can never supply one. Where the bank wrote no `CRED+`, any
++    other text can supply one, including the value of `EREF+` and text with no tag in
++    front. The rule engine reads IDs with this same extractor, so a payer who controls
++    `EREF+` or untagged text on an incoming payment can pick which creditor-ID rule
++    matches, among those whose `source` and `sign` fit the line. The rule assumes the
++    bank writes the creditor ID before the purpose text; the report counts refused IDs by
++    reason so a real history can show where it does not hold.
+   - The mining library's `Candidate` and `MiningRow` hold creditor IDs, tokens and
+     accounts in memory; those fields are kept out of `repr` and out of every message, and
+     a refused setting is named by its field, never its value.
+diff --git a/docs/design/architecture/05-building-block-view.md b/docs/design/architecture/05-building-block-view.md
+index 52b269b..0883a4b 100644
+--- a/docs/design/architecture/05-building-block-view.md
++++ b/docs/design/architecture/05-building-block-view.md
+@@ -1118,7 +1118,7 @@ builder reports conflicts between any two tiers on historical rows.
+     | Key | Value |
+     |-----|-------|
+     | `id` | Required, unique, `[a-z0-9][a-z0-9-]*` |
+-    | `match` | Required. Exactly one of `pattern` (tier 4, the rule-pattern language of proposal 0005 section 6.1) and `creditor_id` (tier 1, a SEPA creditor identifier in upper case without spaces) |
++    | `match` | Required. Exactly one of `pattern` (tier 4, the rule-pattern language of proposal 0005 section 6.1) and `creditor_id` (tier 1, a SEPA creditor identifier in upper case without spaces; a German ID has exactly 18 characters) |
+     | `target` | An account in colon form. Exactly one of `target` and `splits`, except in a trade rule |
+     | `splits` | A non-empty list of `{ account, type = "fixed", cents }` (a positive integer) and at most one `{ account, type = "remainder" }` |
+     | `source` | Optional account; absent means any. Required for a mined and for a trade rule |
+@@ -1610,18 +1610,31 @@ candidate on the rows dated on or after it:
+   is read from the corpus row's `raw_memo`, never from the normalised token, with the
+   SEPA tags found as the `sepa` profile finds them (no word boundary in front, line
+   breaks anywhere inside a tag), whatever profile the account maps to. It is trusted
+-  only where the bank puts it: the memo must hold exactly one `CRED+` tag, and that tag
+-  must stand before any `SVWZ+`, `ABWA+` or `ABWE+` tag, which the counterparty or the
+-  user writes. Its value, up to the next tag, must have the SEPA creditor-identifier
+-  shape. Any other row has no creditor ID and goes to tier 4, so text in the purpose
+-  field can at most remove a row's creditor ID, never substitute one. The rule assumes
+-  that a bank's field 86 puts the creditor ID before the purpose text; the backtest
+-  report counts every refusal by reason, so a real history can show whether it bites.
++  only from a memo that holds exactly one `CRED+` tag, standing before any `SVWZ+`,
++  `ABWA+` or `ABWE+` tag, which the counterparty or the user writes. Its value runs up to
++  the next tag, or the end. The memo's own characters there must all be ASCII (checked
++  before upper-casing, which would turn `ß` into `SS`), and with line breaks and spaces
++  removed the value must have the SEPA creditor-identifier shape, a German one (`DE`)
++  with exactly 18 characters. Any other row has no creditor ID and goes to tier 4.
++  - *What the trust rule checks.* Text after an `SVWZ+`, `ABWA+` or `ABWE+` tag can at
++    most remove a row's creditor ID, never supply one. Where the bank wrote no `CRED+`,
++    any other text can supply one, including the value of `EREF+` and text with no tag in
++    front. The rule assumes that a bank's field 86 puts the creditor ID before the
++    purpose text; the backtest report counts every refusal by reason, so a real history
++    can show whether it bites.
++  - *Known limits of the length check.* Only German IDs have their length checked, so
++    untagged text after another country's ID is still glued into it
++    (`CRED+AT00ZZZ00000000001 RECHNUNG 4711`). And a German ID that is too short is still
++    accepted when the text after it brings it to 18 characters
++    (`CRED+DE00ZZZ0000000001 X` gives `DE00ZZZ0000000001X`).
+ - **Tier 4, merchant pattern.** The rows with no creditor ID, per
+   `(source_account, sign)`, form a kNN index under the caller's gates. A token *t* is a
+-  seed when the query for *t* passes both gates, the rows whose token is exactly *t* all
+-  name one destination, and that destination is the query's candidate. Other merchants'
+-  rows take part in the query and its gates, but cannot veto a seed. The seed proposes
++  seed when the query for *t* passes both gates, at least 6 rows have exactly *t* as their
++  token, those rows all name one destination, and that destination is the query's
++  candidate. The rows of longer names that the pattern also matches do not count towards
++  those 6: a shop with several names and too few rows under each needs a hand-written
++  rule pattern. Other merchants' rows take part in the query and its gates, but cannot
++  veto a seed. The seed proposes
+   the pattern `^` + *t* + `(?!\w)`: anchored at the start and at the end of a word, so it
+   matches `MUSTER GMBH.` and `ZETA MARKT` but `ZETA` does not match `ZETAX`. The rows
+   whose token matches the pattern are the group. The kNN gates the cluster here and does
+@@ -1959,6 +1972,8 @@ The backtest's method:
+   `transfers`.
+ - **Refused creditor IDs.** `creditor_id_refused` counts the test rows with a `CRED+` tag
+   but no accepted creditor ID, by reason: `multiple`, `after_purpose` and `malformed`.
++  `malformed` includes a value with a non-ASCII character, and a German ID that is not 18
++  characters long, for instance with untagged text glued to it.
+ - **Upper bound.** `upper_bound.knn_leave_one_out`: one index over all rows,
+   every row queried with `exclude=row`. Never under `methods`, never in the sweep. It is
+   a ceiling, not an estimate of production, so no refusal above applies to it.
+diff --git a/src/autobook/pipeline/mining.py b/src/autobook/pipeline/mining.py
+index f3717fa..2b579ce 100644
+--- a/src/autobook/pipeline/mining.py
++++ b/src/autobook/pipeline/mining.py
+@@ -13,12 +13,13 @@ Two tiers are mined, with no model:
+ 
+ * **tier 1, creditor ID** — rows grouped by ``(source_account, sign, creditor_id)``. The
+   creditor ID is read from the row's ``raw_memo`` under a trust rule
+-  (:func:`creditor_id_refusal`): only a single ``CRED+`` tag that stands before the
+-  purpose text counts;
++  (:func:`creditor_id_refusal`): only a single ``CRED+`` tag that stands before any
++  ``SVWZ+``, ``ABWA+`` or ``ABWE+`` tag counts;
+ * **tier 4, merchant pattern** — rows with no creditor ID, per ``(source_account,
+-  sign)``. A token is a *seed* when the kNN query for it passes both gates, the rows whose
+-  token is exactly it all name one destination, and that destination is the query's
+-  candidate. The seed proposes its literal form ``^TOKEN(?!\\w)``, compiled by
++  sign)``. A token is a *seed* when the kNN query for it passes both gates, at least
++  :data:`MIN_ROWS` rows have exactly it as their token, those rows all name one
++  destination, and that destination is the query's candidate. The seed proposes its
++  literal form ``^TOKEN(?!\\w)``, compiled by
+   :mod:`autobook.pipeline.rule_pattern` like any rule's pattern, and the rows whose token
+   matches it are the group. The kNN gates the cluster here; it does not classify.
+   Other merchants' rows take part in the query and its gates, but cannot veto a seed.
+@@ -91,7 +92,7 @@ __all__ = [
+ ]
+ 
+ # Proposal 0004 section 2: at least this many rows, and this share of the recency-weighted
+-# votes on one destination.
++# votes on one destination. A tier-4 seed needs that many rows of its own token too.
+ MIN_ROWS: Final = 6
+ MIN_AGREEMENT: Final = 0.98
+ 
+@@ -148,8 +149,9 @@ _ANY_TAG: Final = _tags(_TAGS)
+ _CRED_TAG: Final = _tags(["CRED"])
+ _PURPOSE_TAG: Final = _tags(_PURPOSE_TAGS)
+ # A SEPA creditor identifier: two letters, two digits, three alphanumerics, then 1-28
+-# alphanumerics.
++# alphanumerics. A German one has exactly 18 characters.
+ _CREDITOR_ID: Final = re.compile(r"[A-Z]{2}[0-9]{2}[A-Z0-9]{3}[A-Z0-9]{1,28}")
++_GERMAN_ID_LENGTH: Final = 18
+ _LAYOUT: Final = re.compile(r"[\r\n ]")
+ 
+ CreditorIdRefusal = Literal["multiple", "after_purpose", "malformed"]
+@@ -164,12 +166,15 @@ CREDITOR_ID_REFUSALS: Final[tuple[CreditorIdRefusal, ...]] = (
+ def _read_creditor_id(raw_memo: str) -> tuple[str | None, CreditorIdRefusal | None]:
+     """The memo's creditor ID, or why a memo with a ``CRED+`` tag has none.
+ 
+-    Trusted only where the bank puts it: exactly one ``CRED+`` tag, standing before any
+-    ``SVWZ+``, ``ABWA+`` or ``ABWE+`` tag. Its value runs up to the next tag of the full
+-    set, or the end, and is accepted only in the creditor-identifier shape once line
+-    breaks and spaces are removed. Whoever writes the purpose text can at most *remove* a
+-    row's creditor ID this way, by adding a ``CRED+`` of their own; they cannot substitute
+-    one.
++    The trust rule: exactly one ``CRED+`` tag, standing before any ``SVWZ+``, ``ABWA+``
++    or ``ABWE+`` tag. Its value runs up to the next tag of the full set, or the end. It is
++    accepted only if the memo's own characters there are all ASCII and, with line breaks
++    and spaces removed, it passes :func:`is_creditor_id`.
++
++    Text after an ``SVWZ+``, ``ABWA+`` or ``ABWE+`` tag can at most *remove* a row's
++    creditor ID this way, by adding a ``CRED+`` of its own; it can never supply one.
++    Where the bank wrote no ``CRED+``, any other text can supply one, the value of
++    ``EREF+`` and text with no tag in front included.
+     """
+     memo = raw_memo.upper()
+     found = list(_CRED_TAG.finditer(memo))
+@@ -182,10 +187,13 @@ def _read_creditor_id(raw_memo: str) -> tuple[str | None, CreditorIdRefusal | No
+     if purpose is not None and purpose.start() < cred.start():
+         return None, "after_purpose"
+     following = _ANY_TAG.search(memo, cred.end())
+-    value = _LAYOUT.sub(
+-        "", memo[cred.end() : len(memo) if following is None else following.start()]
+-    )
+-    if _CREDITOR_ID.fullmatch(value) is None:
++    span = slice(cred.end(), len(memo) if following is None else following.start())
++    # `upper()` turns some non-ASCII characters into ASCII, and some into two or more
++    # (`ß` into `SS`), so a position in `memo` is not one in `raw_memo`. One flag per
++    # character of `memo` says whether it came from a non-ASCII character.
++    foreign = [not char.isascii() for char in raw_memo for _ in char.upper()]
++    value = _LAYOUT.sub("", memo[span])
++    if any(foreign[span]) or not is_creditor_id(value):
+         return None, "malformed"
+     return value, None
+ 
+@@ -194,15 +202,22 @@ def read_creditor_id(raw_memo: str) -> str | None:
+     """The creditor ID the memo is trusted to carry, else ``None``.
+ 
+     The one extractor, for mining and for the rule engine: exactly one ``CRED+`` tag
+-    before the purpose text, its value in the creditor-identifier shape.
++    before any ``SVWZ+``, ``ABWA+`` or ``ABWE+`` tag, its value in ASCII and accepted by
++    :func:`is_creditor_id`.
+     :func:`creditor_id_refusal` says why a memo with a ``CRED+`` tag has none.
+     """
+     return _read_creditor_id(raw_memo)[0]
+ 
+ 
+ def is_creditor_id(value: str) -> bool:
+-    """Whether ``value`` has the creditor-identifier shape :func:`read_creditor_id` yields."""
+-    return _CREDITOR_ID.fullmatch(value) is not None
++    """Whether ``value`` is a creditor identifier as :func:`read_creditor_id` yields it.
++
++    The SEPA shape in upper-case ASCII, without spaces; a German one (``DE``) has exactly
++    18 characters. The lengths of other countries and the check digits are not checked.
++    """
++    if _CREDITOR_ID.fullmatch(value) is None:
++        return False
++    return not value.startswith("DE") or len(value) == _GERMAN_ID_LENGTH
+ 
+ 
+ def creditor_id_refusal(raw_memo: str) -> CreditorIdRefusal | None:
+@@ -210,8 +225,9 @@ def creditor_id_refusal(raw_memo: str) -> CreditorIdRefusal | None:
+ 
+     ``None`` for a memo with an accepted creditor ID and for one with no ``CRED+`` tag
+     at all. ``multiple``: two or more ``CRED+`` tags. ``after_purpose``: the single tag
+-    stands after an ``SVWZ+``, ``ABWA+`` or ``ABWE+`` tag. ``malformed``: its value does
+-    not have the creditor-identifier shape. The reason holds no part of the memo.
++    stands after an ``SVWZ+``, ``ABWA+`` or ``ABWE+`` tag. ``malformed``: its value holds
++    a non-ASCII character or does not pass :func:`is_creditor_id`. The reason holds no
++    part of the memo.
+     """
+     return _read_creditor_id(raw_memo)[1]
+ 
+@@ -516,15 +532,16 @@ def _tier4(
+             if not token.strip():
+                 continue
+             # (ii) The token's own rows, by exact equality (not the query's distance-0
+-            # voters: a reordered token is at distance 0 too), name one destination.
++            # voters: a reordered token is at distance 0 too), are MIN_ROWS or more and
++            # name one destination. Longer names the pattern matches do not add to them.
++            if len(by_token[token]) < MIN_ROWS:
++                continue
+             own = {row.destination_account for row in by_token[token]}
+             if len(own) != 1:
+                 continue
+             key = literal_pattern(token)
+             pattern = compile_pattern("mined key", key)
+             group = _matching(pattern, token, names, by_token)
+-            if len(group) < MIN_ROWS:
+-                continue  # `_verdict` would refuse it; spares the query
+             result = index.query(token, source, sign, as_of=cutoff, normaliser_version=version)
+             # (i) both gates pass, and (iii) the query's candidate is that destination.
+             # Other merchants' rows count only through the gates, never as a veto.
+diff --git a/src/autobook/pipeline/rules.py b/src/autobook/pipeline/rules.py
+index 6a13f7e..e51e7a7 100644
+--- a/src/autobook/pipeline/rules.py
++++ b/src/autobook/pipeline/rules.py
+@@ -439,7 +439,7 @@ def _match(entry: dict[str, Any], where: str) -> tuple[RulePattern | None, str |
+     if not isinstance(creditor_id, str) or not is_creditor_id(creditor_id):
+         raise RulesError(
+             f"{where}: match.creditor_id: not a SEPA creditor identifier (upper case, no "
+-            "spaces)"
++            "spaces; a German ID has 18 characters)"
+         )
+     return None, creditor_id
+ 
+diff --git a/tests/test_mining.py b/tests/test_mining.py
+index fbff442..ebf8cba 100644
+--- a/tests/test_mining.py
++++ b/tests/test_mining.py
+@@ -596,6 +596,49 @@ def test_tier4_keeps_the_six_row_minimum_among_other_merchants(tmp_path: Path) -
+     assert mined(mixed_partition(5), tmp_path) == ()
+ 
+ 
++def test_tier4_mines_nothing_when_a_seed_fails_the_knn_gates(tmp_path: Path) -> None:
++    # Two merchants one letter apart, booked differently. Each has enough rows of its own,
++    # which agree, so only the gates keep the pair from being mined.
++    markt = [row("ZETA MARKT", LEBENSMITTEL, 2025, 1, day) for day in range(2, 8)]
++    markts = [row("ZETA MARKTS", MIETE, 2025, 1, day) for day in range(10, 20)]
++
++    assert mined(corpus(markt, markts), tmp_path) == ()
++    # The control: each alone is mined.
++    assert [c.rows for c in mined(corpus(markt), tmp_path)] == [6]
++    assert [c.rows for c in mined(corpus(markts), tmp_path)] == [10]
++
++
++def test_tier4_takes_no_seed_whose_own_rows_disagree(tmp_path: Path) -> None:
++    # One booking of four years ago disagrees. It weighs too little to fail the group's
++    # agreement or the kNN gates, so only the seed's own rows refuse the token.
++    old = row("ZETA", MIETE, 2021, 1, 15)
++    recent = [row("ZETA", LEBENSMITTEL, 2025, 1, day) for day in range(2, 14)]
++
++    assert mined(corpus(old, recent), tmp_path) == ()
++    assert [c.rows for c in mined(corpus(recent), tmp_path)] == [12]
++
++
++def test_tier4_needs_six_rows_of_the_token_that_seeds_the_pattern(tmp_path: Path) -> None:
++    # Six rows match `ZETA`, but only one of them is `ZETA`: not enough to book whatever
++    # else starts with that word.
++    one = row("ZETA", LEBENSMITTEL, 2025, 1, 2)
++    longer = [row("ZETA MARKT", LEBENSMITTEL, 2025, 1, day) for day in range(3, 6)]
++    longer += [row("ZETA BACKEREI", LEBENSMITTEL, 2025, 1, day) for day in range(6, 8)]
++
++    assert mined(corpus(one, longer), tmp_path) == ()
++
++    own = [row("ZETA", LEBENSMITTEL, 2025, 1, day) for day in range(10, 15)]
++    # Five rows of its own are one too few, though the pattern's group has six.
++    assert mined(corpus(own, longer[0]), tmp_path) == ()
++
++    (candidate,) = mined(corpus(one, own, longer), tmp_path)
++
++    # Six rows of its own seed it; `rows` counts the whole pattern group.
++    assert (candidate.tier, candidate.destination, candidate.rows) == (4, LEBENSMITTEL, 11)
++    assert re.compile(candidate.key).match("ZETA APOTHEKE") is not None
++    assert re.compile(candidate.key).match("ZETAX") is None
++
++
+ # --- (7) the pattern's anchor -----------------------------------------------------------
+ 
+ 
+@@ -670,6 +713,110 @@ def test_the_creditor_id_is_trusted_only_where_the_bank_put_it(tmp_path: Path) -
+     assert reasons == {name: reason for name, (_, _, reason) in memos.items()}
+ 
+ 
++@pytest.mark.parametrize(
++    "memo",
++    [
++        f"EREF+CRED+{creditor(1)} SVWZ+ GUTSCHRIFT",
++        f"UEBERWEISUNG CRED+{creditor(1)}",
++    ],
++)
++def test_a_creditor_id_the_bank_did_not_write_is_still_read(memo: str) -> None:
++    # A known limit of the trust rule, pinned so that a change to it is deliberate: where
++    # the bank wrote no `CRED+`, the value of `EREF+` or untagged text can supply one.
++    assert mining().read_creditor_id(memo) == creditor(1)
++    assert mining().creditor_id_refusal(memo) is None
++
++
++@pytest.mark.parametrize(
++    "memo",
++    [
++        # Upper-cased, each value would be a German identifier of 18 characters.
++        "CRED+DE00Zß00000000001 SVWZ+ X",
++        "CRED+DE00Z\u017f000000000001 SVWZ+ X",  # long s
++        "CRED+DE00Z\u0131000000000001",  # dotless i
++        # The next tag begins inside the `SS` that `ß` becomes.
++        "CRED+DE00ZZZ0000000000ßVWZ+ X",
++        # Non-ASCII text in front moves the positions.
++        "STRAßE CRED+DE00Z\u017f000000000001 SVWZ+ X",
++    ],
++)
++def test_a_creditor_id_with_a_non_ascii_character_is_malformed(
++    memo: str, tmp_path: Path
++) -> None:
++    assert mining().read_creditor_id(memo) is None
++    assert mining().creditor_id_refusal(memo) == "malformed"
++
++    data = corpus(row("ALPHA", STROM, 2025, 1, 3), row(memo, STROM, 2025, 2, 3))
++    report = run(data, tmp_path)
++
++    assert report["creditor_id_refused"] == {
++        "multiple": 0,
++        "after_purpose": 0,
++        "malformed": 1,
++    }
++
++
++@pytest.mark.parametrize(
++    "memo",
++    [
++        f"STRAßE CRED+{creditor(1)} SVWZ+ CAFÉ",
++        # Two ligatures, and a long s that makes the `SVWZ+` tag.
++        f"\ufb06\ufb06 CRED+{creditor(1)}\u017fVWZ+ CAFÉ",
++        f"straße cred+{creditor(1).lower()} svwz+ café",
++    ],
++)
++def test_non_ascii_text_outside_the_creditor_id_changes_nothing(memo: str) -> None:
++    assert mining().read_creditor_id(memo) == creditor(1)
++    assert mining().creditor_id_refusal(memo) is None
++
++
++@pytest.mark.parametrize(
++    "value",
++    [
++        f"{creditor(1)} RECHNUNG 4711",
++        f"{creditor(1)} MAX MUSTERMANN",
++        f"{creditor(1)} 4711",
++        creditor(1)[:-1],
++    ],
++)
++def test_a_german_creditor_id_that_is_not_18_characters_is_malformed(value: str) -> None:
++    for memo in (f"CRED+{value}", f"CRED+{value} SVWZ+ X"):
++        assert mining().read_creditor_id(memo) is None
++        assert mining().creditor_id_refusal(memo) == "malformed"
++    assert not mining().is_creditor_id(value.replace(" ", ""))
++
++
++def test_an_18_character_german_creditor_id_may_be_split_by_layout() -> None:
++    cid = creditor(1)
++    assert len(cid) == 18
++    memo = f"CRED+ {cid[:2]} {cid[2:9]}\r\n{cid[9:]} \nSVWZ+ X"
++
++    assert mining().read_creditor_id(memo) == cid
++    assert mining().is_creditor_id(cid)
++
++
++@pytest.mark.parametrize(
++    ("value", "expected"),
++    [
++        ("AT00ZZZ0000000001", "AT00ZZZ0000000001"),
++        ("NL00ZZZ000000000001", "NL00ZZZ000000000001"),
++        # A known limit: untagged text after another country's identifier is glued to it.
++        ("AT00ZZZ00000000001 RECHNUNG 4711", "AT00ZZZ00000000001RECHNUNG4711"),
++    ],
++)
++def test_only_a_german_creditor_id_has_its_length_checked(value: str, expected: str) -> None:
++    assert len(expected) != 18
++
++    assert mining().read_creditor_id(f"CRED+{value} SVWZ+ X") == expected
++    assert mining().creditor_id_refusal(f"CRED+{value} SVWZ+ X") is None
++    assert mining().is_creditor_id(expected)
++
++
++def test_a_german_creditor_id_too_short_takes_the_text_that_completes_it() -> None:
++    # The other known limit: 17 characters and one of untagged text make 18.
++    assert mining().read_creditor_id("CRED+DE00ZZZ0000000001 X") == "DE00ZZZ0000000001X"
++
++
+ def test_a_creditor_id_in_the_purpose_text_mines_no_creditor_rule(tmp_path: Path) -> None:
+     # Six agreeing rows whose only `CRED+` is the counterparty's: they go to tier 4.
+     data = corpus(
+diff --git a/tests/test_rules.py b/tests/test_rules.py
+index 157beac..97a0744 100644
+--- a/tests/test_rules.py
++++ b/tests/test_rules.py
+@@ -923,6 +923,18 @@ def test_a_bad_rule_refuses_the_whole_file(tmp_path: Path, case: str) -> None:
+     assert CREDITOR not in message.upper()
+ 
+ 
++def test_a_german_creditor_id_of_17_characters_is_refused(tmp_path: Path) -> None:
++    short = CREDITOR[:-1]
++    assert (short[:2], len(short)) == ("DE", 17)
++    table = rule("strom", creditor=short, target=STROM)
++
++    message = refusal(write(tmp_path, "version = 1\n" + table))
++
++    assert message.startswith('rule[1] (id "strom"): match.creditor_id: ')
++    assert "a German ID has 18 characters" in message
++    assert short not in message.upper()
++
++
+ def test_a_duplicate_id_is_refused(tmp_path: Path) -> None:
+     table = rule("rewe", pattern="^A", target=STROM)
+     other = rule("other", pattern="^B", target=STROM)

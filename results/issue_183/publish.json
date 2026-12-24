@@ -1,0 +1,13 @@
+{
+  "mode": "stacked-pr",
+  "branch": "fix/183-sepa-profile-for-separated-fields",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/277",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-22",
+  "id_pending": false,
+  "patch_digest": "cfad5cb1be005bb5e6877db470dde0fb241b657363e59b20da30b058f8a90bbd",
+  "cut_from": "a3eaeecc904b273526732201c05b4e2777fb4249",
+  "stacks_on": []
+}

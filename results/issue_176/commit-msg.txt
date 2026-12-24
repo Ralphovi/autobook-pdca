@@ -1,0 +1,22 @@
+Skip and count a bill whose paperless metadata has no checksum
+
+One paperless document whose metadata answer lacked a usable
+original_checksum stopped the whole bill-matching run, so no row was
+matched. That document is now left out and counted in the report's
+documents.skipped as malformed_metadata, and the other bills are matched.
+
+Only an answer that parses as JSON is skipped. An unreadable body, such
+as a proxy's error page with status 200, still stops the read, as do a
+status other than 200 and no answer at all. NaN and Infinity in a
+metadata answer were accepted before and now stop it too.
+
+If every answer is JSON without a checksum, the run now succeeds with
+every bill skipped, and only the count shows it.
+
+The linkage backtest now reads the bills once and matches every month on
+that read, so a bill that a month lacks because it was skipped is always
+in the skip counts.
+
+Two order and stability tests of the matcher could not fail; they now can.
+
+Fixes #176

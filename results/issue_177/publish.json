@@ -1,0 +1,13 @@
+{
+  "mode": "stacked-pr",
+  "branch": "fix/177-bind-staging-store-to-owned-file",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/276",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-22",
+  "id_pending": false,
+  "patch_digest": "841f80375d822f86809c05dd460bbdf7794fb26ba304ba95f6fe954e08ccae3c",
+  "cut_from": "587e0f624e41c9ffa2d2a90564d88494859e1a68",
+  "stacks_on": []
+}

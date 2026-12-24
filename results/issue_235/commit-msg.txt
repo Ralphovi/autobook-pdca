@@ -1,0 +1,16 @@
+fix: say why a file system without ACLs refuses a handed-back file
+
+On a file system that does not report POSIX ACLs, such as ext4 mounted with
+noacl or a tmpfs built without ACL support, every file handed to
+`decide --from` or `rules accept --from` was refused with "it cannot be
+checked: Operation not supported". Nothing said that the file system was the
+cause or what to do about it.
+
+The refusal now says that the file system does not report ACLs, and to save
+the file on one that does and is tmpfs, ext2, ext3, ext4, xfs or btrfs.
+$XDG_RUNTIME_DIR is given as an example only if it meets that condition,
+because it may not report ACLs either.
+
+Such a file is still refused with exit 5. Other errors keep their wording.
+
+Fixes #235

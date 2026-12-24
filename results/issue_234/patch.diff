@@ -1,0 +1,262 @@
+diff --git a/.oss-scanner/threat_model.md b/.oss-scanner/threat_model.md
+index 48229ea..2dea1f2 100644
+--- a/.oss-scanner/threat_model.md
++++ b/.oss-scanner/threat_model.md
+@@ -596,11 +596,12 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+   refused if its owner, mode, size, modification or change time differ or the path, not
+   followed, no longer names the same device and inode. Anything refused, including a file
+   whose check cannot be made (an `lstat`, open, ACL or type lookup that fails), exits 5
+-  with the reason, never parsed and never quoted; only a path with no file at all is
+-  exit 2. Tested in `tests/test_review_file_privacy.py`. The writer lock that §12 holds
+-  between the check and the read is not built (#38): until it is, nothing serialises the
+-  two steps against another `decide`. Where the driver keeps the file is the driver's
+-  duty (chapter 14 §14.5).
++  with the reason, never parsed and never quoted. The one exception is a first `lstat`
++  that fails with `ENOENT`, `ENOTDIR` or `ENAMETOOLONG`: that counts as no file handed
++  back, and is exit 2. Tested in `tests/test_review_file_privacy.py`. The writer lock that
++  §12 holds between the check and the read is not built (#38): until it is, nothing
++  serialises the two steps against another `decide`. Where the driver keeps the file is
++  the driver's duty (chapter 14 §14.5).
+ - **Ledger package** (`book/`; the only code that imports `beancount`): two parts.
+   - The **reader** (`book/reader`, built; `autobook export` in `cli.py`, built) loads
+     the ledger and never writes: it emits the chart of accounts, the corpus and
+diff --git a/docs/design/architecture/05-building-block-view.md b/docs/design/architecture/05-building-block-view.md
+index 0883a4b..a1bc8d4 100644
+--- a/docs/design/architecture/05-building-block-view.md
++++ b/docs/design/architecture/05-building-block-view.md
+@@ -1474,11 +1474,11 @@ are recorded; 3 for a file with no header, with a header that names no recorded
+ review, or with a row that is not in that review or was proposed again since; 5 for a file
+ that does not parse or a decision R4 refuses, with the line number (the row ID where the
+ refusal is of a row the file does not list) or that the hand-back check refuses, with the
+-reason; 2 for a configuration, ledger or store error, or a `FILE` that `lstat` does not
+-find. Every refusal records nothing, and no message quotes the file. The framing and
+-the header are checked before staging is opened, and `decide` opens the store as it is:
+-it creates none and upgrades no version 1 store, which holds no review (exit 3). So a
+-refusal and `--check` leave the store byte-identical.
++reason; 2 for a configuration, ledger or store error, or a `FILE` whose first `lstat`
++fails with `ENOENT`, `ENOTDIR` or `ENAMETOOLONG`. Every refusal records nothing, and no
++message quotes the file. The framing and the header are checked before staging is opened,
++and `decide` opens the store as it is: it creates none and upgrades no version 1 store,
++which holds no review (exit 3). So a refusal and `--check` leave the store byte-identical.
+ 
+ - `pipeline/handback.py` is the hand-back check of proposal 0005 section 12, in two
+   steps. The first is the command's first step, before the configuration, the ledger and
+@@ -1492,8 +1492,10 @@ refusal and `--check` leave the store byte-identical.
+   a closed standard descriptor. The second reads the file through that
+   descriptor and refuses it if its owner, mode, size, modification or change time differ,
+   or the path no longer names the same device and inode. A check that cannot be made
+-  refuses. The writer lock that section 12 puts between the two steps is not built (#38):
+-  a `decide` running at the same time is not waited for before the file is read.
++  refuses, except where the first `lstat` fails with `ENOENT`, `ENOTDIR` or
++  `ENAMETOOLONG`: that counts as no file handed back, and is exit 2 for `decide` and
++  `rules accept`. The writer lock that section 12 puts between the two steps is not built
++  (#38): a `decide` running at the same time is not waited for before the file is read.
+ - `pipeline/review_parser.py` is the parser: a pure function from the file's bytes and the
+   typed facts of staging, the review record and the chart of accounts to one decision for
+   each listed row, or the first error. It reads every row kind of proposal 0005 section 12
+diff --git a/src/autobook/cli.py b/src/autobook/cli.py
+index ea0767d..6874c3e 100644
+--- a/src/autobook/cli.py
++++ b/src/autobook/cli.py
+@@ -507,7 +507,7 @@ def _decide(args: argparse.Namespace) -> int:
+         handed = handback.check(args.review_file)
+     except handback.RefusedError as exc:
+         return _fail(str(exc), _EXIT_REVIEW_FILE)
+-    except FileNotFoundError as exc:  # nothing was handed back: a usage error
++    except handback.NothingHandedBackError as exc:  # a usage error
+         return _fail(f"cannot read the review file: {exc.strerror or 'an I/O error'}")
+     with handed:
+         return _decide_handed(args, handed)
+@@ -585,7 +585,7 @@ def _rules_accept(args: argparse.Namespace) -> int:  # noqa: PLR0911 - one per r
+             f"the candidate file is refused: {exc.reason}; nothing was recorded",
+             _EXIT_REVIEW_FILE,
+         )
+-    except FileNotFoundError as exc:  # nothing was handed back: a usage error
++    except handback.NothingHandedBackError as exc:  # a usage error
+         return _fail(f"cannot read the candidate file: {exc.strerror or 'an I/O error'}")
+     # They load numpy and scikit-learn: see `main`.
+     from autobook.pipeline import rule_accept, rule_candidates, rules  # noqa: PLC0415
+diff --git a/src/autobook/pipeline/handback.py b/src/autobook/pipeline/handback.py
+index f2ff81e..65c9e33 100644
+--- a/src/autobook/pipeline/handback.py
++++ b/src/autobook/pipeline/handback.py
+@@ -27,7 +27,7 @@ from pathlib import Path
+ from types import TracebackType
+ from typing import Final
+ 
+-__all__ = ["HandedBack", "RefusedError", "check", "read"]
++__all__ = ["HandedBack", "NothingHandedBackError", "RefusedError", "check", "read"]
+ 
+ # The accepted file systems, as the kernel names them; tmpfs is what $XDG_RUNTIME_DIR is.
+ # Any other, a network, FUSE or overlay mount included, is refused.
+@@ -35,6 +35,9 @@ _ACCEPTED_TYPES: Final = frozenset({"tmpfs", "ext2", "ext3", "ext4", "xfs", "btr
+ 
+ _STDERR: Final = 2  # the highest standard descriptor
+ 
++# With one of these, the first `lstat` counts as nothing handed back.
++_NOTHING_THERE: Final = frozenset({errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG})
++
+ _ACCESS_ACL: Final = "system.posix_acl_access"
+ _NFS4_ACL: Final = "system.nfs4_acl"
+ 
+@@ -54,6 +57,11 @@ class RefusedError(Exception):
+         super().__init__(f"the review file is refused: {reason}; nothing was recorded")
+ 
+ 
++class NothingHandedBackError(OSError):
++    """The first ``lstat`` of :func:`check` found no file. Nothing else raises it, so a
++    caller cannot take a later error for this one."""
++
++
+ @dataclass(frozen=True)
+ class HandedBack:
+     """A review file that passed :func:`check`: open until the ``with`` block ends."""
+@@ -102,13 +110,15 @@ def check(path: Path) -> HandedBack:
+     """Open ``path`` if it is a private regular file of the user's; the first step.
+ 
+     Raises :class:`RefusedError` for any other file and for one that cannot be checked,
+-    and :class:`FileNotFoundError` only where there is no file at ``path`` to check.
++    and :class:`NothingHandedBackError` only where the first ``lstat`` fails with
++    ``ENOENT``, ``ENOTDIR`` or ``ENAMETOOLONG``.
+     """
+     try:
+         found = os.lstat(path)
+-    except FileNotFoundError:
+-        raise
+-    except OSError as exc:  # a file may be there, but it cannot be told what it is
++    except OSError as exc:
++        if exc.errno in _NOTHING_THERE:
++            raise NothingHandedBackError(exc.errno, exc.strerror) from None
++        # A file may be there, but it cannot be told what it is.
+         raise RefusedError(f"it cannot be checked: {_why(exc)}") from None
+     # Before the open, so that a device is never opened.
+     _require_regular(found)
+diff --git a/tests/test_review_file_privacy.py b/tests/test_review_file_privacy.py
+index 3ce0684..464f629 100644
+--- a/tests/test_review_file_privacy.py
++++ b/tests/test_review_file_privacy.py
+@@ -370,8 +370,8 @@ def test_a_file_whose_acl_cannot_be_read_is_refused(
+     handed.refused("cannot be checked")
+ 
+ 
+-# A file at the path that `lstat` cannot inspect: refused, unlike one that is not there,
+-# which stays a usage error (exit 2, `tests/test_decide.py`).
++# Every `lstat` error but ENOENT, ENOTDIR and ENAMETOOLONG is a refusal. Those three are a
++# usage error (exit 2, below).
+ @pytest.mark.parametrize(
+     "number", [errno.EACCES, errno.EIO, errno.ELOOP], ids=errno.errorcode.get
+ )
+@@ -492,6 +492,12 @@ def _removed(handed: Handed) -> None:
+     handed.path.unlink()
+ 
+ 
++def _directory_now_a_file(handed: Handed) -> None:
++    """The path now runs through a regular file: its `lstat` fails with ENOTDIR."""
++    handed.path.parent.rename(handed.world.root / "old")
++    handed.path.parent.write_bytes(b"")
++
++
+ CHANGES: dict[Callable[[Handed], None], str] = {
+     _rewritten: "changed after",
+     _moved_in_time: "changed after",
+@@ -502,6 +508,7 @@ CHANGES: dict[Callable[[Handed], None], str] = {
+     _directory_swapped: "replaced after",
+     _linked_to_itself: "replaced after",
+     _removed: "cannot be checked again",
++    _directory_now_a_file: "cannot be checked again",
+ }
+ 
+ 
+@@ -555,3 +562,92 @@ def test_decide_refuses_a_file_replaced_while_it_loads_the_ledger(
+     assert (code, handed.world.digest()) == (5, before), err
+     assert "the review file is refused: " in err
+     assert "nothing was recorded" in err
++
++
++# --- nothing handed back ------------------------------------------------------------------
++
++
++def _missing(handed: Handed) -> Path:
++    return handed.path.with_name("missing")
++
++
++def _under_a_file(handed: Handed) -> Path:
++    """Through the saved review file itself, which is a regular file: ENOTDIR."""
++    return handed.path / "x"
++
++
++def _name_too_long(handed: Handed) -> Path:
++    longest = os.pathconf(handed.path.parent, "PC_NAME_MAX")
++    return handed.path.with_name("x" * (longest + 1))
++
++
++# The `lstat` errors that count as no file handed back.
++NOTHING_THERE: dict[Callable[[Handed], Path], int] = {
++    _missing: errno.ENOENT,
++    _under_a_file: errno.ENOTDIR,
++    _name_too_long: errno.ENAMETOOLONG,
++}
++
++
++def _nothing_at(handed: Handed, make: Callable[[Handed], Path]) -> str:
++    """Point ``handed`` at such a path, a real one; the system's words for its error."""
++    handed.path = make(handed)
++    words = os.strerror(NOTHING_THERE[make])
++    with pytest.raises(OSError, match=words) as found:
++        os.lstat(handed.path)
++    assert found.value.errno == NOTHING_THERE[make]
++    return words
++
++
++@pytest.mark.parametrize("options", [(), ("--check",)], ids=["decide", "decide --check"])
++@pytest.mark.parametrize("make", NOTHING_THERE, ids=lambda make: make.__name__[1:])
++def test_a_path_with_no_file_to_hand_back_is_a_usage_error_of_decide(
++    handed: Handed, make: Callable[[Handed], Path], options: tuple[str, ...]
++) -> None:
++    words = _nothing_at(handed, make)
++    before = handed.world.digest()
++
++    code, err = handed.decide(*options)
++
++    assert (code, handed.world.digest()) == (2, before), err
++    assert err == f"error: cannot read the review file: {words}\n"
++
++
++@pytest.mark.parametrize("make", NOTHING_THERE, ids=lambda make: make.__name__[1:])
++def test_a_path_with_no_file_to_hand_back_is_a_usage_error_of_rules_accept(
++    handed: Handed, make: Callable[[Handed], Path]
++) -> None:
++    words = _nothing_at(handed, make)
++    cli = importlib.import_module("autobook.cli")
++    root = handed.world.root
++    rules = root / "rules.yaml"  # neither is made or read
++    coa = root / "coa.json"
++    before = handed.world.digest()
++    argv = ["rules", "accept", "--from", str(handed.path), "--coa", str(coa)]
++
++    code = cli.main([*argv, "--rules", str(rules)])
++
++    out, err = handed.world.capsys.readouterr()
++    assert (code, out, handed.world.digest()) == (2, "", before), err
++    assert err == f"error: cannot read the candidate file: {words}\n"
++    assert not rules.exists()
++
++
++def test_a_close_that_fails_after_the_read_is_no_usage_error_of_rules_accept(
++    handed: Handed,
++) -> None:
++    cli = importlib.import_module("autobook.cli")
++    real = os.close
++
++    def close(descriptor: int) -> None:
++        real(descriptor)
++        raise OSError(errno.EIO, os.strerror(errno.EIO))
++
++    argv = ["rules", "accept", "--from", str(handed.path), "--coa", str(handed.path)]
++    with pytest.MonkeyPatch.context() as patch:
++        patch.setattr(os, "close", close)
++        # The file was there and was read: the error is not reported as a missing file.
++        with pytest.raises(OSError, match=os.strerror(errno.EIO)):
++            cli.main(argv)
++
++    assert handed.world.capsys.readouterr() == ("", "")

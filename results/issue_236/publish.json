@@ -1,0 +1,13 @@
+{
+  "mode": "stacked-pr",
+  "branch": "fix/236-document-private-review-loop",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/284",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-22",
+  "id_pending": false,
+  "patch_digest": "34968328d273e865c43fd9e30979f8eecba10523e08bb490f7413b85de7af547",
+  "cut_from": "b72c1c163cc1051a96952e4a576642912d6a1e3d",
+  "stacks_on": []
+}

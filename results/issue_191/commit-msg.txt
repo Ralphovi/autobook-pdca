@@ -1,0 +1,20 @@
+fix: refuse altered creditor IDs and thinly backed shop rules
+
+Rule mining could read a creditor ID that the memo did not hold. Non-ASCII
+characters turned into other letters on upper-casing, and untagged text after
+a German ID was glued onto it, which split one creditor's bookings apart.
+Both are now refused and counted as malformed. The rows fall back to the
+merchant-pattern tier.
+
+A German creditor ID must now have exactly 18 characters, in the rules file
+too. A rules file that holds a German ID of another length no longer loads,
+including a rule accepted earlier from glued text.
+
+A shop-name rule now needs six bookings under that very name. Before, a few
+longer names could add up to a rule that also booked shops never seen.
+
+The documentation and threat model no longer say that counterparty text can
+never substitute a creditor ID. Where the bank wrote no CRED+ tag, the EREF+
+value or untagged text can supply one.
+
+Fixes #191

@@ -1,0 +1,322 @@
+diff --git a/docs/design/architecture/05-building-block-view.md b/docs/design/architecture/05-building-block-view.md
+index a1bc8d4..48398d8 100644
+--- a/docs/design/architecture/05-building-block-view.md
++++ b/docs/design/architecture/05-building-block-view.md
+@@ -1362,7 +1362,9 @@ be private to the user and short-lived; `decide` and `apply` refuse (exit 5)
+ a review file that is not a regular file owned by the user with no group, other
+ or ACL access, on a tmpfs, ext2/3/4, xfs or btrfs file system, that is a symbolic
+ link, that changes or is replaced between the check and the read, or whose check
+-cannot be made (proposal 0005 §12). Each row has a status: `a` accept, `?`
++cannot be made (proposal 0005 §12). How a user who runs the commands by hand
++creates such a file is in [6.1](06-runtime-view.md#61-an-interactive-booking-run).
++Each row has a status: `a` accept, `?`
+ needs a decision, `s` skip, `x` reject (recorded as a negative example), and
+ `m` on a listed candidate line for a chosen match: a row the
+ trade screens queued, a §7 FX confirmation, or any line of a multi-currency
+diff --git a/docs/design/architecture/06-runtime-view.md b/docs/design/architecture/06-runtime-view.md
+index 1a333ff..bcd1885 100644
+--- a/docs/design/architecture/06-runtime-view.md
++++ b/docs/design/architecture/06-runtime-view.md
+@@ -48,6 +48,45 @@ Autobook's part is steps 2, 3 and 5. Everything else — where statements come
+ from, when a run starts, which editor opens, how the user is told the result —
+ is the driver's, and a user can run the same commands by hand.
+ 
++By hand, the review file must be private to the user (mode `0600`, no access
++control list): it holds counterparty names, which every other user of the
++machine could otherwise read, and `autobook decide` refuses a file that group or
++others have access to (exit 5; proposal 0005 §12). Under the usual umask `022` a
++plain redirection makes the file `0644`. This creates it private, in a subshell,
++so that the shell keeps its umask:
++
++```sh
++(umask 077 && autobook review-file > FILE)
++```
++
++`FILE` must be a new file, because a redirection keeps the mode of an existing
++one; for a file that exists already, run `chmod 600 FILE`. Put it in
++`$XDG_RUNTIME_DIR`. Where that is unset, or on a file system `decide` refuses,
++use a fresh directory of your own with mode `0700`, on tmpfs, ext2/3/4, xfs or
++btrfs:
++
++```sh
++DIR=$(mktemp -d) && chmod 700 "$DIR"
++```
++
++Never put the file directly in `/tmp`, nor in a shared or synced folder. No
++other user can reach a file in a directory of mode `0700`, whatever the mode of
++the file. Before editing the file, check it with
++`autobook decide --check --from FILE`, which records nothing. Then edit it, run
++`autobook decide --from FILE`, and delete it afterwards.
++
++The `chmod` and the check are there because a directory can have a default
++access control list (ACL). A new file or subdirectory takes its mode and ACL
++from that list, not from the umask or from `mktemp`. Where the check refuses
++the file, or the file is not writable, remove the lists and set the modes again,
++the fresh directory's first; `chmod` alone does not remove a list. Where there is
++no `setfacl`, use another directory, whose files the check accepts.
++
++```sh
++setfacl -b "$DIR" && chmod 700 "$DIR"
++setfacl -b FILE && chmod 600 FILE
++```
++
+ What ends a run early, and what it leaves behind:
+ 
+ - A statement rejected at admission gives exit code 7 and the reason per file.
+diff --git a/src/autobook/cli.py b/src/autobook/cli.py
+index 6874c3e..2dec8f6 100644
+--- a/src/autobook/cli.py
++++ b/src/autobook/cli.py
+@@ -114,6 +114,35 @@ _TRACEBACK: Final = re.compile(
+ # frame's line goes on: `File "…", line N, in <function>`.
+ _LOCATION: Final = re.compile(r'File ".*", line \d+')
+ 
++# What `review-file --help` says above its options. It is printed as written
++# (RawDescriptionHelpFormatter), so that the command in it stays on one line to be copied.
++_REVIEW_FILE_HELP: Final = """\
++Write the review file of the pending rows to standard output.
++
++The file holds counterparty names, so it must be private to you (mode 0600,
++no ACL): `decide --from` refuses one that group or others have access to.
++Under the usual umask 022 a plain `> FILE` makes it 0644. This command makes
++it 0600:
++
++  (umask 077 && autobook review-file > FILE)
++
++FILE must be a new file, as a redirection keeps the mode of an existing one.
++For a file that exists already, run `chmod 600 FILE`.
++
++Create it in a directory of your own with mode 0700: no other user can reach
++a file in there, whatever its mode. An access control list (ACL) that new
++files take from the directory replaces the umask, so check the file before you
++edit it; this records nothing, and refuses a file that is not private:
++
++  autobook decide --check --from FILE
++
++If it refuses the file, or you cannot write to the file, run
++`setfacl -b FILE && chmod 600 FILE`; `chmod` alone does not remove an ACL.
++
++Edit the file, hand it back with `autobook decide --from FILE`, and delete it
++when you are done.
++"""
++
+ 
+ def _parser(*, trial_options: bool = False) -> argparse.ArgumentParser:
+     """The command line. ``trial_options`` adds the options of ``trial backtest`` and
+@@ -171,6 +200,8 @@ def _parser(*, trial_options: bool = False) -> argparse.ArgumentParser:
+     commands.add_parser(
+         "review-file",
+         help="write the review file of the pending rows; writes staging, never the ledger",
++        description=_REVIEW_FILE_HELP,
++        formatter_class=argparse.RawDescriptionHelpFormatter,
+     )
+     decide_command = commands.add_parser(
+         "decide",
+@@ -182,7 +213,10 @@ def _parser(*, trial_options: bool = False) -> argparse.ArgumentParser:
+         required=True,
+         type=Path,
+         metavar="FILE",
+-        help="the saved review file",
++        help=(
++            "the saved review file; it must be private to you (mode 0600, no ACL):"
++            " see `autobook review-file --help`"
++        ),
+     )
+     decide_command.add_argument(
+         "--check", action="store_true", help="parse and validate only; record nothing"
+diff --git a/tests/test_review_loop.py b/tests/test_review_loop.py
+new file mode 100644
+index 0000000..09cb8e5
+--- /dev/null
++++ b/tests/test_review_loop.py
+@@ -0,0 +1,190 @@
++"""The review loop run by hand: ``review-file`` into a private file, ``decide`` back.
++
++``decide`` refuses a review file that group or others have access to (proposal 0005
++section 12), and a shell redirection under the usual umask ``022`` makes such a file. The
++help of both commands says so, and the command it gives is taken out of the help and run
++unchanged. The store is synthetic, built as ``tests/test_decide.py`` builds it.
++"""
++
++from __future__ import annotations
++
++import os
++import shlex
++import shutil
++import stat
++import struct
++import subprocess
++import sys
++from pathlib import Path
++
++import pytest
++
++from tests import test_decide
++
++COMMAND = "(umask 077 && autobook review-file > FILE)"
++REPAIR = "setfacl -b FILE && chmod 600 FILE"
++
++# A default ACL as the kernel takes it (linux/posix_acl_xattr.h): entries of tag,
++# permissions and ID. The named entry is the running user's own ID, because a sandbox may
++# map no other; the check refuses any named entry.
++DEFAULT_ACL = "system.posix_acl_default"
++NO_ID = 0xFFFFFFFF
++READABLE = [(0x01, 7, NO_ID), (0x04, 5, NO_ID), (0x20, 5, NO_ID)]
++NAMED = [READABLE[0], (0x02, 4, os.getuid()), READABLE[1], (0x10, 5, NO_ID), READABLE[2]]
++
++
++class Shell:
++    """``/bin/sh`` under umask ``022``, in an empty directory, ``autobook`` on ``PATH``."""
++
++    def __init__(self, root: Path, config: Path) -> None:
++        self.config = shlex.quote(str(config))
++        self.work = root / "work"
++        self.work.mkdir()
++        # `autobook` itself need not be installed: a script runs it with this interpreter.
++        bin_dir = root / "bin"
++        bin_dir.mkdir()
++        script = bin_dir / "autobook"
++        run = "from autobook.cli import main; raise SystemExit(main())"
++        script.write_text(
++            f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -c {shlex.quote(run)} "$@"\n',
++            encoding="utf-8",
++        )
++        script.chmod(0o700)
++        self.env = dict(
++            os.environ,
++            PATH=os.pathsep.join([str(bin_dir), os.environ.get("PATH", os.defpath)]),
++            PYTHONPATH=os.pathsep.join(path for path in sys.path if path),
++            # Since Python 3.14 argparse colours its help, into a pipe too where
++            # FORCE_COLOR is set, as it is in CI. This setting goes before that one.
++            PYTHON_COLORS="0",
++        )
++
++    def run(self, command: str) -> subprocess.CompletedProcess[str]:
++        return subprocess.run(  # noqa: S603 - our own script and the help's command
++            ["/bin/sh", "-c", command],
++            cwd=self.work,
++            env=self.env,
++            umask=0o022,
++            capture_output=True,
++            text=True,
++            check=False,
++            timeout=60,
++        )
++
++    def help(self, command: str) -> str:
++        shown = self.run(f"autobook {command} --help")
++        assert shown.returncode == 0, shown.stderr
++        return shown.stdout
++
++    def documented(self, words: str = "umask 077") -> str:
++        """The command with ``words`` in it that the help gives, its line unchanged."""
++        lines = self.help("review-file").splitlines()
++        found = [line for line in lines if line.startswith("  ") and words in line]
++        assert len(found) == 1, "the help of `review-file` gives no one command to run"
++        return found[0]
++
++    def write(self, command: str) -> None:
++        written = self.run(command)
++        assert (written.returncode, written.stderr) == (0, "")
++
++    def inherit(self, entries: list[tuple[int, int, int]]) -> None:
++        """Make the directory ``0700``, with a default ACL its new files take."""
++        self.work.chmod(0o700)
++        acl = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *entry) for entry in entries)
++        os.setxattr(self.work, DEFAULT_ACL, acl)
++
++    def decide(self, name: str) -> subprocess.CompletedProcess[str]:
++        return self.run(f"autobook decide --from {name} --config {self.config}")
++
++    def mode(self, name: str) -> int:
++        return stat.S_IMODE((self.work / name).stat().st_mode)
++
++
++@pytest.fixture
++def shell(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
++) -> Shell:
++    """A shell whose store holds one pending row."""
++    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
++    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
++    world = test_decide.World(tmp_path, capsys)
++    world.stage()
++    return Shell(tmp_path, world.config)
++
++
++def _collapsed(text: str) -> str:
++    return " ".join(text.split())
++
++
++def test_review_file_help_says_how_to_create_the_file_private(shell: Shell) -> None:
++    shown = shell.help("review-file")
++    # The command is on a line of its own, so that it can be copied.
++    assert COMMAND in [line.strip() for line in shown.splitlines()]
++    text = _collapsed(shown)
++    assert "must be private to you (mode 0600, no ACL)" in text
++    assert "FILE must be a new file" in text
++    assert "keeps the mode of an existing one" in text
++    assert "For a file that exists already, run `chmod 600 FILE`" in text
++    assert "Create it in a directory of your own with mode 0700" in text
++    assert f"If it refuses the file, or you cannot write to the file, run `{REPAIR}`" in text
++    assert "`autobook decide --from FILE`" in text
++
++
++def test_decide_help_says_the_file_must_be_private(shell: Shell) -> None:
++    text = _collapsed(shell.help("decide"))
++    assert "--from FILE the saved review file; it must be private to you (mode 0600" in text
++
++
++def test_the_command_the_help_gives_makes_a_file_decide_takes(shell: Shell) -> None:
++    shell.write(shell.documented())
++    assert shell.mode("FILE") == 0o600
++    assert "MUSTERMARKT" in (shell.work / "FILE").read_text(encoding="utf-8")
++
++    taken = shell.decide("FILE")
++    assert taken.returncode == 0, taken.stderr
++
++
++def test_a_plain_redirection_is_still_refused_until_chmod_600(shell: Shell) -> None:
++    shell.write("autobook review-file > review.txt")
++    assert shell.mode("review.txt") == 0o644
++
++    refused = shell.decide("review.txt")
++    assert refused.returncode == 5, refused.stderr
++    assert "mode 0644, not 0600" in refused.stderr
++
++    shell.write("chmod 600 review.txt")
++    taken = shell.decide("review.txt")
++    assert taken.returncode == 0, taken.stderr
++
++
++@pytest.mark.parametrize("entries", [READABLE, NAMED], ids=["readable", "named"])
++def test_the_check_the_help_gives_finds_what_a_default_acl_did(
++    shell: Shell, entries: list[tuple[int, int, int]]
++) -> None:
++    shell.inherit(entries)
++    shell.write(shell.documented())
++    assert shell.mode("FILE") == 0o644  # the umask did not apply
++
++    check = shell.documented("decide --check")
++    assert shell.run(f"{check} --config {shell.config}").returncode == 5
++
++    # A named entry is left by `chmod`, and the check finds that as well.
++    shell.write("chmod 600 FILE")
++    assert shell.mode("FILE") == 0o600
++    again = shell.run(f"{check} --config {shell.config}")
++    assert again.returncode == (5 if entries is NAMED else 0), again.stderr
++    assert ("access control list" in again.stderr) == (entries is NAMED)
++
++
++@pytest.mark.skipif(shutil.which("setfacl") is None, reason="setfacl is not installed")
++@pytest.mark.parametrize("entries", [READABLE, NAMED], ids=["readable", "named"])
++def test_the_repair_the_help_gives_makes_a_file_decide_takes(
++    shell: Shell, entries: list[tuple[int, int, int]]
++) -> None:
++    assert REPAIR in shell.help("review-file")
++    shell.inherit(entries)
++    shell.write(shell.documented())
++    shell.write(REPAIR)
++    assert shell.mode("FILE") == 0o600
++    taken = shell.decide("FILE")
++    assert taken.returncode == 0, taken.stderr

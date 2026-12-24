@@ -1,0 +1,17 @@
+feat: add sepa-separated profile to keep words like ARABIC+ whole
+
+Under the sepa profile, a word that ends in a tag's letters and is followed
+by "+" is read as that tag, so "SVWZ+ARABIC+ KAFFEE" normalises to "ARA".
+sepa does this on purpose, to find the glued fields some banks export.
+
+Accounts whose export separates its fields can now be mapped to
+sepa-separated in accounts.toml. It handles the same tags, but finds one only
+where no letter or digit stands right before it. As a safeguard against a
+wrong mapping, a glued IBAN+ or DEBT+ whose value starts like an IBAN is
+still removed.
+
+No account changes profile by itself, and sepa's rules are unchanged. Adding
+a package profile changes the normaliser version for every account, which
+calls for one backtest re-run.
+
+Fixes #183
