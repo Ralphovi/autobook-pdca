@@ -22,7 +22,7 @@ templates_dir = "templates"
 # Worker pool for the unattended Do+Check band (Plan/sign-off/publish/Act stay serial).
 # Each lane exports $PDCA_LANE; anything shared a gate touches must be named by it.
 # Override per run: PDCA_LANES=N / --lanes N.
-lanes = 3
+lanes = 6
 # Sign-off passes per `flow` run before the driver stops driving a bundle (it names the
 # bundle with a resume hint). PDCA_MAX_PASSES / --max-passes override.
 max_passes = 20
@@ -56,7 +56,8 @@ size_guard = "off"         # off | warn (advisory only; no blocking mode)
 # dependency_halt = true   # route a confirmed builder-declared missing dependency to sign-off
 # Each leaf runs in its own systemd scope capped here, so an OOM kills the leaf rather than
 # the whole session. Per-leaf `memory_max` overrides ("off" opts out).
-leaf_memory_max = "16G"
+# 6G: autobook leaves peak at 3.8G (check-review, 46 runs); 6 lanes x 6G = 36G on a 61G host.
+leaf_memory_max = "6G"
 # Keep new [driver] keys here, above the sub-tables: a bare key after a [table] header
 # belongs to that table.
 
