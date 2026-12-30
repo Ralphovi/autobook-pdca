@@ -52,4 +52,20 @@ if [[ -z "$nox_bin" ]]; then
 fi
 
 cd "$autobook_repo"
+
+# The driver applies patch.diff to the lane without tracking the files it adds
+# (eduralph/pdca-harness#1119), so a check that reads `git ls-files` (Autobook's docs link
+# check) calls a link to a new file broken, and no rebuild can clear that. Mark the lane's
+# untracked files intent-to-add: `git ls-files` then lists them, and no content is staged.
+# Only in the driver's own worktree, never in a human's checkout: the lane is reset to its
+# base before every gate read. Remove this once #1119 is fixed.
+if [[ -n "${PDCA_WORKTREE:-}" && -f .git ]]; then
+  git=(git -c core.hooksPath=/dev/null -c core.fsmonitor=)
+  mapfile -d '' -t added < <("${git[@]}" ls-files --others --exclude-standard -z)
+  if ((${#added[@]})) && ! printf '%s\0' "${added[@]}" |
+    "${git[@]}" --literal-pathspecs add --intent-to-add --pathspec-from-file=- --pathspec-file-nul; then
+    echo "nox.sh: could not mark the patch's new files as tracked; a docs link to one of them may be reported as broken (pdca-harness#1119)" >&2
+  fi
+fi
+
 exec "$nox_bin" -s "$@"
