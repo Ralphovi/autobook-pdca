@@ -503,7 +503,7 @@ were read in full; §6 was skimmed.
 - **§10 follow-ups went unfiled for the 7th review in a row** (#1095 open): 62 notes in 32
   cycles. Checked against the newest stacked tree (`a271932`, PR #347), many were already
   fixed by a later slice.
-- **One flake in 5 cycles** (issue_169, 177, 196, 301, 302). A traceback of a local test
+- **One flake in 5 cycles** (issue_169, 196, 301 and 302, and issue_177 from the last review). A traceback of a local test
   server on 127.0.0.1 lands in the standard error another test captures, in
   `tests/test_review_file.py` or `test_review_file_privacy.py`. The source is the server in
   `tests/test_paperless.py`: in its "timeout" cases the handler writes after the client has
