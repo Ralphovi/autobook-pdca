@@ -495,10 +495,11 @@ were read in full; §6 was skimmed.
 
 ## What the cycles' records exposed
 - **New spec files turned C4-ci red in every round of 4 cycles** (issue_300, 301, 302, 321;
-  24 of 24 gate runs). `docs_links.py` reads `git ls-files`, and the driver leaves a file the
-  patch adds untracked (upstream #1119, open, no milestone; first seen in issue_92). The red
-  was among the findings handed to auto-iterate, and each of the 4 used all 3 of its automatic
-  rounds, although no rebuild can clear it.
+  24 of 24 gate results, each red in the first run and in the confirming one).
+  `docs_links.py` reads `git ls-files`, and the driver leaves a file the patch adds untracked
+  (upstream #1119, open, no milestone; first seen in issue_92). The red was among the findings
+  handed to auto-iterate, and each of the 4 used all 3 of its automatic rounds, although no
+  rebuild can clear it.
 - **§10 follow-ups went unfiled for the 7th review in a row** (#1095 open): 62 notes in 32
   cycles. Checked against the newest stacked tree (`a271932`, PR #347), many were already
   fixed by a later slice.
@@ -524,9 +525,9 @@ were read in full; §6 was skimmed.
 - Gate (instance wrapper, so this repo): before it runs nox, `engine/nox.sh` marks the
   untracked files of the driver's own worktree as intent-to-add, so `git ls-files` lists them.
   It never does so in a human's checkout. Remove it once #1119 is fixed.
-  `engine/nox.sh:56-69`; tests in `engine/tests/test_nox_wrapper.py`. The new test fails on
+  `engine/nox.sh:56-76`; tests in `engine/tests/test_nox_wrapper.py`. The new test fails on
   the old script. On issue_301's base and patch the link check goes from 1 broken link to 0.
-  Status: agreed by the human, committed in beb69f3 on
+  Status: agreed by the human, committed in beb69f3 and its follow-up on
   `chore/seventh-act-review`, not merged.
 - No delta for the recurring signals already routed (#575, #642, #691, #761, #1093, #1094,
   #1095). Asking again adds nothing.

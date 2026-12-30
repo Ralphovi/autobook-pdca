@@ -60,10 +60,17 @@ cd "$autobook_repo"
 # Only in the driver's own worktree, never in a human's checkout: the lane is reset to its
 # base before every gate read. Remove this once #1119 is fixed.
 if [[ -n "${PDCA_WORKTREE:-}" && -f .git ]]; then
-  git=(git -c core.hooksPath=/dev/null -c core.fsmonitor=)
-  mapfile -d '' -t added < <("${git[@]}" ls-files --others --exclude-standard -z)
-  if ((${#added[@]})) && ! printf '%s\0' "${added[@]}" |
-    "${git[@]}" --literal-pathspecs add --intent-to-add --pathspec-from-file=- --pathspec-file-nul; then
+  # The lane's own index, whatever git variables this run inherited.
+  git=(env -u GIT_INDEX_FILE -u GIT_DIR -u GIT_WORK_TREE git -c core.hooksPath=/dev/null -c core.fsmonitor=)
+  mark_added() {
+    local added
+    mapfile -d '' -t added < <("${git[@]}" ls-files --others --exclude-standard -z)
+    wait "$!" || return 1 # mapfile hides a failed listing
+    ((${#added[@]})) || return 0
+    printf '%s\0' "${added[@]}" |
+      "${git[@]}" --literal-pathspecs add --intent-to-add --pathspec-from-file=- --pathspec-file-nul
+  }
+  if ! mark_added; then
     echo "nox.sh: could not mark the patch's new files as tracked; a docs link to one of them may be reported as broken (pdca-harness#1119)" >&2
   fi
 fi

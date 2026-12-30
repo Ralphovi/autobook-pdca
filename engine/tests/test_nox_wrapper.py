@@ -41,14 +41,17 @@ class NoxWrapper(unittest.TestCase):
                               capture_output=True, text=True).stdout
 
     def _gate(self, **env: str) -> list[str]:
-        base = {k: v for k, v in os.environ.items()
-                if k not in ("PDCA_WORKTREE", "AUTOBOOK_REPO")}
-        base["PATH"] = f"{self.tmp / 'bin'}{os.pathsep}{base['PATH']}"
-        r = subprocess.run(["bash", str(SCRIPT), "gate"], cwd=INSTANCE, env={**base, **env},
-                           capture_output=True, text=True)
+        r = self._run(**env)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stderr, "")
         return r.stdout.splitlines()
+
+    def _run(self, **env: str) -> subprocess.CompletedProcess[str]:
+        base = {k: v for k, v in os.environ.items()
+                if k not in ("PDCA_WORKTREE", "AUTOBOOK_REPO")}
+        base["PATH"] = f"{self.tmp / 'bin'}{os.pathsep}{base['PATH']}"
+        return subprocess.run(["bash", str(SCRIPT), "gate"], cwd=INSTANCE, env={**base, **env},
+                              capture_output=True, text=True)
 
     def test_a_new_file_in_the_lane_is_tracked_when_nox_runs(self) -> None:
         for name in ("docs/new spec.md", "docs/:(top)odd.md", "ignored"):
@@ -65,6 +68,20 @@ class NoxWrapper(unittest.TestCase):
 
     def test_a_lane_without_new_files_runs_nox(self) -> None:
         self.assertEqual(self._gate(PDCA_WORKTREE=str(self.lane))[0], "args: -s gate")
+
+    def test_an_inherited_index_of_another_checkout_is_not_written(self) -> None:
+        (self.lane / "new.md").write_text("x\n", encoding="utf-8")
+        self._run(PDCA_WORKTREE=str(self.lane),
+                  GIT_INDEX_FILE=str(self.primary / ".git" / "index"))
+        self.assertNotIn("new.md", self._git(self.primary, "ls-files"))
+        self.assertIn("new.md", self._git(self.lane, "ls-files"))
+
+    def test_a_failed_listing_is_reported_and_nox_still_runs(self) -> None:
+        index = self._git(self.lane, "rev-parse", "--git-path", "index").strip()
+        Path(index).write_bytes(b"broken")
+        r = self._run(PDCA_WORKTREE=str(self.lane))
+        self.assertIn("could not mark the patch's new files as tracked", r.stderr)
+        self.assertIn("args: -s gate", r.stdout)
 
     def test_a_human_checkout_is_left_alone(self) -> None:
         (self.primary / "new.md").write_text("x\n", encoding="utf-8")
