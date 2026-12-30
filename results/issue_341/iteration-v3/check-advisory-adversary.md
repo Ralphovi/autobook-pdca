@@ -1,0 +1,22 @@
+# Adversarial review: review-file-spec-open-rules (iteration 3)
+
+Line numbers are on the patched target. `v1` is `docs/design/specs/review-file/v1.md`.
+
+## Findings
+
+- NEEDS-HUMAN [impl] — `docs/design/specs/review-file/v1.md:2950` (C248, last variant): **"Where the exchange never ran: all as in the first" is false for the candidate lines and `shown`.** `0b1c2d` and `2d4f6a` are creates of one batch (E4, `v1:2508-2514`). In the first variant the only candidate under `0b1c2d` is the entry `2d4f6a` wrote (U1, line `0b1c2d.m6e8a0c2e4b57`, `v1:2544`). If that batch's exchange never ran, no loaded file holds `2d4f6a`'s entry either, so the review shows no candidate line, and `shown.exact` for `Aktiva:Bank:Haushaltskonto` is `"entries": []`. The outcome also says that the reapproval is "over that `shown`", so a test built from this text asserts the wrong record. Fix: limit "as in the first" to the account column, the comments, `gate_results` and the exit codes, and say that the line of `2d4f6a`'s entry is gone and its list is empty.
+
+- NEEDS-HUMAN [impl] — `docs/design/specs/review-file/v1.md:1296-1313` against `v1:211-213`: **the new offer rule leaves open whether some `unverified` creates are listed at all.** The patch makes such a row a no-create row wherever the gate now holds its booked postings back. But R1 still says that a no-create row is shown only on a multi-currency source, with a match candidate, or with evidence that defers an assertion, and 0005 §7 says the same. Failing case: C252's second variant without `2d4f6a`. `0b1c2d`, booked to `Aktiva:Bank:Tagesgeld`, has no candidate, and the account becomes a EUR and GBP source. By R1 the row is not in the review. By "`review-file` MUST show such a row as its booked postings make it" it is. C252 (`v1:2954`) cannot tell the two readings apart, because `2d4f6a`'s entry gives the row a match candidate. Fix: say which rule wins (probably that an `unverified` row is listed whatever its offer), and put a row without a candidate in C252.
+
+- NEEDS-HUMAN [human] — `docs/design/specs/review-file/v1.md:1309-1313` and question 66 (`v1:3340`): **the offer rule departs from 0005 §7, and the question that asks for confirmation does not say so.** Under §7 "Only a **rule that decides the row** ... can put a row out of scope through its postings"; a kNN, LLM or propose-only result is queued as "possible FX leg" and keeps an offer that allows `s`. The patch gives an `unverified` create a no-create offer "whatever method once proposed them". `a` is refused either way, but `s` is not the same: on a single-currency source `no_create` makes `s` abort the whole file (R6), while 0005 §10.3 and the decide table make `s` on an `unverified` row a no-op (C13, C46). So a kNN-proposed create that was booked and is later held back by the gate turns a harmless `s` into exit 5 for every row of the file. The brief asked only for the destination and the gate results. Please confirm the choice, or have the offer follow §7. Question 66 should name the departure either way.
+
+## Attempted and not refuted
+
+- **Red to green.** The three markers named in the brief ("L4 is revised with it", "must be answered before D3", "does not have the exception yet") are each in the base `v1` and absent after the patch; `rec`'s "is to be revised" likewise. I searched with line breaks joined. This shows only that the text changed, not that the new rules are right. C4-verify's exit 77 is the outcome the brief expects for a docs-only patch.
+- **Gate.** I did not re-run `nox -s gate`. `gate-logs/C4-ci.log` shows all sessions passing. I re-ran `docs_links.py` alone: 273 links, 0 broken.
+- **L4 against recovery R6.** C195 and C196 give the outcomes the brief lists, and L4 refers to R6's table without copying it. The added rule for an identity that no longer resolves (C251) closes the hole found in iteration 1.
+- **Order of the checks.** The seven steps match the brief. C249 and C250 follow from them and from R13, and step 6 now separates exit 5 from exit 3, as iteration 2 asked.
+- **"As built" statements.** Questions 41, 43, 58 and 62 to 65, and R12's list of comments the command writes, agree with `src/autobook/pipeline/decide.py:311`, `:385`, `:1005-1015`, `src/autobook/pipeline/review_file.py:804`, `:1098`, `:1399`, `src/autobook/staging.py:1649` and `src/autobook/cli.py:674-735`.
+- **Numbering.** C248 to C252 and questions 62 to 66 were unused in the base `v1`; questions 44 to 49 are withdrawn and not reused.
+
+<!-- pdca:leaf-complete -->

@@ -1,0 +1,13 @@
+{
+  "mode": "stacked-pr",
+  "branch": "enhancement/297-correlator-pair-staged-transfers",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/312",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-24",
+  "id_pending": false,
+  "patch_digest": "10d3f3002c993a12d4d664aba2a9d1a6c0ba81cbe6cd23bd703b3db497f49151",
+  "cut_from": "a456d54d35483e1a973a91292ec49e8a7bcaedef",
+  "stacks_on": []
+}

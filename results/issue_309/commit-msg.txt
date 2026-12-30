@@ -1,0 +1,17 @@
+docs(review-file): keep a judgement when its own entry is lost
+
+You can tell Autobook that certain ledger entries are unrelated to a bank
+line. While that line is unverified, saving a review file unchanged must not
+take this back. The specification promised so, but only while the line's own
+entry could still be found in the ledger. After that entry was deleted or
+edited, the untouched file ended the judgement, and it was gone when the
+entry came back.
+
+The protection now rests on what the review recorded, so it no longer depends
+on the ledger. This also means that clearing a `u` mark on the own entry's
+line withdraws nothing while the bank line stays unverified, also after the
+entry is lost. Other lines behave as before, and so does the refusal of `u`.
+
+Specification only; no code changes.
+
+Fixes #309

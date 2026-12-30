@@ -1,0 +1,13 @@
+{
+  "kind": "conflict",
+  "row": "same-wave conflict: issue_215's change conflicts with issue_196's, accepted in its own wave, in docs/design/specs/review-file/v1.md \u2014 not accepted, so it is not published. Either declare `Conflicts with: 196` in its brief and iterate-plan it (`pdca signoff 215 --iterate-plan`, or in its sign-off session): the next `pdca flow` run re-plans it, so start that run once issue_196's change is on your base; or tick this row and accept it again to publish it anyway, and the fold holds one of them out of its line",
+  "why": "same-wave conflict: its change conflicts with issue_196's, accepted in wave 0, in docs/design/specs/review-file/v1.md",
+  "step": "declare `Conflicts with: 196` in issue_215's brief and iterate-plan it (`pdca signoff 215 --iterate-plan`, or in its sign-off session): the next `pdca flow` run re-plans it, so start that run once issue_196's change is on your base; or tick its \u00a76 row and accept it again to publish it anyway",
+  "partners": [
+    "issue_196"
+  ],
+  "files": [
+    "docs/design/specs/review-file/v1.md"
+  ],
+  "offered": 1
+}

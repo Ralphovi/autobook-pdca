@@ -1,0 +1,8 @@
+{
+ "items": [
+  "T5 Judgment — Decide whether users may approve proposals before #232 lands and state that decision in the PR body. An already-booked line can be offered as a create, and both sides of a transfer can be approved and carry those approvals forward (`.oss-scanner/threat_model.md:609`, `src/autobook/staging.py:837`).",
+  "**High on the threat model's scale (a transfer from both statements, a row booked twice), latent until the writer (#38) exists.** `src/autobook/pipeline/disposition.py:200` (engine called with no search or pairing) and `src/autobook/pipeline/disposition.py:163` (index input). No attacker is needed; ordinary statement lines do it. The brief already asks for sign-off on this gap, and the patch's threat model documents it. Two facts for that decision:",
+  "T5 Judgment — Confirm prior art by affected file path against merged history and closed or rejected work — the target contains one base snapshot and the brief records a caller/stub check and a no-open-PR check, leaving earlier implementations or rejections unverified (`brief.md:41`, `src/autobook/pipeline/disposition.py:138`).",
+  "T5 Judgment — Decide whether to ship before #232 supplies matching and transfer screening. I confirmed that an already-booked line and both transfer legs could be approved and stayed approved after rerunning `propose`. Confirm merged and closed or rejected prior art by affected path, since the bundle has only the base snapshot (`.oss-scanner/threat_model.md:612`, `brief.md:41`, `brief.md:90`)."
+ ]
+}

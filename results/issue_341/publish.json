@@ -1,0 +1,13 @@
+{
+  "mode": "stacked-pr",
+  "branch": "enhancement/341-review-file-spec-open-rules",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/345",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-26",
+  "id_pending": false,
+  "patch_digest": "b02dc3b9242aa4648f3fbe1fded7745e8a199fa7a9129773dbbe54c093afe676",
+  "cut_from": "359bf05a77aa992394185a2a509ac3816e6e23ba",
+  "stacks_on": []
+}

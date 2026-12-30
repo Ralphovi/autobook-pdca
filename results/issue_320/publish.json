@@ -1,0 +1,13 @@
+{
+  "mode": "stacked-pr",
+  "branch": "enhancement/320-propose-searches-and-correlates",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/327",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-26",
+  "id_pending": false,
+  "patch_digest": "3b53fd5a679005adc3364a07a2ecc03493452ab04fce62d1ca767c7dbb455157",
+  "cut_from": "8a1972c57957ad9873a9db628edf46c64e6e1988",
+  "stacks_on": []
+}

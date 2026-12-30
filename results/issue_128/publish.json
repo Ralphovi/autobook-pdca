@@ -1,0 +1,13 @@
+{
+  "mode": "stacked-pr",
+  "branch": "enhancement/128-fx-leg-gate-at-proposal-and-decide",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/329",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-26",
+  "id_pending": false,
+  "patch_digest": "3889731342aad7c56e579645139ce42f04a87225b48b8674af267638e2f01f69",
+  "cut_from": "35f2f3cec9013479004cc98ca5b040472d5921cb",
+  "stacks_on": []
+}

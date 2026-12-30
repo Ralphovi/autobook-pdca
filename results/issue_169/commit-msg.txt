@@ -1,0 +1,19 @@
+docs: make booking diagrams and apply steps agree with proposal 0005
+
+Someone building from the architecture diagrams would have got three things
+wrong. The read-back after writing would have refused a match the user chose
+by hand whenever other candidates remained. Transfer pairing looked as if it
+ran before classification and the FX-leg gate. The apply text did not say
+that reading the ledger hands anything back, and could be read as recording
+decisions before the ledger had been read.
+
+The sequence diagram now states the read-back conditions for chosen matches,
+unique entry identity and trade-screen rows. The container diagram draws the
+FX-leg gate and the transfer pairing after the classifier, with their ledger
+inputs. The runtime view gives the order of apply up to the recording of
+decisions, what the ledger package returns, and that a failed check can
+refuse the whole file or only hold back single rows.
+
+Design documentation only; no code changes.
+
+Fixes #169

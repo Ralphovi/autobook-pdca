@@ -1,0 +1,13 @@
+{
+  "mode": "stacked-pr",
+  "branch": "enhancement/317-propose-again-with-typed-account",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/332",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-26",
+  "id_pending": false,
+  "patch_digest": "c173a7365e9c320eb48a7e22a89508b73d82774ffcae33b1cc90aefda03fd14c",
+  "cut_from": "d9491b5d0ec768d94fa525a40cd131cbb6537cc6",
+  "stacks_on": []
+}

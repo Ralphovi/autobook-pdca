@@ -1,0 +1,7 @@
+- Do stopped correctly: the patch is empty because the spec still needs a rule change and rulings that Do may not make. Rebuilding on the same brief stops again.
+- File an issue for the revision of review-file v1 rule L4, cases C195 and C196 and question 52 to match recovery R6, and for the definition of R4's "stored destination" (an `unverified` create is shown with its booked destination). Add its ID to Depends on.
+- Get rulings on questions 38, 39, 40, 44 to 49, 57 (double-booking gaps), 61 and the order of `decide`'s checks, in that issue or a separate one, before Do.
+- Add #38 to Depends on: freeze only after the ledger writer has tested the contract and settled question 61.
+- Split the conformance audit (criterion 7) into its own slice, before the freeze.
+- Refresh the brief against the current text (line numbers, question list, counts), and sort questions 56 to 61.
+- Do not rebuild for C4-verify exit 77: it is expected for a docs-only change.

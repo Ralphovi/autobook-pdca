@@ -1,0 +1,23 @@
+Issue #197 would resolve the review-file v1 specification’s remaining decisions and make it stable.
+
+| Item | Verdict | Basis |
+|------|---------|-------|
+| C1 Spec | NEEDS-HUMAN | Settle questions 38–40, the document hint and `decide` check precedence before ratification — these rulings affect account identity, acceptance of unchanged files, privacy and exit status (`docs/design/specs/review-file/v1.md:3161`, `docs/design/specs/review-file/v1.md:3168`, `docs/design/specs/review-file/v1.md:3465`). |
+| C2 Reproduction (red pre-fix) | PASS | The freeze criteria reproduce on the integrated base `b78e296` with draft/unstable front matter, 11 lines containing `to confirm` and 15 links into the draft proposal (`docs/design/specs/review-file/v1.md:4`, `docs/design/specs/review-file/v1.md:2930`, `docs/design/specs/review-file/v1.md:3479`). |
+| C3 Change | N/A | The bundle’s `patch.diff` is zero bytes and the target has no tracked changes, so there is no candidate to compare with the brief (`gate-logs/C4-verify.log:10`). |
+| C4 Verification (red→green) | NEEDS-HUMAN | Require a candidate that satisfies the documentation criteria before sign-off — the verifier exited 77 before seeing a patch, so the baseline gate pass cannot establish the red-to-green transition (`gate-logs/C4-verify.log:7`, `gate-logs/C4-verify.log:10`, `gate-logs/C4-ci.log:177`). |
+| C5 Causal adequacy | NEEDS-HUMAN | Assign the L4 revision to a prerequisite issue before the freeze — current L4 refuses `u` for entries recovery R6 rules out of the footprint, and question 52 still calls for that revision (`docs/design/specs/review-file/v1.md:902`, `docs/design/specs/review-file/v1.md:3239`, `docs/design/specs/recovery/v1.md:2068`). |
+| T1 Structure | N/A | The empty bundle contains no document structure or moved references to review (`gate-logs/C4-verify.log:10`). |
+| T2 Shape | N/A | There is no patch surface to assess, and the threat-model scanner took its no-patch branch (`gate-logs/T2-threat-model.log:10`). |
+| T3 Runtime | N/A | The brief scopes the work to documentation and the test-environment gate took its no-patch branch (`brief.md:42`, `gate-logs/C4-testenv-collect.log:10`). |
+| T4 Contribution | N/A | There are no publish artifacts in the review input, and the contribution gate exited with no captured assertions about their contents (`gate-logs/T4-contribution.log:7`). |
+| T5 Judgment | NEEDS-HUMAN | Decide whether the prior-art coverage is sufficient for the first freeze — local history found no earlier ratification, and closed or rejected tracker work could record rulings the frozen spec must preserve (`brief.md:47`, `docs/design/specs/README.md:18`). |
+| Validation — fitness-to-purpose | NEEDS-HUMAN | Decide whether to freeze before writer, `unverified` row, `u` and document-hint coverage is complete, and whether to bind v1 to one draft of 0005 — later normative corrections would require a new version (`brief.md:28`, `brief.md:32`, `brief.md:53`, `docs/design/adr/0004-proposal-and-spec-process.md:61`). |
+
+The target’s #321 and #322 integrations changed the recovery specification and its index. The review-file prerequisite is still outstanding. G1 is withdrawn, and question 52 still anticipates the L4 revision. C195 and C196 retain the old outcomes. #303 removed the C220 row, and a cross-reference remains. The base has 232 distinct conformance case IDs. The case-to-test audit and pinned-link checks remain outstanding in this review. (`docs/design/specs/review-file/v1.md:926`, `docs/design/specs/review-file/v1.md:2828`, `docs/design/specs/review-file/v1.md:2829`, `docs/design/specs/review-file/v1.md:2233`, `docs/design/specs/review-file/v1.md:3246`.)
+
+The prior-art search covered review-file v1, the specs index, architecture chapters 5 and 9, and the design index in both `origin/main` and all locally visible refs. No commit in the local specification history introduced `status: stable`. The supplied record covers open PRs and leaves the closed or rejected tracker search unconfirmed.
+
+I reran `nox -s gate` on a scratch export of the integrated base using cached wheels. Formatting, lint, types, licences, docs and spelling passed. The docs scanner checked 270 relative links with zero broken. The test session recorded 4,558 passes and 118 Paperless failures or setup errors. The sandbox denied AF_INET socket creation, which I reproduced directly; the affected tests open loopback sockets. The frozen gate recorded 4,676 passes on the base. This discrepancy is a reviewer-host limitation. (`tests/test_paperless.py:116`, `tests/test_paperless.py:788`, `gate-logs/C4-ci.log:147`, `gate-logs/C4-ci.log:173`.)
+
+<!-- pdca:leaf-complete -->

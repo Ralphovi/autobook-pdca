@@ -1,0 +1,10 @@
+{
+ "items": [
+  "T5 Judgment — Confirm prior art by affected file path before sign-off. The target has one snapshot and no remote, and the brief records a source inspection and an open-PR check, leaving merged and closed or rejected work unverified. `brief.md:43`",
+  "**A `pad` can hide a change to the reconciled period, and the screen then leaves out an unmatched first side.** `_with_loaded` sums the loader's padding into `loaded_balance_cents` (`src/autobook/book/reader.py:1344`, `:1355`), and `_unchanged` relies on that balance to notice an added entry (`src/autobook/pipeline/correlator.py:283`).",
+  "**High once wired (a transfer booked from both statements)**, `src/autobook/book/reader.py:1344` and `src/autobook/pipeline/correlator.py:282`: **a `pad` hides a change to the reconciled period.**",
+  "T5 Judgment — Confirm prior art by affected file path in merged history and closed or rejected work — the available history is one synthetic base commit and the brief records an open-PR check, leaving earlier decisions about these files unverified. `brief.md:43`",
+  "`src/autobook/pipeline/correlator.py:271` (`_unchanged`), with `src/autobook/book/reader.py:1350`: a reconciled period that has changed can still pass as unchanged, and the screen then hides a transfer nobody has accounted for. I ran two cases on the patched code. Both gave `(None, [])`, so the +98.00 line of B stays create-eligible.",
+  "T5 Judgment — Confirm whether merged or closed/rejected work on the affected paths changes the disposition — the path-scoped log contains only the supplied synthetic base, and the brief records an open-PR check (`brief.md:43`)."
+ ]
+}

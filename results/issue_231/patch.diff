@@ -1,0 +1,196 @@
+diff --git a/.oss-scanner/threat_model.md b/.oss-scanner/threat_model.md
+index 43756e9..eb69161 100644
+--- a/.oss-scanner/threat_model.md
++++ b/.oss-scanner/threat_model.md
+@@ -719,6 +719,9 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+   short with an ellipsis, and `review-file` refuses (exit 2, nothing recorded) a review
+   whose file would be over the parser's limits, so it writes no file its own parser
+   refuses.
++  Only a description is cut or marked as cut: a line without one, every posting line
++  included, ends with its account, since the parser would read the ellipsis as one more
++  column.
+   Saving the file approves every row marked `a` in it. `autobook decide --from FILE
+   [--check]` reads it back (built): a strict parser that is a pure function of the file's
+   bytes and typed facts (the review record, the listed rows' staging columns, the chart of
+diff --git a/docs/design/architecture/05-building-block-view.md b/docs/design/architecture/05-building-block-view.md
+index 8d8c15b..966b268 100644
+--- a/docs/design/architecture/05-building-block-view.md
++++ b/docs/design/architecture/05-building-block-view.md
+@@ -1827,7 +1827,7 @@ The format is proposal 0005 §12's; every rule of its bytes and lines is the
+ header (R8), row IDs (R9), columns and layout (R10), echoed text (R11), the comment lines
+ (R12) and errors (R13). The limits are `MAX_FILE_BYTES` and `MAX_LINE_BYTES` in
+ `pipeline/review_file.py`, which the parser reads. Where the code differs from it, or does
+-what it leaves undecided, its *Open questions* say so (37 to 43), but for two things.
++what it leaves undecided, its *Open questions* say so (38 to 43), but for two things.
+ The renderer takes numbers only for the document hint, and D3 (#41) brings it to the form
+ that R12 gives. And the comment on a matched row, written after the `queued:` line's place,
+ is not one the specification lists: it is interim until #299 shows the candidate line.
+diff --git a/docs/design/specs/review-file/v1.md b/docs/design/specs/review-file/v1.md
+index 40ce625..26fa5ac 100644
+--- a/docs/design/specs/review-file/v1.md
++++ b/docs/design/specs/review-file/v1.md
+@@ -1385,7 +1385,7 @@ The 4096 bytes are what the cut aims at, not a limit. Where the columns leave
+ no room for any of the description, `review-file` MUST write `…` alone in its
+ place, also where the line is then longer than 4096 bytes: only the limits
+ above bound it. Only a description is cut: never a column, never a posting
+-line and never a comment (*Open questions*, question 37).
++line and never a comment.
+ 
+ **A file over a limit.** Where the file would still be over either limit,
+ `review-file` MUST write nothing, record nothing and exit 2.
+@@ -1888,7 +1888,7 @@ example E4 (C13 uses E6). Within these, C178 and C181 to C186 are withdrawn
+ (0005 [§8.2][s82]) and their IDs are not reused. C220's first file has no
+ required outcome, since the recovery specification settles it (G1). Outside
+ these ranges, C12, C15 and C61 are withdrawn (0005 [§8.2][s82]) and their IDs
+-are not reused. The cases of the base grammar, R7 to R13, are C300 to C346, with
++are not reused. The cases of the base grammar, R7 to R13, are C300 to C347, with
+ the example E7; they belong to [#32][i32] and [#194][i194] as the others do.
+ Within these, C343 is withdrawn (0005 [§8.2][s82]) and its ID is not reused.
+ The case of the document hint applies from D3 ([#41][i41]) on.
+@@ -2562,6 +2562,7 @@ Line 1 holds the ID of the review record. The amount column is as wide as
+ | C344 | R11 | a recognised trade line, saved as written; and with another account the loaded ledger has, or `(none)`, typed over its clearing account, at each of `a`, `?`, `s` and `x` | accepted, undecided; then exit 5 each time, at its row line: the account is fixed |
+ | C345 | R10 | E7 with the account and the description of `KHPV4Y` deleted; and with its account alone deleted | exit 5 both times, at the line of `KHPV4Y`: the line ends before its account; the ledger has no account `MUSTERMARKT`. What holds where the description's first word is an account of the ledger is open, and no case covers it (*Open questions*, question 42) |
+ | C346 | R11 | E7 saved as written, where the loaded ledger closed `Aktiva:Bank:Girokonto` on 2026-08-31; and where its `open` of that account names no currency | accepted both times, and each row marked `a` is queued: `pending`, with no approval |
++| C347 | R7 | what `review-file` writes for a row with a split a rule proposed, one part to an account 4200 characters long, in one byte each, that the loaded ledger has; and that file saved as written, and with `a` on the row. What it writes for a row whose destination is that account and whose name is empty, or white space only. *(renderer)* A candidate line shown as `(split)`, with a posting to that account; and that file saved as written. *(renderer)* A candidate line to that account whose narration is empty, or white space only | the posting line of that part holds its ID, `>`, the amount and the whole account, and no `…` after them, although it is longer than 4096 bytes: accepted; with `a`, `approved` with the proposed split. The row line without a name ends with the account, with no `…` and no white space after it. The candidate's posting line is written as the split's is: accepted, the row undecided. The candidate line without a narration ends as that row line does |
+ 
+ ## Open questions
+ 
+@@ -2848,15 +2849,13 @@ For `unverified` rows, also chosen for v1, to confirm:
+     specification settles the commit set of a joint resolution and the
+     footprints a hard hold covers, and G1 is revised with it.
+ 
+-Not decided, or not yet as specified. Questions 37 to 43 record what the code
++Not decided, or not yet as specified. Questions 38 to 43 record what the code
+ does today where a requirement does not say it, or where another document says
+ otherwise. Questions 44 to 49 must be answered before D3 ([#41][i41])
+ builds the document hint (R12). v1 chooses no answer:
+ 
+-37. R7: `review-file` as built also adds `…` to a line over 4096 bytes that has
+-    no description. On a posting line the parser then finds a column too many
+-    and refuses the file `review-file` wrote, unchanged. R7 says that only a
+-    description is cut; [#231][i231] brings the renderer to it.
++37. Withdrawn ([#231][i231] brought the renderer to R7); the number is not
++    reused.
+ 38. R11: where the user changes the amount or the number of a proposed split's
+     parts, the parser reads the account of every part as text, one left as
+     written included. The threat model says without exception that a column
+diff --git a/src/autobook/pipeline/review_file.py b/src/autobook/pipeline/review_file.py
+index 6993715..55910cc 100644
+--- a/src/autobook/pipeline/review_file.py
++++ b/src/autobook/pipeline/review_file.py
+@@ -655,10 +655,12 @@ def _fitted(columns: str, text: str) -> str:
+     """The line of ``columns`` and the description ``text``, the description cut short
+     with an ellipsis where the line would be longer than ``_WRITTEN_LINE_BYTES``. The
+     description is echoed text, which the parser never reads; ``columns`` ends with the
+-    two spaces that keep the ellipsis out of the account column. Columns too long by
++    two spaces that keep the ellipsis out of the account column. Where there is no
++    description, or one of white space only, as on every posting line, nothing is cut
++    and there is no ellipsis: the parser would read it as a column. Columns too long by
+     themselves are :func:`write_review_file`'s to refuse."""
+     line = f"{columns}{text}".rstrip()
+-    if len(line.encode()) <= _WRITTEN_LINE_BYTES:
++    if not text.strip() or len(line.encode()) <= _WRITTEN_LINE_BYTES:
+         return line
+     room = max(_WRITTEN_LINE_BYTES - len(columns.encode()) - len(_ELLIPSIS.encode()), 0)
+     kept = text.encode()[:room].decode("utf-8", "ignore").rstrip()
+diff --git a/tests/test_decide.py b/tests/test_decide.py
+index c053812..7d39ded 100644
+--- a/tests/test_decide.py
++++ b/tests/test_decide.py
+@@ -1625,6 +1625,96 @@ def test_a_long_description_round_trips(world: World, name: str) -> None:
+     )
+ 
+ 
++def _long_account(world: World) -> str:
++    """Open in the ledger an expense account that alone takes a line over the 4096 bytes
++    a description is cut to."""
++    account = "Expenses:" + "L" * (4200 - len("Expenses:"))
++    with (world.root / "ledger.beancount").open("a", encoding="utf-8") as ledger:
++        ledger.write(f"2020-01-01 open {account}\n")
++    return account
++
++
++def test_a_split_to_a_very_long_account_round_trips(world: World) -> None:
++    """A posting line has no description, so nothing of it is cut and nothing marks it:
++    `decide` reads the proposed split `review-file` wrote."""
++    account = _long_account(world)
++    splits = json.dumps(
++        [
++            {"account": account.split(":"), "amount_cents": 1250},
++            {"account": HOUSEHOLD.split(":"), "amount_cents": 7650},
++        ]
++    )
++    proposal = world.stage(
++        amount=-8900,
++        disposition="create_split",
++        proposed_splits=splits,
++        method="rule",
++        rule_id="insurance",
++    )
++    text = world.review()
++    row_id = _id(text, proposal)
++    lines = text.split("\n")
++    posting = lines[_number(text, f"{row_id}.1") - 1]
++    assert posting.split() == [f"{row_id}.1", ">", "12,50", "EUR", account]
++    assert posting.endswith(account)
++    assert len(posting.encode()) > 8192 // 2
++    # The row line does have a description, and no room for it: `…` stands in its place.
++    assert lines[_number(text, row_id) - 1].endswith("  …")
++
++    assert world.decide(text) == (0, "")
++    assert world.decide(_edit(text, row_id, status="a")) == (0, "")
++    row = world.row(proposal)
++    assert row["status"] == "approved"
++    staging = importlib.import_module("autobook.staging")
++    assert staging.load_splits(row["approved_splits"]) == staging.load_splits(splits)
++
++
++def test_a_candidates_long_posting_line_is_not_marked_as_cut(world: World) -> None:
++    account = _long_account(world)
++    proposal = world.stage(proposed_account=FOOD)
++    posting = _rf().Posting
++    candidate = _candidate(
++        "ab",
++        amount=None,
++        currency=None,
++        account=None,
++        postings=(posting(CHECKING, -4290, "EUR"), posting(account, 4290, "EUR")),
++    )
++    text = world.record(_typed_row(proposal, candidates=(candidate,)))
++    line_id = f"{_line_id(_id(text, proposal), candidate)}.1"
++    line = text.split("\n")[_number(text, line_id) - 1]
++    assert line.split() == [line_id, ">", "42,90", "EUR", account]
++    assert line.endswith(account)
++    assert len(line.encode()) > 8192 // 2
++
++    decisions = _parse(world, text, _facts(world, text, _coa(account)))
++    assert decisions[proposal].kind == "keep"
++
++
++@pytest.mark.parametrize(
++    "blank", ["", "   ", "\u00a0\u3000"], ids=["empty", "spaces", "other white space"]
++)
++def test_a_long_line_without_a_description_is_not_marked_as_cut(
++    world: World, blank: str
++) -> None:
++    """A row line as `review-file` writes it, and a candidate line as the renderer does:
++    where there is no description, the line ends with its account."""
++    account = _long_account(world)
++    proposal = world.stage(name=blank, proposed_account=account)
++    written = world.review()
++    candidate = _candidate("ab", account=account, narration=blank)
++    rendered = world.record(
++        _typed_row(proposal, description=blank, destination=account, candidates=(candidate,))
++    )
++    for text, line_id in (
++        (written, _id(written, proposal)),
++        (rendered, _line_id(_id(rendered, proposal), candidate)),
++    ):
++        line = text.split("\n")[_number(text, line_id) - 1]
++        assert len(line.encode()) > 8192 // 2
++        assert line.endswith(account), line[-8:]
++
++
+ def test_a_review_too_large_to_read_back_is_not_written(world: World) -> None:
+     """Nor a file over the parser's size limit: `review-file` refuses, records nothing."""
+     staging = importlib.import_module("autobook.staging")

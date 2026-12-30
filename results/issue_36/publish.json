@@ -1,0 +1,13 @@
+{
+  "mode": "stacked-pr",
+  "branch": "enhancement/36-match-existing-search-and-claims",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/311",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-24",
+  "id_pending": false,
+  "patch_digest": "a4acce980be56ee56366739482022ec7649c844e115063bf95a7e59aab66e597",
+  "cut_from": "26fc24073eb989b9e4691fb74e26e299be0f6c13",
+  "stacks_on": []
+}

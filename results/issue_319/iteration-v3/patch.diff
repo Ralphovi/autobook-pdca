@@ -1,0 +1,2207 @@
+diff --git a/.oss-scanner/threat_model.md b/.oss-scanner/threat_model.md
+index b5eeca0..43b70b2 100644
+--- a/.oss-scanner/threat_model.md
++++ b/.oss-scanner/threat_model.md
+@@ -54,7 +54,9 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+     against each rule, which `decide` writes in the transaction of the decision (version
+     4). Of the section 11 tables only `statements`, `statement_lines`, `proposals` and
+     `correction_holds` are written, by admission (a proposal is staged `pending`, with the
+-    line's facts and an `AB-` ULID); `reviews`, by `review-file`; and the decision columns
++    line's facts and an `AB-` ULID), and a pending proposal's classification columns by
++    `propose` (*Classification*, below); `reviews`, by `review-file`; and the decision
++    columns
+     of `proposals` (`status`, `approved_account`, `approved_splits`, `human_correction`,
+     `revision`, `matched_entry`, `match_source`, `applied_entry`), by `decide` (#194,
+     *Review file*, below); the others are empty. An older store (version 1 to 4) is
+@@ -83,8 +85,9 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+     tables exist, and nothing writes them.
+   - Built under `pipeline/`: the **normaliser** (`normaliser`), and the OFX parser
+     (`statement_source`) and `admission`, which `autobook propose` runs (*Statement
+-    admission*, below). Nothing runs the normaliser on admitted lines yet.
+-  - `disposition`, `batch_gate` and `model_adapter` under `pipeline/` are stubs. Of
++    admission*, below). `propose` runs the normaliser on the pending rows and, where the
++    kNN thresholds are set, on the corpus and the corrected rows.
++  - `batch_gate` and `model_adapter` under `pipeline/` are stubs. Of
+     `correlator`, the `match_existing` search, the transfer pairing and the screen of
+     creates against booked entries are built (*Correlation pass*, below).
+ - **paperless-ngx client** (`pipeline/paperless`, built; its one caller is the linkage
+@@ -584,8 +587,32 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+   date, allowing its currency, and not under the Equity root. Built: the kNN tier
+   (`pipeline/classifier`, `KnnIndex`), and the rules file with the rule engine
+   (`pipeline/rules`: creditor-ID, memo-pattern and trade rules, the ambiguity flag, and
+-  the order above with a kNN result). Nothing calls the engine from a command yet.
+-  Document-keyed rules, the LLM tail and rule packs are designed only.
++  the order above with a kNN result), and `autobook propose` calls both
++  (`pipeline/disposition`). Document-keyed rules, the LLM tail and rule packs are designed
++  only.
++  - What `propose` writes: for each `pending` row but one with a `chosen` or `rebound`
++    match, `disposition` (`create`, `create_split` or `queue`), `queue_reason`,
++    `proposed_account`, `proposed_splits`, `method`, `rule_id`, `confidence` and the two
++    versions, in the transaction of the admission. It writes no decision column, no other
++    row and nothing to the ledger. A change of `disposition`, `queue_reason`,
++    `proposed_account`, `proposed_splits`, `method` or `rule_id` raises the row's
++    `revision`, so a review written before it cannot approve the row. A change of
++    `confidence` alone, which a review shows too, does not: a review with the older
++    confidence can still approve the same proposal. A queue reason is fixed text, or the
++    engine's code with rule IDs, never a memo, name, account or amount.
++  - It reads the `[knn]` thresholds, the rules file and the normaliser profiles before it
++    opens the staging store and before the ledger loads. One that is not accepted ends the
++    call with exit 2 and the store untouched (an older one is not upgraded, a missing one
++    is not made); a refused profile is not quoted. The index holds the `corpus` of the loaded
++    ledger and the rows of staging review corrected.
++  - It queues, whatever was decided, a row of a source account that is not configured or
++    has more than one currency, and one that posts into a source account whose currencies
++    are not exactly the line's (the currencies of the configuration and of every admitted
++    statement). These are not the FX-leg gate (#128).
++  - Limits: no ledger search, pairing or screen runs yet (#232), so a line the ledger
++    already holds, and either side of a transfer between own accounts, can be proposed as a
++    `create`. Every row is still `?`, and nothing writes to a ledger (#38), but a row the
++    user approves meanwhile stays approved.
+   - The rules file is TOML in `$XDG_CONFIG_HOME`. It is refused before it is parsed
+     unless it is a regular file of the user with no group or other permission, checked
+     and read through one descriptor. Any fault refuses the whole file, and no error
+diff --git a/docs/design/architecture/05-building-block-view.md b/docs/design/architecture/05-building-block-view.md
+index 5fe19ad..2324a2c 100644
+--- a/docs/design/architecture/05-building-block-view.md
++++ b/docs/design/architecture/05-building-block-view.md
+@@ -1198,8 +1198,8 @@ builder reports conflicts between any two tiers on historical rows.
+   `classify(row, rules, coa, *, knn=None, clearing_accounts=None,
+   not_auto=frozenset())` decides one row, and
+   `conflict_report(rows, rules, *, clearing_accounts=None, knn=None)` counts
+-  disagreements on history. Nothing writes the file yet, and `autobook propose` does not call
+-  the engine yet.
++  disagreements on history. `autobook rules accept` appends to the file, and `autobook
++  propose` calls the engine for the pending rows (*Disposition*, *As built*).
+   - *File.* TOML, `$XDG_CONFIG_HOME/autobook/rules.toml`
+     (`~/.config/autobook/rules.toml` without it). It must be a regular file of
+     the user with no permission for group or others; anything else is refused
+@@ -1476,6 +1476,54 @@ statement cannot complete until the user corrects the ledger. After
+ completion, an edit is the user's, and `autobook status` reports that the
+ reconciled period changed (proposal 0005 §8.2).
+ 
++**As built (#319).** `pipeline/disposition.py` classifies the pending rows, and
++`autobook propose` runs it on every call, after admission, in the same transaction and on
++the same ledger load: every `pending` row, of this call's statements or an earlier one's,
++but a row whose `match_source` is `chosen` or `rebound`. No other row is touched, and no
++decision column (`approved_account`, `approved_splits`, `human_correction`) is written.
++
++- **Inputs, read before the staging store is opened and the ledger loads.** The rules file
++  at its default path (none there means no rules) and the normaliser profiles. One that is
++  there and is not accepted is exit 2, with the store untouched: an older one is not
++  upgraded, and a missing one is not made. A refused rules file is told in the
++  engine's own words, which quote no pattern, account or amount; for a refused profile
++  the normaliser's words, which can quote paths and patterns, are not passed on.
++- **The cascade.** Each row goes through `rules.classify` with its kNN result and, as
++  `not_auto`, the stale rules of the store (`rule_staleness.stale_from`). The kNN index is
++  built only where the configuration sets `[knn]` (ch.8 section 8.8), from the `corpus`
++  and `decide.corrected_rows`, under one normaliser version; a row is queried as of its
++  own post date. One destination gives `create`; a split rule gives `create_split`, with
++  the destination postings, not the source posting, in `proposed_splits`. A queued result
++  gives `queue`, its `queue_reason` the engine's code, followed where rules are involved
++  by `: ` and their IDs (`rules-disagree: a, b`). `confidence` is the kNN's vote share,
++  and NULL for a rule. `pre_markable` has no column, so the stale set takes effect once
++  pre-marking is built (#46).
++- **Holds** replace the disposition and the reason and keep the proposal. The first that
++  applies counts. (1) The source account is not configured, though staging holds admitted
++  statements for it: "the source account is not configured". A proposal such a row already
++  has is left as it is, since the ledger is read for the configured sources only. (2) The
++  source account has more than one currency: "the source account has more than one
++  currency", a trade line included. (3) A trade line is queued by the engine,
++  `no-clearing-account`, as no clearing account can be configured before #127. (4) A row
++  the engine decided posts into another source account, configured or known from staging,
++  whose currencies are not exactly the line's: "account has more than one currency", or,
++  for one other currency, "account has another currency". An account's currencies are the
++  union of its configured list and every currency staging holds for it from admitted
++  statements (declared, balance and line currencies; proposal 0005 §7). These are not the
++  FX-leg gate, which makes such rows `out_of_scope` (#128).
++- **Revisions.** A change of `disposition`, `queue_reason`, `proposed_account`,
++  `proposed_splits`, `method` or `rule_id`, NULL included, raises the row's `revision`, so
++  a review written before it cannot approve the row. A change of `confidence` or of a
++  version alone is written without one. A run with nothing changed changes no proposal.
++- **Versions.** `normaliser_version` is `Normaliser.version`. `classifier_version` is
++  `<n>-<12 hex digits>`: `n` is `CLASSIFIER_VERSION`, raised when the code changes what is
++  decided, and the digits are of a SHA-256 over the rules file's bytes and the kNN
++  settings, the half-life included.
++
++Not built: the ledger search, the transfer pairing and the screen (#232), so until then a
++line the ledger already holds, and either side of a transfer, can be proposed as a
++`create`; the LLM tail (#45); `out_of_scope` (#128); payment providers (#233).
++
+ ### Batch gate
+ 
+ Decides whether anything is written at all: coverage below a rolling baseline,
+@@ -1533,10 +1581,11 @@ it cannot show, with a message that quotes nothing of a row but its proposal ID,
+ has one. `version_tuple` is NULL: no version gate exists yet (#46, which must treat such a
+ review as stale).
+ 
+-Nothing writes a classification, a match or a gate result to staging yet, so **every
+-row the command shows is `?`**, with `(none)` as its account and no candidate line. The
+-renderer covers candidate lines, no-create, orphaned, rejected, trade and split rows; the
+-command cannot feed it those yet. A row dispositioned `out_of_scope`
++`propose` writes a classification to staging (*Disposition*), but nothing writes a match or
++a gate result yet, so **every row the command shows is `?`**, with its proposed account,
++`(split)` with its postings, or `(none)`, and no candidate line. The renderer covers
++candidate lines, no-create, orphaned, rejected, trade and split rows; of these the command
++can feed it split rows only. A row dispositioned `out_of_scope`
+ is not listed, although the review-file specification shows one for `m`: staging holds no
+ gate result, no kind of no-create row and no number of currencies to show it with (#128).
+ 
+@@ -1646,11 +1695,11 @@ which holds no review (exit 3). So a refusal and `--check` leave the store byte-
+   match it replaced.
+ - `proposals.proposed_splits` and `approved_splits` hold the destination postings of a
+   split, `[{"account": […], "amount_cents": 1250}, …]`, with the ledger's sign, in the
+-  row's currency. `review-file` shows a split stored in this form. Nothing writes
+-  `proposed_splits` yet.
++  row's currency. `review-file` shows a split stored in this form. `propose` writes
++  `proposed_splits` for a line a split rule decides.
+ - `decide.corrected_rows` gives the `approved` and `applied` rows whose saved destination
+   is not the proposed one as kNN index rows with provenance `corrected`. A split has no
+-  one destination and gives none. Nothing feeds an index with them yet.
++  one destination and gives none. `propose` adds them to its kNN index (*Disposition*).
+ 
+ **What `decide` does not do yet.**
+ 
+@@ -1700,8 +1749,8 @@ Built so far: the backtest, with rule mining (`autobook.pipeline.mining`, build
+ `python -m autobook.pipeline.trial backtest` and `… linkage`, section 6.6), and the rule
+ miner's candidate file with `autobook trial mine` and `autobook rules accept`, which takes
+ that file back, and the stale mined rules with their re-acceptance (#243; below).
+-`rules cluster` and `rules test`, the stale set's use by `propose` (#232) and LLM-drafted
+-candidates (#45) are not built.
++`rules cluster` and `rules test` and LLM-drafted candidates (#45) are not built. `propose`
++passes the stale set to the engine, where it takes effect once pre-marking is built (#46).
+ 
+ **Rule mining** (`mining.mine`, proposal 0004 §2 and §3 as amended by proposal 0005).
+ A library function: it reads rows and writes nothing, and it never imports `gnucash` or
+@@ -1805,8 +1854,10 @@ a refusal exits 2 with no `--out`.
+   rule with a counted correction, whether or not the rules file holds the rule, and no
+   acceptance of its flagged line lifts its suspension (below). The library function
+   `stale_rules` returns the set, for `classify(..., not_auto=…)`: the rule still decides
+-  the row, which is never pre-marked, and the rules file is not touched. No production
+-  caller passes it until `propose` does (#232).
++  the row, which is never pre-marked, and the rules file is not touched. `propose` passes
++  the set (`stale_from`, over the store it has open); it changes only what may be
++  pre-marked, which staging does not hold, so it takes effect once pre-marking is built
++  (#46).
+ - **A stale rule is offered again**, its line flagged `stale:N:C` (N its acceptance
+   count, C its correction count, the count that only grows), also where its rules-file
+   entry no longer matches the mined candidate, so that `rules accept` refuses it rather
+@@ -2281,7 +2332,8 @@ document columns (`doc_id`, `doc_match`, `doc_candidates`), which come with prop
+ linking. `proposals` has the primary key `(source_account, line_key)`, so a line cannot be
+ staged twice. `propose` writes `statements`, `statement_lines`, `proposals` (the line facts,
+ `name`, `raw_memo`, `status = pending`, `proposal_id` = `AB-` and a ULID made from the
+-standard library, `revision` 0 and `ts`; no disposition yet) and `correction_holds` (its
++standard library, `revision` 0 and `ts`; then the classification of the pending rows and
++the `revision` it raises, *Disposition*) and `correction_holds` (its
+ `hold_id` is derived from the kind, the file and the identity, so a hold raised again is the
+ same row). `review-file` writes one `reviews` row per run, and `decide` writes the decision
+ columns of the listed `proposals` (*Review file*, above), and counts in `rule_corrections`
+@@ -2566,12 +2618,15 @@ autobook propose [--config PATH] [--producer FILE STRING]… [--originals-from -
+     [--json] FILE…
+ ```
+ 
+-It reads the configuration (`$XDG_CONFIG_HOME/autobook/config.toml`, or `--config`), opens
+-the staging store (`$XDG_DATA_HOME/autobook/staging.sqlite3`), checks that the store
+-belongs to the configuration's owned file, binding one that is unbound (*One store per
+-owned file*), loads the ledger the configuration names through the reader as `export` does
+-(for the `coa`), and admits each `FILE` as *Admission and dedup* describes. It writes
+-staging only: never the ledger. It starts no editor or other program.
++It reads the configuration (`$XDG_CONFIG_HOME/autobook/config.toml`, or `--config`), the
++rules file and the normaliser profiles, opens the staging store
++(`$XDG_DATA_HOME/autobook/staging.sqlite3`), checks that the store belongs to the
++configuration's owned file, binding one that is unbound (*One store per owned file*),
++loads the ledger the configuration names through the reader as `export` does (for the
++`coa` and the `corpus`), admits each `FILE` as *Admission and dedup* describes, and
++classifies every pending row through the rules file and then kNN (*Disposition*), all in
++one transaction. It writes staging only: never the ledger. It starts no editor or other
++program.
+ 
+ - `--producer FILE STRING` attaches a producer string to the `FILE` argument of the same path
+   string, and `--originals-from -` reads the original checksums from standard input as
+@@ -2598,10 +2653,12 @@ staging only: never the ledger. It starts no editor or other program.
+ - **Exit codes:** 0 when nothing is rejected (a call whose files are all skipped included); 7
+   when any statement is rejected, the others of the call proceeding and every decision
+   committed once; 3 for a gate that refuses the run (a source's `periodless` setting that is
+-  not the one its admitted statements record); 2 for a usage, configuration or store error,
+-  a store that belongs to another owned file, and for a ledger that does not load
+-  (provisional, above). In exit 2 the store's rows are left as they were (an older store may
+-  already have been upgraded, *Staging store*). On a refused store nothing is printed on
++  not the one its admitted statements record); 2 for a usage, configuration or store error
++  (a rules file or normaliser profile that is not accepted included), a store that belongs
++  to another owned file, and for a ledger that does not load (provisional, above). In
++  exit 2 the store's rows are left as they were (an older store may already have been
++  upgraded, *Staging store*, but not where the configuration, the rules file or a profile
++  is refused). On a refused store nothing is printed on
+   standard output, with `--json` too.
+ 
+ ### `autobook export`
+diff --git a/docs/design/architecture/08-crosscutting-concepts.md b/docs/design/architecture/08-crosscutting-concepts.md
+index 1026d66..9163ece 100644
+--- a/docs/design/architecture/08-crosscutting-concepts.md
++++ b/docs/design/architecture/08-crosscutting-concepts.md
+@@ -278,6 +278,20 @@ file. Secrets are never in the configuration; they go in the Secret Service.
+ Every configuration value that can change a classification is part of the
+ version tuple.
+ 
++The **kNN thresholds** are an optional table, both keys or neither:
++
++```toml
++[knn]
++max_distance = 0.0   # placeholder, not a recommendation: 0 <= max_distance < 1
++min_margin = 1.0     # placeholder, not a recommendation: 0 < min_margin <= 1
++```
++
++Without the table `autobook propose` asks no kNN, and a line no rule decides is queued.
++There is no default and no recommended value: the numbers come from backtest evidence
++(section 8.3). One key alone, a value that is not a number or one out of range is a
++configuration error (exit 2) that names the key and not the value. A changed value changes
++the `classifier_version` a row records.
++
+ The **paperless token** is the Secret Service entry with exactly these
+ attributes:
+ 
+diff --git a/docs/design/architecture/09-build-order-and-roadmap.md b/docs/design/architecture/09-build-order-and-roadmap.md
+index 2faa0ca..46a7a3c 100644
+--- a/docs/design/architecture/09-build-order-and-roadmap.md
++++ b/docs/design/architecture/09-build-order-and-roadmap.md
+@@ -45,7 +45,7 @@ are the contracts between the ledger package and the rest (section 5.1).
+ | 3 | 2 + R1 | Corpus, rule mining, kNN, rolling-origin backtest harness. The corpus is exported from the existing ledger (proposal 0005 §14) | **The premise**: mined rules decide the head at measured held-out precision, and history is dense and consistent enough for kNN (k-nearest-neighbour) to abstain reliably on the **residual** the rules leave, measured on novel memos. No writes, no LLM (large language model). **Decision point; proposal 0004 is accepted or reworked on this result.** | partly built. Implemented, with tests: the `corpus` contract (parse and serialise), the normaliser with its profiles, the kNN index with both gates, rule mining (R1: creditor-ID and merchant-pattern candidates, held-out scoring), and the rolling-origin backtest with method `rule`, the kNN and token-Bayes results on the residual the rules leave, the token-Bayes control and the novel-stratum sweep, run as `autobook trial backtest` (or `python -m autobook.pipeline.trial backtest`); the reader that produces a corpus from a ledger (B0); and `autobook export`, which prints it (section 5.5). Not yet built: `autobook trial mine` and the candidate file (R2, #179). The tests use synthetic corpora and ledgers. The report on real history is recorded in [proposal 0004, *R1 result*](../proposals/accepted/0004-rules-first-mined-from-history.md#r1-result) (#181): mined rules decide 28.0 % of 21,310 held-out rows at 99.4 % precision, and kNN abstains reliably on the residual (97.3 % precision on 20.0 % of its novel rows, gates 0.4/0.9). **Decision: proceed**; proposal 0004 is accepted. |
+ | 4 | D0 + D2 | Paperless spikes for bills, then the linkage backtest | **The second premise**: linked bills resolve a meaningful share of the residual. Read-only. **Decision point** for D3 and D4; **proposal 0002 is accepted or revised on this report.** | done. Built, with tests on synthetic data: the read-only paperless client, the bill matcher and the linkage report (`python -m autobook.pipeline.trial linkage`), whose residual is the kNN's abstentions, not yet the full cascade's. The D0 checks and the report on real data are recorded in [proposal 0002, *D2 result*](../proposals/draft/0002-document-driven-booking-via-paperless.md#d2-result) (#182): 163 of the 13,438 rows the kNN abstains on gain a linked bill (1.2 %; 3.2 % from 2024, where bills are densest), a share bounded by how many payments in a private book have a bill. The share is small, so proposal 0002 is revised on it: **Decision: keep D3; defer D4** until there is meaningful demand for document-keyed rules. Accepting proposal 0002 is a separate step |
+ | 5 | 3 | OFX input, admission, staging, dedup | Statements become staged lines with stable keys; a bad statement is rejected whole | built, with tests on synthetic statements: the OFX parser and admission with the full balance chain (#30: #160, #161), and the staging store with dedup and the overlap rule (#31), run as `autobook propose`. Not yet built: the check of an account's first statement against the ledger's balance (proposal 0005 §5), so a first statement that disagrees with the ledger is not rejected for it; completing a statement, and admission against the bookmark that completion leaves in the ledger. The last two come with the writer (#274). Open follow-up: #173 (a changed memo format can be refused with the wrong reason) |
+-| 6 | 6 + R2 | Review file with its strict parser; rules file, rule engine and the candidate file for accepting mined rules. S1 waits for step 4 (order 7) | **The loop closes here**: real statements in, accepted rules first, proposals shown, decisions recorded. Until the writer exists, `autobook decide` records the saved review file's decisions to staging and nothing is written, so shadow mode is the default state | partly built. Built, with tests on synthetic data: the renderer and `autobook review-file` (#32); the strict parser and `autobook decide`, which refuses a file that is not private and records its decisions to staging (#33: #194, #195); the rules file, its engine and the precedence order (#42); and R2: `autobook trial mine` with the candidate file, `autobook rules accept`, and the count `decide` keeps of the corrections to rows a rule proposed, from which `trial mine` offers a corrected mined rule again (#179). Not yet built: `propose` does not run the rules and writes no classification to staging, so every row is shown as `?` without an account, and a corrected mined rule's loss of its `auto` does not take effect yet (#232). The review-file specification is still a draft (#126, made stable by #197) |
++| 6 | 6 + R2 | Review file with its strict parser; rules file, rule engine and the candidate file for accepting mined rules. S1 waits for step 4 (order 7) | **The loop closes here**: real statements in, accepted rules first, proposals shown, decisions recorded. Until the writer exists, `autobook decide` records the saved review file's decisions to staging and nothing is written, so shadow mode is the default state | partly built. Built, with tests on synthetic data: the renderer and `autobook review-file` (#32); the strict parser and `autobook decide`, which refuses a file that is not private and records its decisions to staging (#33: #194, #195); the rules file, its engine and the precedence order (#42); and R2: `autobook trial mine` with the candidate file, `autobook rules accept`, and the count `decide` keeps of the corrections to rows a rule proposed, from which `trial mine` offers a corrected mined rule again (#179). `propose` classifies the pending rows through the rules file and kNN and records the result in staging, so the review shows the proposed account. Not yet built: pre-marking (#46), so every row is shown as `?`; a corrected mined rule's loss of its `auto` changes only what may be pre-marked, so it takes effect only then. The review-file specification is still a draft (#126, made stable by #197) |
+ | 7 | 4 | Correlation pass: transfers within and across batches, `match_existing`. S1: broker settlement lines to the clearing account (proposal 0005 §18.1) | No transfer booked twice, within a batch or across batches | partly built. Built, with tests on synthetic data: the `match_existing` search and its claims (#36), the transfer pairing pass with its `transfers_pending` reservations (#297), and the amount-independent screen of creates against booked entries (#298). Not yet built: running any of it from `propose` (#232), and S1 (#127) |
+ | 8 | 5 | Ledger writer: `init`, apply, read-back, assertions, undo; the entry-format, `apply-in` and recovery specifications | Writes are exact, whole or nothing, confirmed by read-back, idempotent and reversible | planned |
+ | 9 | D3 | Bill linking; `autobook-doc` on created entries | Links are right and change nothing else; on a match nothing is written and the link is in staging only; order-independent matching | planned |
+diff --git a/src/autobook/cli.py b/src/autobook/cli.py
+index b46c88f..e579713 100644
+--- a/src/autobook/cli.py
++++ b/src/autobook/cli.py
+@@ -2,7 +2,8 @@
+ 
+ Built so far: ``autobook export``, which prints the reader's ``coa`` and
+ ``corpus`` contracts and is read-only, ``autobook propose``, which admits OFX
+-statements into the staging store (:mod:`autobook.pipeline.admission`), ``autobook
++statements into the staging store (:mod:`autobook.pipeline.admission`) and classifies the
++pending rows (:mod:`autobook.pipeline.disposition`), ``autobook
+ review-file``, which writes the review file of the pending queue and records the review
+ in staging (:mod:`autobook.pipeline.review_file`), ``autobook decide``, which checks that
+ a saved review file is private (:mod:`autobook.pipeline.handback`), parses it and records
+@@ -39,7 +40,7 @@ import textwrap
+ import traceback
+ from collections.abc import Iterator, Sequence
+ from pathlib import Path
+-from typing import BinaryIO, Final, TextIO
++from typing import TYPE_CHECKING, BinaryIO, Final, TextIO
+ 
+ from autobook import config as configuration
+ from autobook import staging
+@@ -56,6 +57,9 @@ from autobook.contracts import (
+ )
+ from autobook.pipeline import admission, decide, handback, review_file, review_parser
+ 
++if TYPE_CHECKING:
++    from autobook.pipeline import disposition
++
+ __all__ = ["main"]
+ 
+ # "Nothing to do" (section 4.3): `review-file` with no pending row.
+@@ -179,7 +183,10 @@ def _parser(*, trial_options: bool = False) -> argparse.ArgumentParser:
+     )
+     propose = commands.add_parser(
+         "propose",
+-        help="admit OFX statements into the staging store; writes staging, never the ledger",
++        help=(
++            "admit OFX statements and classify the pending rows; writes staging, never the"
++            " ledger"
++        ),
+     )
+     propose.add_argument(
+         "--config",
+@@ -445,62 +452,91 @@ def _propose(args: argparse.Namespace) -> int:
+         return _fail(str(exc))
+     except OSError as exc:
+         return _fail(f"a FILE cannot be read: {exc.strerror or 'an I/O error'}")
+-    try:
+-        config = configuration.load(args.config)
+-        store = staging.open_store()
+-    except (configuration.ConfigError, staging.StoreError) as exc:
+-        return _fail(str(exc))
+-    try:
+-        return _admit(store, config, handed, as_json=args.json)
+-    except (
+-        configuration.ConfigError,
+-        staging.StoreError,
+-        _Refused,
+-        admission.GateRefused,  # raised in the transaction, which rolls back
+-    ) as exc:
+-        gate = isinstance(exc, admission.GateRefused)
+-        return _fail(str(exc), _EXIT_GATE if gate else _EXIT_USAGE)
+-    except sqlite3.Error:
+-        return _fail("the staging store failed; nothing was recorded")
+-    finally:
+-        store.close()
++    # Loading runs the ledger's plugins; standard output is for the report, kept as
++    # `export` keeps it for the contracts.
++    with _stdout_kept() as stdout:
++        # It loads numpy and scikit-learn: see `main`.
++        from autobook.pipeline import disposition  # noqa: PLC0415
++
++        try:
++            config = configuration.load(args.config)
++            # Before the store is opened, which makes or upgrades it, and before the ledger
++            # loads: a rules file or a profile that is refused leaves the store as it was.
++            inputs = disposition.load_inputs(config.knn)
++            store = staging.open_store()
++        except (
++            configuration.ConfigError,
++            disposition.InputError,
++            staging.StoreError,
++        ) as exc:
++            return _fail(str(exc))
++        try:
++            outcomes = _admit(store, config, inputs, handed)
++        except (
++            configuration.ConfigError,
++            staging.StoreError,
++            _Refused,
++            admission.GateRefused,  # raised in the transaction, which rolls back
++        ) as exc:
++            gate = isinstance(exc, admission.GateRefused)
++            return _fail(str(exc), _EXIT_GATE if gate else _EXIT_USAGE)
++        except sqlite3.Error:
++            return _fail("the staging store failed; nothing was recorded")
++        finally:
++            store.close()
++        return _report(outcomes, stdout, as_json=args.json)
+ 
+ 
+ def _admit(
+     store: staging.Store,
+     config: configuration.Config,
++    inputs: disposition.Inputs,
+     handed: list[admission.Handed],
+-    *,
+-    as_json: bool,
++) -> list[admission.Outcome]:
++    """Admit the files and classify the pending rows, in the one transaction of the call
++    (decision D4, until the writer lock of #38): begun before the first staging read,
++    committed once at the end. Whatever raises inside, the ledger that does not load
++    included, leaves the store as it was."""
++    from autobook.pipeline import disposition  # noqa: PLC0415 - see `main`
++
++    with store.transaction():
++        # Before the ledger is loaded and any row is read: a store of another owned
++        # file is refused, and an unbound one is bound if the call commits.
++        store.bind_owned_file(config.owned)
++        coa, corpus = _read_ledger(config.main, [source.account for source in config.sources])
++        outcomes = admission.admit_statements(store, config, coa, handed)
++        # Every pending row, this call's or an earlier one's, on the same load.
++        classified = disposition.disposition_rows(
++            store.open_proposals(),
++            store,
++            config=config,
++            coa=coa,
++            corpus=corpus,
++            inputs=inputs,
++        )
++        for proposal_id, columns in classified.items():
++            store.classify_row(proposal_id, columns)
++    return outcomes
++
++
++def _report(
++    outcomes: list[admission.Outcome], stdout: BinaryIO | None, *, as_json: bool
+ ) -> int:
+-    # Loading runs the ledger's plugins; standard output is for the report, kept as
+-    # `export` keeps it for the contracts.
+-    with _stdout_kept() as stdout:
+-        # One transaction for the whole call (decision D4, until the writer lock of #38):
+-        # begun before the first staging read, committed once at the end. Whatever raises
+-        # inside, the ledger that does not load included, leaves the store as it was.
+-        with store.transaction():
+-            # Before the ledger is loaded and any row is read: a store of another owned
+-            # file is refused, and an unbound one is bound if the call commits.
+-            store.bind_owned_file(config.owned)
+-            coa, _ = _read_ledger(config.main, [source.account for source in config.sources])
+-            outcomes = admission.admit_statements(store, config, coa, handed)
+-        for outcome in outcomes:
+-            if outcome.status == "rejected":
+-                shown = (
+-                    f"{outcome.reason} ({outcome.detail})" if outcome.detail else outcome.reason
+-                )
+-                _say(f"error: file {outcome.position}: rejected: {shown}\n", sys.stderr)
+-        if as_json:
+-            report = json.dumps([_describe(o) for o in outcomes], ensure_ascii=True) + "\n"
+-        else:
+-            report = "".join(
+-                f"file {o.position}: {o.status}\n" for o in outcomes if o.status != "rejected"
+-            )
+-        if report:
+-            # The decisions are committed: a report that cannot be written is said on
+-            # standard error, and the exit code still tells what admission did.
+-            _write(report, stdout)
++    """Say what admission decided for each file, and return the exit code."""
++    for outcome in outcomes:
++        if outcome.status == "rejected":
++            shown = f"{outcome.reason} ({outcome.detail})" if outcome.detail else outcome.reason
++            _say(f"error: file {outcome.position}: rejected: {shown}\n", sys.stderr)
++    if as_json:
++        report = json.dumps([_describe(o) for o in outcomes], ensure_ascii=True) + "\n"
++    else:
++        report = "".join(
++            f"file {o.position}: {o.status}\n" for o in outcomes if o.status != "rejected"
++        )
++    if report:
++        # The decisions are committed: a report that cannot be written is said on
++        # standard error, and the exit code still tells what admission did.
++        _write(report, stdout)
+     return _EXIT_REJECTED if any(o.status == "rejected" for o in outcomes) else 0
+ 
+ 
+@@ -915,10 +951,11 @@ def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0911 - one per c
+     standard output.
+     """
+     try:
+-        # The trial tooling loads numpy and scikit-learn. With standard error closed
+-        # (`2>&-`) that import leaves a library open at descriptor 2, which `_stdout_kept`
+-        # would take for standard error: so only a `trial` call imports it, and `export`
+-        # and `propose` stay as they were.
++        # The trial tooling, the rule engine and the classification of `propose` load numpy
++        # and scikit-learn. With standard error closed (`2>&-`) that import leaves a
++        # library open at descriptor 2, which `_stdout_kept` would take for standard
++        # error: so none of them is imported here. `propose` imports its own once
++        # `_stdout_kept` has been entered.
+         words = sys.argv[1:] if argv is None else list(argv)
+         args = _parser(trial_options=words[:1] == ["trial"]).parse_args(argv)
+         if args.command == "propose":
+diff --git a/src/autobook/config.py b/src/autobook/config.py
+index c346998..e50a948 100644
+--- a/src/autobook/config.py
++++ b/src/autobook/config.py
+@@ -28,6 +28,14 @@ What is read so far::
+     ids      = "synthesised"
+     currencies = ["EUR"]
+ 
++    [knn]                                  # optional: the thresholds of the kNN tier
++    max_distance = …                       # 0 <= max_distance < 1
++    min_margin = …                         # 0 < min_margin <= 1
++
++``[knn]`` takes both keys or neither; without them ``propose`` builds no index and asks
++no kNN. There is no default and no recommended number: the values come from backtest
++evidence on the user's own history (``autobook trial backtest``).
++
+ A key the file does not know, a duplicate source and a value of the wrong shape are
+ :class:`ConfigError`. Its text names the section and position, and an unknown key's
+ name; it never quotes a value, so an account ID in the file does not reach a log.
+@@ -44,7 +52,15 @@ from typing import Any, Final, Literal
+ 
+ from autobook.pipeline.statement_source import Identity
+ 
+-__all__ = ["Config", "ConfigError", "Issuer", "Source", "default_path", "load"]
++__all__ = [
++    "Config",
++    "ConfigError",
++    "Issuer",
++    "KnnThresholds",
++    "Source",
++    "default_path",
++    "load",
++]
+ 
+ _CURRENCY: Final = re.compile(r"[A-Z][A-Z0-9'._-]{0,23}")
+ 
+@@ -52,7 +68,8 @@ _LEDGER_KEYS: Final = frozenset({"main", "owned"})
+ _COMMON_KEYS: Final = frozenset({"account", "kind", "ids", "currencies", "periodless"})
+ _BANK_KEYS: Final = frozenset({"bankid", "branchid", "acctid", "accttype"})
+ _CARD_KEYS: Final = frozenset({"acctid", "issuer"})
+-_TOP_KEYS: Final = frozenset({"ledger", "sources"})
++_TOP_KEYS: Final = frozenset({"ledger", "sources", "knn"})
++_KNN_KEYS: Final = frozenset({"max_distance", "min_margin"})
+ _ISSUER_KEYS: Final = frozenset({"org", "fid"})
+ 
+ 
+@@ -100,11 +117,21 @@ class Source:
+         )
+ 
+ 
++@dataclass(frozen=True)
++class KnnThresholds:
++    """The two gates of the kNN tier (:meth:`autobook.pipeline.classifier.KnnIndex.
++    build`), in the ranges it takes."""
++
++    max_distance: float  # 0 <= max_distance < 1
++    min_margin: float  # 0 < min_margin <= 1
++
++
+ @dataclass(frozen=True)
+ class Config:
+     main: Path
+     owned: Path
+     sources: tuple[Source, ...]
++    knn: KnnThresholds | None = None  # None: no kNN
+ 
+ 
+ def default_path() -> Path:
+@@ -145,7 +172,31 @@ def _config(raw: dict[str, Any], base: Path) -> Config:
+         raise ConfigError("[[sources]] must be a list of tables")
+     sources = tuple(_source(entry, n) for n, entry in enumerate(entries, 1))
+     _no_duplicates(sources)
+-    return Config(main=paths["main"], owned=paths["owned"], sources=sources)
++    return Config(main=paths["main"], owned=paths["owned"], sources=sources, knn=_knn(raw))
++
++
++def _knn(raw: dict[str, Any]) -> KnnThresholds | None:
++    """The ``[knn]`` table's thresholds: both keys, or neither. A refusal names the key,
++    never the value. The ranges are checked here, before the ledger loads, as the index
++    checks them again when it is built."""
++    table = raw.get("knn", {})
++    if not isinstance(table, dict):
++        raise ConfigError("[knn] must be a table with max_distance and min_margin")
++    _no_unknown(table, _KNN_KEYS, "[knn]")
++    if not table:
++        return None
++    if set(table) != _KNN_KEYS:
++        raise ConfigError("[knn] needs max_distance and min_margin together, or neither")
++    for key in ("max_distance", "min_margin"):
++        # `type(...)`, not isinstance: true is an int in Python, and no threshold.
++        if type(table[key]) not in (int, float):
++            raise ConfigError(f"[knn]: {key} must be a number")
++    # NaN and the infinities fail these comparisons.
++    if not 0 <= table["max_distance"] < 1:
++        raise ConfigError("[knn]: max_distance must satisfy 0 <= max_distance < 1")
++    if not 0 < table["min_margin"] <= 1:
++        raise ConfigError("[knn]: min_margin must satisfy 0 < min_margin <= 1")
++    return KnnThresholds(float(table["max_distance"]), float(table["min_margin"]))
+ 
+ 
+ def _source(entry: dict[str, Any], position: int) -> Source:
+diff --git a/src/autobook/pipeline/disposition.py b/src/autobook/pipeline/disposition.py
+index af2a5d0..ddffa7e 100644
+--- a/src/autobook/pipeline/disposition.py
++++ b/src/autobook/pipeline/disposition.py
+@@ -1,18 +1,263 @@
+ """Disposition — building block of ch.5 section 5.2.
+ 
+-Design: `docs/design/architecture/05-building-block-view.md`.
++Design: `docs/design/architecture/05-building-block-view.md` (*Disposition*), proposal
++0005 sections 6, 7 and 8, and proposal 0004 section 4.
+ 
+-Stub: the entry point exists so later build steps have a symbol to change; it
+-has no behaviour yet.
++What is built: the classification of pending rows, which ``autobook propose`` runs after
++admission. :func:`load_inputs` reads the rules file and the normaliser profiles, before
++the staging store is opened and the ledger loads; :func:`disposition_rows` decides each
++row it is given through the rules file and then kNN
++(:func:`autobook.pipeline.rules.classify`) and returns what to stage, without writing it
++(:meth:`autobook.staging.Store.classify_row` does). A decided row is ``create`` or
++``create_split``; any other is ``queue``, with the engine's code and the rule IDs as its
++reason.
+ 
+-Pipeline module: must never import `beancount`.
++**Holds** replace the disposition and the reason and keep the proposal. The first that
++applies counts:
++
++1. the source account is not configured;
++2. the source account has more than one currency;
++3. a trade line stays as the engine queued it (no clearing account can be configured
++   yet, #127);
++4. a row the engine decided posts into another source account whose currencies are not
++   exactly the line's.
++
++The currencies of an account are those the configuration lists for it together with every
++currency staging holds for it from admitted statements, so a list narrowed later hides
++none. These holds are not the FX-leg gate, which makes such rows ``out_of_scope`` (#128).
++
++Not built: the ledger search, the transfer pairing and the screen (#232), the LLM tail
++(#45), ``out_of_scope`` (#128), payment providers (#233) and pre-marking (#46).
++
++The rules file and the profiles are personal data (ch.8 section 8.5): no reason or error
++here holds a memo, a name, an account or an amount of a row.
++
++Pipeline module: must never import `beancount`; the ledger reaches it as the ``coa``
++and ``corpus`` contracts. It imports numpy and scikit-learn, so ``autobook.cli`` imports
++it only inside the command that needs it.
+ """
+ 
+ from __future__ import annotations
+ 
+-__all__ = ["disposition_rows"]
++import hashlib
++import json
++import os
++from collections.abc import Iterable, Mapping, Set
++from dataclasses import dataclass, replace
++from pathlib import Path
++from typing import Final
++
++from autobook import staging
++from autobook.config import Config, KnnThresholds
++from autobook.contracts import CoaContract, CorpusContract, Sign
++from autobook.pipeline import correlator, decide, normaliser, rule_staleness, rules
++from autobook.pipeline.classifier import HALF_LIFE_DAYS, KnnIndex, KnnResult, index_rows
++from autobook.staging import ProposalColumns, Store, UnclassifiedProposal
++
++__all__ = [
++    "CLASSIFIER_VERSION",
++    "InputError",
++    "Inputs",
++    "disposition_rows",
++    "load_inputs",
++]
++
++# Raise it when the code changes what is decided for a row.
++CLASSIFIER_VERSION: Final = 1
++
++_DIGEST_DIGITS: Final = 12
++_NO_RULES: Final = b"version = 1\n"  # a rules file that holds no rule
++
++# Queue reasons of the holds: fixed text, never a memo, name, account or amount.
++_NOT_CONFIGURED: Final = "the source account is not configured"
++_SEVERAL_CURRENCIES: Final = "account has more than one currency"
++_OTHER_CURRENCY: Final = "account has another currency"
++
++
++class InputError(Exception):
++    """The rules file or a normaliser profile cannot be used; the text is safe to show."""
++
++
++@dataclass(frozen=True)
++class Inputs:
++    """What classification reads besides the ledger, the configuration and staging."""
++
++    rules: rules.Rules
++    normaliser: normaliser.Normaliser
++    classifier_version: str
++
++
++def load_inputs(knn: KnnThresholds | None) -> Inputs:
++    """Read the rules file (:func:`autobook.pipeline.rules.default_path`; none there
++    means no rules) and the normaliser profiles.
++
++    :raises InputError: either is there and is not accepted.
++    """
++    try:
++        content = _rules_content(rules.default_path())
++        loaded = rules.loads(_NO_RULES if content is None else content)
++    except rules.RulesError as exc:
++        raise InputError(str(exc)) from None
++    try:
++        profiles = normaliser.load()
++    except (ValueError, RecursionError, OverflowError):
++        # A `NormaliserError` can quote paths and patterns: its text is not passed on.
++        raise InputError(
++            "the normaliser profiles or accounts.toml in the user configuration directory "
++            "are not accepted; nothing was recorded"
++        ) from None
++    return Inputs(loaded, profiles, _classifier_version(content, knn))
++
++
++def _rules_content(path: Path) -> bytes | None:
++    """The bytes of the rules file, or None where there is none."""
++    try:
++        os.lstat(path)
++    except FileNotFoundError:
++        return None
++    except OSError:
++        pass  # something may be there: reading it says what is wrong
++    return rules.read(path)
++
++
++def _classifier_version(content: bytes | None, knn: KnnThresholds | None) -> str:
++    """``<CLASSIFIER_VERSION>-<digest>`` over the rules file's bytes and the kNN
++    settings."""
++    settings = json.dumps(
++        {
++            "rules": None if content is None else hashlib.sha256(content).hexdigest(),
++            "knn": None if knn is None else [knn.max_distance, knn.min_margin],
++            "half_life_days": HALF_LIFE_DAYS,
++        },
++        sort_keys=True,
++    )
++    digest = hashlib.sha256(settings.encode("utf-8")).hexdigest()
++    return f"{CLASSIFIER_VERSION}-{digest[:_DIGEST_DIGITS]}"
++
++
++def disposition_rows(
++    rows: Iterable[UnclassifiedProposal],
++    store: Store,
++    *,
++    config: Config,
++    coa: CoaContract,
++    corpus: CorpusContract,
++    inputs: Inputs,
++) -> dict[str, ProposalColumns]:
++    """What to stage for each of ``rows``, by proposal ID. Reads staging, writes nothing;
++    the caller holds the store's transaction.
++
++    The kNN index, built only where the configuration sets its thresholds, holds the
++    ``corpus`` and the rows of staging the user corrected, under one normaliser version.
++
++    A row of a source account that is not configured keeps a proposal it already has:
++    the ledger is read for the configured sources only, so their history is not there to
++    propose it again.
++    """
++    profiles = inputs.normaliser
++    not_auto = rule_staleness.stale_from(
++        inputs.rules, store.rule_records(), store.rule_corrections()
++    )
++    index = None
++    if config.knn is not None:
++        index = KnnIndex.build(
++            [*index_rows(corpus, profiles), *decide.corrected_rows(store, profiles)],
++            max_distance=config.knn.max_distance,
++            min_margin=config.knn.min_margin,
++        )
++    configured = {":".join(source.account) for source in config.sources}
++    currencies = store.held_currencies()
++    for source in config.sources:
++        currencies.setdefault(":".join(source.account), set()).update(source.currencies)
++
++    results: dict[str, ProposalColumns] = {}
++    for row in rows:
++        unmapped = row.source_account not in configured
++        if unmapped and row.stored.method is not None:
++            results[row.proposal_id] = replace(
++                row.stored, disposition="queue", queue_reason=_NOT_CONFIGURED
++            )
++            continue
++        sign: Sign = "out" if row.amount < 0 else "in"
++        line = rules.row_from_memo(
++            row.raw_memo,
++            profiles,
++            source_account=tuple(row.source_account.split(":")),
++            sign=sign,
++            date=row.post_date,
++            amount_cents=abs(row.amount),
++            currency=row.currency,
++        )
++        knn = None
++        if index is not None:
++            knn = index.query(
++                line.token,
++                line.source_account,
++                line.sign,
++                as_of=line.date,
++                normaliser_version=profiles.version,
++            )
++        # No clearing account can be configured before #127, so a trade line is queued.
++        result = rules.classify(line, inputs.rules, coa, knn=knn, not_auto=not_auto)
++        columns = _columns(result, knn)
++        reason = _NOT_CONFIGURED if unmapped else _hold(row, result, currencies)
++        if reason is not None:
++            columns = replace(columns, disposition="queue", queue_reason=reason)
++        results[row.proposal_id] = replace(
++            columns,
++            classifier_version=inputs.classifier_version,
++            normaliser_version=profiles.version,
++        )
++    return results
++
++
++def _columns(result: rules.Classification, knn: KnnResult | None) -> ProposalColumns:
++    """The engine's answer as staging stores it, the versions not yet set."""
++    queued = result.queue_reason
++    if queued is not None:
++        reason: str = queued.code
++        if queued.rule_ids:
++            reason = f"{reason}: {', '.join(queued.rule_ids)}"
++        return ProposalColumns(disposition="queue", queue_reason=reason)
++    if result.postings:
++        # The source posting, the first, is the statement line itself.
++        splits = staging.dump_splits((p.account, p.amount_cents) for p in result.postings[1:])
++        return ProposalColumns(
++            disposition="create_split",
++            proposed_splits=splits,
++            method=result.method,
++            rule_id=result.rule_id,
++        )
++    assert result.account is not None  # noqa: S101 - not queued, and no split
++    return ProposalColumns(
++        disposition="create",
++        proposed_account=":".join(result.account),
++        method=result.method,
++        rule_id=result.rule_id,
++        confidence=knn.share if knn is not None and result.method == "knn" else None,
++    )
+ 
+ 
+-def disposition_rows() -> None:
+-    """Entry point of the disposition block."""
+-    raise NotImplementedError
++def _hold(
++    row: UnclassifiedProposal,
++    result: rules.Classification,
++    currencies: Mapping[str, Set[str]],
++) -> str | None:
++    """Why a row of a configured source is queued whatever the engine decided, or None.
++    ``currencies`` holds every source account, configured or known from staging."""
++    if len(currencies[row.source_account]) > 1:
++        # The text `match_existing` gives such a row.
++        return correlator._MULTI_CURRENCY_SOURCE
++    if result.queue_reason is not None:  # a trade line among them
++        return None
++    accounts = [p.account for p in result.postings[1:]]
++    if result.account is not None:
++        accounts.append(result.account)
++    others = [
++        currencies[name]
++        for account in accounts
++        if (name := ":".join(account)) in currencies and currencies[name] != {row.currency}
++    ]
++    if any(len(held) > 1 for held in others):
++        return _SEVERAL_CURRENCIES
++    return _OTHER_CURRENCY if others else None
+diff --git a/src/autobook/pipeline/rule_staleness.py b/src/autobook/pipeline/rule_staleness.py
+index 5aafd5e..d7e3c31 100644
+--- a/src/autobook/pipeline/rule_staleness.py
++++ b/src/autobook/pipeline/rule_staleness.py
+@@ -16,8 +16,11 @@ that its ``auto`` no longer stands, without anyone editing the rules file:
+   ``rules accept`` records so whatever the numbers.
+ 
+ :func:`stale_rules` returns that set, for ``rules.classify(..., not_auto=…)``: passed there,
+-a stale rule decides a row as before, and the row is never pre-marked. No production caller
+-passes it yet (#232). ``trial mine`` offers each stale rule again (``stale:N:C``,
++a stale rule decides a row as before, and the row is never pre-marked. ``propose`` passes
++it, from :func:`stale_from` over the store it has open
++(:mod:`autobook.pipeline.disposition`). It changes only what may be pre-marked, which no
++column of staging holds, so it takes effect once pre-marking is built (#46).
++``trial mine`` offers each stale rule again (``stale:N:C``,
+ :mod:`autobook.pipeline.rule_candidates`) on numbers that count the rows of staging it
+ proposed whose saved correction still disagrees with it (:func:`corrected`), and ``rules
+ accept`` lifts the suspension only where those meet both bars, bars no lower than those
+diff --git a/src/autobook/pipeline/rules.py b/src/autobook/pipeline/rules.py
+index e51e7a7..2961190 100644
+--- a/src/autobook/pipeline/rules.py
++++ b/src/autobook/pipeline/rules.py
+@@ -127,6 +127,7 @@ __all__ = [
+     "default_path",
+     "load",
+     "loads",
++    "read",
+     "row_from_memo",
+ ]
+ 
+@@ -276,8 +277,18 @@ def load(
+     A rule's accounts are not checked against the chart of accounts here: an account that
+     is missing or closed queues the rows the rule would decide (ch.6 section 6.3).
+     """
+-    path = default_path() if path is None else path
+-    return loads(_read_private(path, owner_of))
++    return loads(read(path, owner_of=owner_of))
++
++
++def read(
++    path: Path | None = None,
++    *,
++    owner_of: Callable[[os.stat_result], int] = _file_owner,
++) -> bytes:
++    """The bytes of the rules file at ``path`` (:func:`default_path` if None), read
++    through one descriptor after the checks :func:`load` makes of the file itself, for a
++    caller that also records which bytes it loaded (:func:`loads` checks the content)."""
++    return _read_private(default_path() if path is None else path, owner_of)
+ 
+ 
+ def loads(content: bytes) -> Rules:
+diff --git a/src/autobook/staging.py b/src/autobook/staging.py
+index e17fb0f..365d3d3 100644
+--- a/src/autobook/staging.py
++++ b/src/autobook/staging.py
+@@ -16,7 +16,8 @@ rules: ``rule_acceptances`` and
+ and ``rule_corrections`` with the two columns version 4 adds to ``rule_acceptances``: how
+ many corrections review recorded against each rule, and how many each acceptance saw
+ (proposal 0004 section 4, "Rules go stale"). ``propose`` writes ``statements``,
+-``statement_lines``, ``proposals`` and ``correction_holds``, ``review-file`` writes
++``statement_lines``, ``proposals`` and ``correction_holds``, and classifies the pending
++proposals (:class:`ProposalColumns`), ``review-file`` writes
+ ``reviews``, and ``decide`` writes a proposal's decision columns (:class:`DecisionColumns`)
+ and, in the same transaction, counts each correction against a rule. The correlator's
+ pairing pass rewrites ``transfers_pending`` whole (:meth:`Store.replace_reservations`); no
+@@ -75,7 +76,7 @@ import sqlite3
+ import stat
+ import time
+ from collections.abc import Iterable, Iterator, Mapping
+-from dataclasses import astuple, dataclass
++from dataclasses import astuple, dataclass, field
+ from pathlib import Path
+ from typing import Any, Final
+ 
+@@ -84,6 +85,7 @@ __all__ = [
+     "BalanceCheck",
+     "DecisionColumns",
+     "PendingProposal",
++    "ProposalColumns",
+     "ProposalRecord",
+     "Reservation",
+     "ReviewRecord",
+@@ -91,6 +93,7 @@ __all__ = [
+     "StatementRow",
+     "Store",
+     "StoreError",
++    "UnclassifiedProposal",
+     "default_path",
+     "dump_splits",
+     "load_splits",
+@@ -380,6 +383,37 @@ class PendingProposal:
+     rule_id: str | None
+ 
+ 
++@dataclass(frozen=True)
++class ProposalColumns:
++    """The columns of a proposal that classification writes (proposal 0005 sections 6, 8
++    and 11), as stored: accounts colon-form, ``proposed_splits`` JSON
++    (:func:`dump_splits`). None is NULL."""
++
++    disposition: str | None = None
++    queue_reason: str | None = None
++    proposed_account: str | None = None
++    proposed_splits: str | None = None
++    method: str | None = None
++    rule_id: str | None = None
++    confidence: float | None = None
++    classifier_version: str | None = None
++    normaliser_version: str | None = None
++
++
++@dataclass(frozen=True)
++class UnclassifiedProposal:
++    """A pending proposal that classification may write: the line facts and what is
++    stored of an earlier classification."""
++
++    proposal_id: str
++    source_account: str
++    post_date: datetime.date
++    amount: int  # integer cents
++    currency: str
++    raw_memo: str = field(repr=False)
++    stored: ProposalColumns = field(repr=False)
++
++
+ @dataclass(frozen=True)
+ class DecisionColumns:
+     """The columns of a proposal that a decision writes (proposal 0005 sections 8.2, 10.3
+@@ -792,6 +826,48 @@ class Store:
+             found.setdefault(checksum, []).append(line)
+         return found
+ 
++    def open_proposals(self) -> list[UnclassifiedProposal]:
++        """The pending proposals that classification may write, oldest line first: every
++        pending row but one whose match the user chose or rebound (``match_source``), of
++        which classification changes nothing."""
++        rows = self._db.execute(
++            "SELECT proposal_id, source_account, post_date, amount, currency, raw_memo,"
++            " disposition, queue_reason, proposed_account, proposed_splits, method,"
++            " rule_id, confidence, classifier_version, normaliser_version FROM proposals"
++            " WHERE status = 'pending'"
++            " AND (match_source IS NULL OR match_source NOT IN ('chosen', 'rebound'))"
++            " ORDER BY post_date, proposal_id"
++        )
++        return [
++            UnclassifiedProposal(
++                r[0],
++                r[1],
++                datetime.date.fromisoformat(r[2]),
++                r[3],
++                r[4],
++                r[5],
++                ProposalColumns(*r[6:]),
++            )
++            for r in rows
++        ]
++
++    def held_currencies(self) -> dict[str, set[str]]:
++        """For each source account with an admitted statement, every currency staging
++        holds for it from those statements: declared, balance and line currencies
++        (proposal 0005 section 7)."""
++        rows = self._db.execute(
++            "SELECT source_account, statement_currency FROM statements"
++            "  WHERE status = 'admitted' AND statement_currency IS NOT NULL"
++            " UNION SELECT source_account, balance_currency FROM statements"
++            "  WHERE status = 'admitted' AND balance_currency IS NOT NULL"
++            # Every proposal is a line of an admitted statement.
++            " UNION SELECT source_account, currency FROM proposals"
++        )
++        found: dict[str, set[str]] = {}
++        for source, currency in rows:
++            found.setdefault(source, set()).add(currency)
++        return found
++
+     def periodless_modes(self) -> dict[str, set[bool]]:
+         """For each source account with an admitted statement, the ``periodless`` modes
+         its admitted statements record."""
+@@ -1166,6 +1242,41 @@ class Store:
+             (*astuple(columns), proposal_id),
+         )
+ 
++    def classify_row(self, proposal_id: str, columns: ProposalColumns) -> None:
++        """Record what classification found for a proposal; no decision column is written
++        (:meth:`decide_row` writes those).
++
++        ``revision`` goes up by one where ``disposition``, ``queue_reason``,
++        ``proposed_account``, ``proposed_splits``, ``method`` or ``rule_id`` differs from
++        what is stored, NULL included: an approval binds to those. ``confidence``, which a
++        review shows too, and the two versions are written without it: a review that shows
++        an older confidence can still approve the row."""
++        bound = (
++            columns.disposition,
++            columns.queue_reason,
++            columns.proposed_account,
++            columns.proposed_splits,
++            columns.method,
++            columns.rule_id,
++        )
++        self._db.execute(
++            # Each expression of an UPDATE reads the row as it was before.
++            "UPDATE proposals SET revision = revision + (disposition IS NOT ?"
++            "  OR queue_reason IS NOT ? OR proposed_account IS NOT ?"
++            "  OR proposed_splits IS NOT ? OR method IS NOT ? OR rule_id IS NOT ?),"
++            " disposition = ?, queue_reason = ?, proposed_account = ?,"
++            " proposed_splits = ?, method = ?, rule_id = ?, confidence = ?,"
++            " classifier_version = ?, normaliser_version = ? WHERE proposal_id = ?",
++            (
++                *bound,
++                *bound,
++                columns.confidence,
++                columns.classifier_version,
++                columns.normaliser_version,
++                proposal_id,
++            ),
++        )
++
+     def replace_reservations(self, reservations: Iterable[Reservation]) -> None:
+         """Make ``reservations`` the whole of ``transfers_pending``, in the caller's
+         transaction. The set is computed anew on each run, never patched, so a re-pairing
+diff --git a/tests/test_propose_classify.py b/tests/test_propose_classify.py
+new file mode 100644
+index 0000000..a67368b
+--- /dev/null
++++ b/tests/test_propose_classify.py
+@@ -0,0 +1,1092 @@
++"""``autobook propose`` classifies the pending rows: the rules file, then kNN.
++
++Proposal 0005 sections 6 and 7 and proposal 0004 section 4. Every statement is built by
++``tests/fixtures/synthetic/ofx_builder.py``; the ledger, the rules file and the
++configuration are written to ``tmp_path``, and everything in them is invented. The command
++is called as ``autobook.cli.main([...])``, and once as a process of its own with standard
++error closed; staging is read back with the standard library's ``sqlite3``. The
++thresholds here are test values that separate an exact memo from an unrelated one: they
++are no recommendation.
++
++Nothing of Autobook is imported at module scope or in a fixture: a missing module must
++fail a test, not the collection.
++"""
++
++from __future__ import annotations
++
++import importlib
++import os
++import re
++import shlex
++import sqlite3
++import subprocess
++import sys
++from collections.abc import Iterator
++from pathlib import Path
++from typing import Any, NamedTuple
++
++import pytest
++
++from tests.fixtures.synthetic import ofx_builder as b
++
++# --- the world ---------------------------------------------------------------------------
++
++# Assets:Pound declares no currency, so any is allowed in it.
++ACCOUNTS = """\
++option "operating_currency" "EUR"
++2020-01-01 open Assets:Checking EUR
++2020-01-01 open Assets:Savings EUR
++2020-01-01 open Assets:Multi EUR,USD
++2020-01-01 open Assets:Pound
++2020-01-01 open Expenses:Food
++2020-01-01 open Expenses:Fees
++2020-01-01 open Expenses:Fun
++2020-01-01 open Expenses:New
++2020-01-01 open Expenses:Insurance:A
++2020-01-01 open Expenses:Insurance:B
++2020-01-01 open Expenses:Euros EUR
++2020-01-01 open Expenses:Old
++2026-01-01 close Expenses:Old
++"""
++
++# The history kNN learns from: a narration is the corpus's raw memo.
++HISTORY = (
++    ("Assets:Checking", "ALPHA BAKERY", "Expenses:Food"),
++    ("Assets:Checking", "BETA CHARGES", "Expenses:Fees"),
++    ("Assets:Savings", "DELTA CLUB", "Expenses:Fun"),
++)
++
++GROCER = """
++[[rule]]
++id = "grocer"
++match = { pattern = '^GROCER(?!\\w)' }
++target = "Expenses:Food"
++"""
++
++BUNDLE = """
++[[rule]]
++id = "bundle"
++match = { pattern = '^BUNDLE(?!\\w)' }
++splits = [
++  { account = "Expenses:Insurance:A", type = "fixed", cents = 1250 },
++  { account = "Expenses:Insurance:B", type = "remainder" },
++]
++"""
++
++RULES = GROCER + BUNDLE
++
++CREDITOR = "DE98ZZZ09999999999"  # the example ID the scheme's own documents use
++
++
++def rule(rule_id: str, pattern: str, target: str) -> str:
++    return f"""
++[[rule]]
++id = "{rule_id}"
++match = {{ pattern = '^{pattern}(?!\\w)' }}
++target = "{target}"
++"""
++
++
++def trade(rule_id: str, source: str) -> str:
++    return f"""
++[[rule]]
++id = "{rule_id}"
++kind = "trade"
++source = "{source}"
++match = {{ pattern = '^SECURITIES(?!\\w)' }}
++"""
++
++
++# name: bankid, acctid
++SOURCES = {
++    "Assets:Checking": ("111000", "ACCT-0001"),
++    "Assets:Savings": ("222000", "ACCT-0002"),
++    "Assets:Multi": ("333000", "ACCT-0003"),
++    "Assets:Pound": ("444000", "ACCT-0004"),
++}
++CURRENCIES = {
++    "Assets:Checking": ("EUR",),
++    "Assets:Savings": ("EUR",),
++    "Assets:Multi": ("EUR", "USD"),
++    "Assets:Pound": ("GBP",),
++}
++KNN = "[knn]\nmax_distance = 0.3\nmin_margin = 0.5\n"
++
++PROPOSAL = (
++    "disposition",
++    "queue_reason",
++    "proposed_account",
++    "proposed_splits",
++    "method",
++    "rule_id",
++    "confidence",
++)
++VERSION = re.compile(r"[0-9]+-[0-9a-f]{12}")
++
++
++class Result(NamedTuple):
++    code: int
++    out: str
++    err: str
++
++
++class World:
++    def __init__(self, root: Path, capsys: pytest.CaptureFixture[str]) -> None:
++        self.root = root
++        self.capsys = capsys
++        self.config = root / "config.toml"
++        self.ledger = root / "ledger.beancount"
++        self.rules_file = root / "xdg-config" / "autobook" / "rules.toml"
++        self.store = root / "autobook" / "staging.sqlite3"
++        self.files = 0
++        self.write_ledger()
++        self.configure()
++        self.rules(RULES)
++
++    def write_ledger(self, *booked: tuple[str, str, str]) -> None:
++        """The accounts, ``HISTORY`` and ``booked``: each the day, the memo and the
++        destination of a payment from Assets:Checking."""
++        history = [
++            (f"2025-0{month}-10", source, memo, target)
++            for source, memo, target in HISTORY
++            for month in (4, 5, 6)
++        ]
++        history += [(day, "Assets:Checking", memo, target) for day, memo, target in booked]
++        entries = [
++            f'{day} * "{memo}"\n  {source}  -3.00 EUR\n  {target}  3.00 EUR\n'
++            for day, source, memo, target in history
++        ]
++        self.ledger.write_text(ACCOUNTS + "\n".join(entries), encoding="utf-8")
++
++    def configure(
++        self,
++        *names: str,
++        currencies: dict[str, tuple[str, ...]] | None = None,
++        knn: str = "",
++    ) -> None:
++        text = '[ledger]\nmain = "ledger.beancount"\nowned = "autobook.beancount"\n'
++        for name in names or tuple(SOURCES):
++            bankid, acctid = SOURCES[name]
++            listed = (currencies or {}).get(name, CURRENCIES[name])
++            text += (
++                f"[[sources]]\naccount = {name.split(':')!r}\nkind = 'bank'\n"
++                f"bankid = '{bankid}'\nacctid = '{acctid}'\naccttype = 'CHECKING'\n"
++                f"ids = 'synthesised'\ncurrencies = {list(listed)!r}\n"
++            )
++        self.config.write_text(text + knn, encoding="utf-8")
++
++    def rules(self, text: str) -> None:
++        self.rules_file.parent.mkdir(parents=True, exist_ok=True)
++        self.rules_file.write_text("version = 1\n" + text, encoding="utf-8")
++        self.rules_file.chmod(0o600)
++
++    def statement(
++        self,
++        *lines: tuple[str, str],
++        source: str = "Assets:Checking",
++        month: int = 1,
++        currency: str = "EUR",
++        line_currency: str | None = None,
++        balance_currency: str | None = None,
++    ) -> str:
++        """A file of one statement of ``month``: each line a memo and an amount, in
++        ``line_currency`` if that is given and not the statement's. With
++        ``balance_currency``, it states a closing balance of 0.00 in that currency."""
++        bankid, acctid = SOURCES[source]
++        statement = b.Stmt(
++            bankid=bankid,
++            acctid=acctid,
++            curdef=currency,
++            start=f"2026{month:02d}01",
++            end=f"2026{month:02d}28" if month == 2 else f"2026{month:02d}31",
++            txns=[
++                b.Txn(
++                    f"T-{n}",
++                    f"2026{month:02d}{n:02d}",
++                    amount,
++                    memo=memo,
++                    currency=line_currency,
++                )
++                for n, (memo, amount) in enumerate(lines, 1)
++            ],
++            balance=None if balance_currency is None else "0.00",
++            balance_currency=balance_currency,
++        )
++        self.files += 1
++        path = self.root / f"statement-{self.files}.ofx"
++        path.write_bytes(b.ofx(statement))
++        return str(path)
++
++    def run(self, *argv: str) -> Result:
++        cli = importlib.import_module("autobook.cli")
++        self.capsys.readouterr()
++        code = cli.main(list(argv))
++        captured = self.capsys.readouterr()
++        return Result(code, captured.out, captured.err)
++
++    def propose(self, *files: str) -> Result:
++        return self.run("propose", "--config", str(self.config), *files)
++
++    def proposed(self, *files: str) -> None:
++        result = self.propose(*files)
++        assert result.code == 0, result.err
++
++    # -- staging, with plain SQL --
++
++    def sql(self, statement: str, *args: object) -> list[dict[str, Any]]:
++        db = sqlite3.connect(self.store)
++        db.row_factory = sqlite3.Row
++        try:
++            with db:
++                return [dict(row) for row in db.execute(statement, args)]
++        finally:
++            db.close()
++
++    def rows(self) -> dict[str, dict[str, Any]]:
++        """The proposals by memo; a memo staged twice keeps the later line."""
++        found = self.sql("SELECT * FROM proposals ORDER BY post_date, proposal_id")
++        return {row["raw_memo"]: row for row in found}
++
++    def row(self, memo: str) -> dict[str, Any]:
++        return self.rows()[memo]
++
++    def snapshot(self) -> dict[str, list[tuple[Any, ...]]]:
++        tables = self.sql("SELECT name FROM sqlite_master WHERE type = 'table'")
++        return {
++            t["name"]: sorted(
++                (tuple(r.values()) for r in self.sql(f"SELECT * FROM {t['name']}")),  # noqa: S608
++                key=repr,
++            )
++            for t in tables
++        }
++
++    def forget(self, *memos: str) -> None:
++        """Leave the rows as an older ``propose`` did: staged, and nothing proposed."""
++        for memo in memos:
++            self.sql(
++                "UPDATE proposals SET revision = 0, disposition = NULL, queue_reason = NULL,"
++                " proposed_account = NULL, proposed_splits = NULL, method = NULL,"
++                " rule_id = NULL, confidence = NULL, classifier_version = NULL,"
++                " normaliser_version = NULL WHERE raw_memo = ?",
++                memo,
++            )
++
++    # -- the review loop --
++
++    def review(self) -> str:
++        result = self.run("review-file")
++        assert result.code == 0, result.err
++        return result.out
++
++    def decide(self, text: str) -> Result:
++        saved = self.root / "review.txt"
++        saved.write_text(text, encoding="utf-8")
++        saved.chmod(0o600)
++        return self.run("decide", "--config", str(self.config), "--from", str(saved))
++
++
++_ROW_LINE = re.compile(
++    r"(?P<id>[0-9A-Z]+)(?P<gap>\s+)(?P<status>\S+)(?P<middle>\s+\S+\s+\S+\s+\S+\s+)"
++    r"(?P<account>\S+)(?P<rest>.*)"
++)
++
++
++def shown(text: str) -> dict[str, tuple[str, str]]:
++    """Each row line of a review file: its status and account column, by row ID."""
++    found = {}
++    for line in text.splitlines():
++        match = _ROW_LINE.fullmatch(line)
++        if match:
++            found[match["id"]] = (match["status"], match["account"])
++    return found
++
++
++def marked(text: str, proposal: dict[str, Any], status: str, account: str | None = None) -> str:
++    """``text`` with the line of ``proposal`` marked, and its account typed over."""
++    lines = text.split("\n")
++    for number, line in enumerate(lines):
++        match = _ROW_LINE.fullmatch(line)
++        if match and proposal["proposal_id"].endswith(match["id"]):
++            lines[number] = (
++                f"{match['id']}{match['gap']}{status}{match['middle']}"
++                f"{account or match['account']}{match['rest']}"
++            )
++            return "\n".join(lines)
++    raise AssertionError("the row is not in the review file")
++
++
++@pytest.fixture
++def world(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
++) -> World:
++    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
++    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
++    monkeypatch.setenv("HOME", str(tmp_path / "home"))
++    return World(tmp_path, capsys)
++
++
++@pytest.fixture(autouse=True)
++def descriptor_1_restored() -> Iterator[None]:
++    """The command leaves descriptor 1 on standard error; put it back after each test."""
++    saved = os.dup(1)
++    try:
++        yield
++    finally:
++        os.dup2(saved, 1)
++        os.close(saved)
++
++
++# --- 1. the rules ------------------------------------------------------------------------
++
++
++def test_a_rule_and_a_split_rule_decide_their_lines(world: World) -> None:
++    world.proposed(world.statement(("GROCER ONE", "-10.00"), ("BUNDLE COVER", "-30.00")))
++
++    single = world.row("GROCER ONE")
++    assert (single["method"], single["rule_id"]) == ("rule", "grocer")
++    assert (single["disposition"], single["proposed_account"]) == ("create", "Expenses:Food")
++    assert (single["proposed_splits"], single["confidence"]) == (None, None)
++
++    split = world.row("BUNDLE COVER")
++    assert (split["method"], split["rule_id"]) == ("rule", "bundle")
++    assert (split["disposition"], split["proposed_account"]) == ("create_split", None)
++    staging = importlib.import_module("autobook.staging")
++    postings = staging.load_splits(split["proposed_splits"])
++    assert postings == (
++        (("Expenses", "Insurance", "A"), 1250),
++        (("Expenses", "Insurance", "B"), 1750),
++    )
++    assert sum(cents for _, cents in postings) == 3000
++
++
++def test_an_incoming_line_is_decided_as_incoming(world: World) -> None:
++    """A split has the other sign, and neither a rule for outgoing lines nor the history of
++    outgoing payments decides money that comes in."""
++    world.configure(knn=KNN)
++    world.rules(GROCER + 'sign = "out"\n' + BUNDLE)
++    world.proposed(
++        world.statement(
++            ("BUNDLE COVER", "30.00"),
++            ("GROCER ONE", "-5.00"),
++            ("GROCER REFUND", "5.00"),
++            ("ALPHA BAKERY", "4.00"),
++        )
++    )
++    split = world.row("BUNDLE COVER")
++    assert (split["amount"], split["disposition"]) == (3000, "create_split")
++    staging = importlib.import_module("autobook.staging")
++    postings = staging.load_splits(split["proposed_splits"])
++    assert postings == (
++        (("Expenses", "Insurance", "A"), -1250),
++        (("Expenses", "Insurance", "B"), -1750),
++    )
++    assert world.row("GROCER ONE")["rule_id"] == "grocer"
++    for memo in ("GROCER REFUND", "ALPHA BAKERY"):
++        row = world.row(memo)
++        assert (row["disposition"], row["queue_reason"]) == ("queue", "no-match")
++        assert [row[c] for c in PROPOSAL[2:]] == [None] * 5
++
++
++def test_a_rule_and_the_history_of_another_source_do_not_decide(world: World) -> None:
++    world.configure(knn=KNN)
++    world.rules(GROCER + 'source = "Assets:Savings"\n')
++    lines = (("GROCER ONE", "-5.00"), ("DELTA CLUB", "-9.00"))
++    world.proposed(world.statement(*lines), world.statement(*lines, source="Assets:Savings"))
++    decided = {
++        (row["source_account"], row["raw_memo"]): row["method"]
++        for row in world.sql("SELECT * FROM proposals")
++    }
++    assert decided == {
++        ("Assets:Checking", "GROCER ONE"): None,
++        ("Assets:Checking", "DELTA CLUB"): None,
++        ("Assets:Savings", "GROCER ONE"): "rule",
++        ("Assets:Savings", "DELTA CLUB"): "knn",
++    }
++
++
++def test_a_creditor_id_rule_reads_the_id_from_the_raw_memo(world: World) -> None:
++    world.rules(
++        f"""
++[[rule]]
++id = "creditor"
++match = {{ creditor_id = "{CREDITOR}" }}
++target = "Expenses:Fees"
++"""
++    )
++    memo = f"CRED+{CREDITOR} SVWZ+GROCER ONE"
++    world.proposed(world.statement((memo, "-5.00")))
++    row = world.row(memo)
++    assert (row["rule_id"], row["proposed_account"]) == ("creditor", "Expenses:Fees")
++
++
++def test_a_destination_is_checked_on_the_line_s_day_and_in_its_currency(world: World) -> None:
++    """Expenses:Old closes on 1 January 2026, and Expenses:Euros takes EUR only."""
++    world.rules(rule("old", "OLD", "Expenses:Old") + rule("euros", "EURO", "Expenses:Euros"))
++    ledger = world.ledger.read_text(encoding="utf-8")
++    world.ledger.write_text(
++        ledger.replace("open Assets:Pound\n", "open Assets:Pound GBP\n"), encoding="utf-8"
++    )
++    world.proposed(
++        world.statement(("OLD ONE", "-5.00"), ("OLD TWO", "-5.00"), ("EURO ONE", "-5.00")),
++        world.statement(("EURO POUND", "-5.00"), source="Assets:Pound", currency="GBP"),
++    )
++    found = {
++        memo: (row["disposition"], row["queue_reason"]) for memo, row in world.rows().items()
++    }
++    assert found == {
++        "OLD ONE": ("create", None),  # on 1 January, the day it closes
++        "OLD TWO": ("queue", "account-not-open: old"),
++        "EURO ONE": ("create", None),
++        "EURO POUND": ("queue", "currency-not-allowed: euros"),
++    }
++
++
++def test_without_a_rules_file_every_row_is_queued(world: World) -> None:
++    world.rules_file.unlink()
++    world.proposed(world.statement(("GROCER ONE", "-10.00")))
++    row = world.row("GROCER ONE")
++    assert (row["disposition"], row["queue_reason"]) == ("queue", "no-match")
++    assert VERSION.fullmatch(row["classifier_version"])
++
++
++def test_rules_that_disagree_are_named_in_the_reason(world: World) -> None:
++    world.rules(GROCER + rule("other", "GROCER", "Expenses:Fun"))
++    world.proposed(world.statement(("GROCER ONE", "-10.00")))
++    row = world.row("GROCER ONE")
++    assert row["queue_reason"] == "rules-disagree: grocer, other"
++    assert (row["proposed_account"], row["method"], row["rule_id"]) == (None, None, None)
++
++
++# --- 2 and 3. kNN ------------------------------------------------------------------------
++
++
++def test_knn_proposes_a_close_line_and_abstains_on_a_far_one(world: World) -> None:
++    world.configure(knn=KNN)
++    world.proposed(world.statement(("ALPHA BAKERY", "-4.00"), ("ZQXV KWJH", "-7.00")))
++
++    close = world.row("ALPHA BAKERY")
++    assert (close["method"], close["disposition"]) == ("knn", "create")
++    assert (close["proposed_account"], close["rule_id"]) == ("Expenses:Food", None)
++    assert close["confidence"] == pytest.approx(1.0)
++
++    far = world.row("ZQXV KWJH")
++    assert (far["disposition"], far["queue_reason"]) == ("queue", "no-match")
++    assert [far[c] for c in PROPOSAL[2:]] == [None] * 5
++
++
++def test_the_confidence_is_the_vote_share_as_of_the_line_s_own_date(world: World) -> None:
++    """Two payments to one account 184 days before the line, and one to another account
++    after it, which counts in full: the share, the margin, and either as of another day
++    all differ."""
++    booked = [
++        ("2025-07-01", "OMEGA KIOSK", "Expenses:Food"),
++        ("2025-07-01", "OMEGA KIOSK", "Expenses:Food"),
++        ("2026-06-01", "OMEGA KIOSK", "Expenses:Fun"),
++    ]
++    world.write_ledger(*booked)
++    world.configure(knn="[knn]\nmax_distance = 0.3\nmin_margin = 0.1\n")
++    files = world.statement(("OMEGA KIOSK", "-4.00"))  # on 2026-01-01
++    world.proposed(files)
++    row = world.row("OMEGA KIOSK")
++    assert (row["method"], row["proposed_account"]) == ("knn", "Expenses:Food")
++    food = 2 * 0.5 ** (184 / 548)
++    assert row["confidence"] == pytest.approx(food / (food + 1))
++
++    # A changed confidence alone is recorded, and is no new revision.
++    world.write_ledger(*booked, ("2025-07-01", "OMEGA KIOSK", "Expenses:Food"))
++    world.proposed(files)
++    again = world.row("OMEGA KIOSK")
++    assert again["confidence"] == pytest.approx(1.5 * food / (1.5 * food + 1))
++    assert again["revision"] == row["revision"]
++
++
++@pytest.mark.parametrize(("distance", "margin"), [("0.0", "1.0"), ("0", "1")])
++def test_the_strictest_thresholds_are_accepted(
++    world: World, distance: str, margin: str
++) -> None:
++    """The limits the ranges include: only the very token, and only a unanimous vote."""
++    booked = [
++        ("2025-07-01", "OMEGA KIOSK", "Expenses:Food"),
++        ("2025-07-01", "OMEGA KIOSK", "Expenses:Fun"),
++    ]
++    world.write_ledger(*booked)
++    world.configure(knn=f"[knn]\nmax_distance = {distance}\nmin_margin = {margin}\n")
++    memos = ("ALPHA BAKERY", "ALPHA BAKERIES", "OMEGA KIOSK")
++    world.proposed(world.statement(*[(memo, "-4.00") for memo in memos]))
++    found = {memo: row["proposed_account"] for memo, row in world.rows().items()}
++    assert found == {
++        "ALPHA BAKERY": "Expenses:Food",
++        "ALPHA BAKERIES": None,
++        "OMEGA KIOSK": None,
++    }
++
++
++def test_without_thresholds_both_are_queued(world: World) -> None:
++    world.proposed(world.statement(("ALPHA BAKERY", "-4.00"), ("ZQXV KWJH", "-7.00")))
++    for memo in ("ALPHA BAKERY", "ZQXV KWJH"):
++        row = world.row(memo)
++        assert (row["disposition"], row["queue_reason"]) == ("queue", "no-match")
++        assert (row["proposed_account"], row["method"]) == (None, None)
++
++
++def test_the_index_learns_from_the_corrections_of_review(world: World) -> None:
++    world.configure(knn=KNN)
++    world.proposed(world.statement(*[("GAMMA STUDIO", f"-{n}.00") for n in (5, 6, 7)]))
++    booked = world.sql("SELECT * FROM proposals")
++    assert [row["disposition"] for row in booked] == ["queue"] * 3
++    text = world.review()
++    for row in booked:
++        text = marked(text, row, "a", "Expenses:New")
++    decided = world.decide(text)
++    assert decided.code == 0, decided.err
++
++    world.proposed(world.statement(("GAMMA STUDIO", "-8.00"), month=2))
++    new = world.sql("SELECT * FROM proposals WHERE amount = -800")[0]
++    assert (new["method"], new["proposed_account"]) == ("knn", "Expenses:New")
++    assert new["disposition"] == "create"
++
++
++# --- 4. versions -------------------------------------------------------------------------
++
++
++def test_the_versions_are_set_and_a_new_rule_changes_the_classifier_s(world: World) -> None:
++    files = world.statement(("GROCER ONE", "-10.00"), ("ZQXV KWJH", "-7.00"))
++    world.proposed(files)
++    before = world.rows()
++    for row in before.values():
++        assert VERSION.fullmatch(row["classifier_version"])
++        assert VERSION.fullmatch(row["normaliser_version"])
++
++    world.rules(RULES + rule("unused", "NOTHING", "Expenses:Fun"))
++    world.proposed(files)
++    after = world.rows()
++    for memo, row in after.items():
++        assert row["classifier_version"] != before[memo]["classifier_version"]
++        assert row["normaliser_version"] == before[memo]["normaliser_version"]
++        # Nothing an approval binds to changed.
++        assert row["revision"] == before[memo]["revision"]
++
++
++@pytest.mark.parametrize(
++    ("old", "new"),
++    [
++        pytest.param("max_distance = 0.3", "max_distance = 0.2", id="max_distance"),
++        pytest.param("min_margin = 0.5", "min_margin = 0.4", id="min_margin"),
++    ],
++)
++def test_a_changed_threshold_changes_the_classifier_version_only(
++    world: World, old: str, new: str
++) -> None:
++    world.configure(knn=KNN)
++    files = world.statement(("ALPHA BAKERY", "-4.00"))
++    world.proposed(files)
++    before = world.row("ALPHA BAKERY")
++    assert old in KNN
++    world.configure(knn=KNN.replace(old, new))
++    world.proposed(files)
++    after = world.row("ALPHA BAKERY")
++    assert after["classifier_version"] != before["classifier_version"]
++    assert after["revision"] == before["revision"]
++
++
++# --- 5 and 6. revisions ------------------------------------------------------------------
++
++
++def test_a_second_run_changes_nothing_and_a_new_target_raises_the_revision(
++    world: World,
++) -> None:
++    files = world.statement(("GROCER ONE", "-10.00"), ("BUNDLE COVER", "-30.00"))
++    world.proposed(files)
++    first = world.rows()
++    world.proposed(files)
++    second = world.rows()
++    for memo, row in first.items():
++        assert {k: v for k, v in row.items() if k != "ts"} == {
++            k: v for k, v in second[memo].items() if k != "ts"
++        }
++
++    world.rules(rule("grocer", "GROCER", "Expenses:Fun") + BUNDLE)
++    world.proposed(files)
++    changed = world.row("GROCER ONE")
++    assert changed["proposed_account"] == "Expenses:Fun"
++    assert changed["revision"] > first["GROCER ONE"]["revision"]
++    assert world.row("BUNDLE COVER")["revision"] == first["BUNDLE COVER"]["revision"]
++
++
++@pytest.mark.parametrize(
++    ("memo", "first", "then", "changed"),
++    [
++        pytest.param(
++            "GROCER ONE",
++            GROCER,
++            rule("grocer", "GROCER", "Expenses:Fun"),
++            {"proposed_account"},
++            id="account",
++        ),
++        pytest.param(
++            "BUNDLE COVER",
++            BUNDLE,
++            BUNDLE.replace("1250", "1300"),
++            {"proposed_splits"},
++            id="split",
++        ),
++        pytest.param(
++            "GROCER ONE",
++            GROCER,
++            GROCER.replace('"grocer"', '"renamed"'),
++            {"rule_id"},
++            id="rule-id",
++        ),
++        pytest.param(
++            "GROCER ONE",
++            GROCER + rule("other", "GROCER", "Expenses:Fun"),
++            GROCER + rule("third", "GROCER", "Expenses:Fun"),
++            {"queue_reason"},
++            id="queue-reason",
++        ),
++    ],
++)
++def test_a_review_of_a_changed_row_cannot_approve_it(
++    world: World, memo: str, first: str, then: str, changed: set[str]
++) -> None:
++    world.rules(first)
++    files = world.statement((memo, "-30.00"))
++    world.proposed(files)
++    shown_row = world.row(memo)
++    # A row with nothing proposed needs an account to be approved.
++    typed = None if shown_row["method"] else "Expenses:Food"
++    stale = marked(world.review(), shown_row, "a", typed)
++    world.rules(then)
++    world.proposed(files)
++    now = world.row(memo)
++    assert {c for c in PROPOSAL if now[c] != shown_row[c]} == changed
++    assert now["revision"] == shown_row["revision"] + 1
++
++    before = world.snapshot()
++    decided = world.decide(stale)
++    assert decided.code == 3, decided.err
++    assert world.snapshot() == before
++
++
++def test_a_review_of_a_row_without_a_proposal_cannot_approve_its_first(world: World) -> None:
++    files = world.statement(("GROCER ONE", "-10.00"))
++    world.proposed(files)
++    world.forget("GROCER ONE")
++    stale = marked(world.review(), world.row("GROCER ONE"), "a", "Expenses:Fun")
++    world.proposed(files)
++    before = world.snapshot()
++    decided = world.decide(stale)
++    assert decided.code == 3, decided.err
++    assert world.snapshot() == before
++    assert world.row("GROCER ONE")["revision"] == 1
++
++
++# --- 7. what is not classified -----------------------------------------------------------
++
++
++def test_decided_rows_and_chosen_matches_are_left_as_they_are(world: World) -> None:
++    memos = [f"GROCER {w}" for w in ("A", "B", "C", "D", "E", "F", "G")]
++    files = world.statement(*[(memo, "-10.00") for memo in memos])
++    world.proposed(files)
++    statuses = ("approved", "skipped", "rejected", "applied")
++    for memo, status in zip(memos[:4], statuses, strict=True):
++        world.sql("UPDATE proposals SET status = ? WHERE raw_memo = ?", status, memo)
++    for memo, source in zip(memos[4:6], ("chosen", "rebound"), strict=True):
++        world.sql(
++            "UPDATE proposals SET disposition = 'match_existing', matched_entry = 'AB-X',"
++            " match_source = ? WHERE raw_memo = ?",
++            source,
++            memo,
++        )
++    decisions = ("approved_account", "approved_splits", "human_correction")
++    world.sql(
++        "UPDATE proposals SET approved_account = 'Expenses:New', approved_splits = '[]',"
++        " human_correction = '{}' WHERE raw_memo = ?",
++        memos[6],
++    )
++    before = world.rows()
++
++    world.rules(rule("grocer", "GROCER", "Expenses:Fun"))
++    world.proposed(files)
++    after = world.rows()
++    for memo in memos[:6]:
++        assert after[memo] == before[memo], memo
++    assert [after[memos[6]][c] for c in decisions] == [before[memos[6]][c] for c in decisions]
++
++
++# --- 8 and 9. holds ----------------------------------------------------------------------
++
++
++def test_a_trade_line_is_queued_for_want_of_a_clearing_account(world: World) -> None:
++    world.rules(RULES + trade("broker", "Assets:Checking"))
++    world.proposed(world.statement(("SECURITIES ORDER", "-100.00")))
++    row = world.row("SECURITIES ORDER")
++    assert (row["disposition"], row["queue_reason"]) == ("queue", "no-clearing-account: broker")
++
++
++MULTI_REASON = "the source account has more than one currency"
++
++
++def test_every_line_of_a_source_with_two_currencies_is_queued(world: World) -> None:
++    world.rules(RULES + trade("broker", "Assets:Multi"))
++    world.proposed(
++        world.statement(
++            ("GROCER ABROAD", "-10.00"),
++            ("BUNDLE COVER", "-30.00"),
++            ("SECURITIES ORDER", "-100.00"),
++            ("ZQXV KWJH", "-7.00"),
++            source="Assets:Multi",
++        )
++    )
++    for row in world.rows().values():
++        assert (row["disposition"], row["queue_reason"]) == ("queue", MULTI_REASON)
++    assert world.row("GROCER ABROAD")["proposed_account"] == "Expenses:Food"
++    assert world.row("BUNDLE COVER")["proposed_splits"] is not None
++    shown_accounts = [account for _, account in shown(world.review()).values()]
++    assert "Expenses:Food" in shown_accounts
++
++
++def test_a_narrowed_currency_list_hides_no_currency_staging_holds(world: World) -> None:
++    world.rules(RULES + rule("over", "OVER", "Assets:Multi"))
++    in_usd = world.statement(("GROCER ABROAD", "-10.00"), source="Assets:Multi", currency="USD")
++    world.proposed(in_usd)
++    world.configure(currencies={"Assets:Multi": ("EUR",)})
++    world.proposed(world.statement(("OVER THERE", "-20.00")))
++
++    abroad = world.row("GROCER ABROAD")
++    assert (abroad["disposition"], abroad["queue_reason"]) == ("queue", MULTI_REASON)
++    assert abroad["proposed_account"] == "Expenses:Food"
++    into = world.row("OVER THERE")
++    assert into["queue_reason"] == "account has more than one currency"
++
++
++@pytest.mark.parametrize(
++    ("lines", "currencies"),
++    [
++        pytest.param([], {"currency": "USD"}, id="declared"),
++        pytest.param([], {"balance_currency": "USD"}, id="balance"),
++        pytest.param([("ABROAD", "-1.00")], {"line_currency": "USD"}, id="line"),
++    ],
++)
++def test_each_currency_an_admitted_statement_holds_counts(
++    world: World, lines: list[tuple[str, str]], currencies: dict[str, Any]
++) -> None:
++    """USD is there once only: declared, of the balance, or of the line."""
++    world.rules(RULES + rule("over", "OVER", "Assets:Multi"))
++    world.proposed(world.statement(*lines, source="Assets:Multi", **currencies))
++    world.configure(currencies={"Assets:Multi": ("EUR",)})
++    world.proposed(
++        world.statement(("GROCER ABROAD", "-10.00"), source="Assets:Multi", month=2),
++        world.statement(("OVER THERE", "-20.00")),
++    )
++    assert world.row("GROCER ABROAD")["queue_reason"] == MULTI_REASON
++    into = world.row("OVER THERE")
++    assert (into["disposition"], into["queue_reason"]) == (
++        "queue",
++        "account has more than one currency",
++    )
++
++
++def test_a_rejected_statement_adds_no_currency(world: World) -> None:
++    """One wrong file does not hold every line of the account it names."""
++    world.rules(RULES + rule("over", "OVER", "Assets:Checking"))
++    wrong = world.propose(world.statement(("GROCER ABROAD", "-1.00"), currency="USD"))
++    assert wrong.code == 7, wrong.err
++    recorded = "SELECT status, source_account, statement_currency FROM statements"
++    assert [tuple(row.values()) for row in world.sql(recorded)] == [
++        ("rejected", "Assets:Checking", "USD")
++    ]
++
++    world.proposed(
++        world.statement(("GROCER ONE", "-10.00")),
++        world.statement(("OVER THERE", "-20.00"), source="Assets:Savings"),
++    )
++    for memo in ("GROCER ONE", "OVER THERE"):
++        row = world.row(memo)
++        assert (row["disposition"], row["queue_reason"]) == ("create", None)
++
++
++def test_a_posting_into_a_source_known_only_from_staging_is_queued(world: World) -> None:
++    world.rules(RULES + rule("over", "OVER", "Assets:Multi"))
++    world.proposed(
++        world.statement(("GROCER ABROAD", "-1.00"), source="Assets:Multi", currency="USD")
++    )
++    world.configure("Assets:Checking")
++    world.proposed(world.statement(("OVER THERE", "-20.00")))
++    row = world.row("OVER THERE")
++    assert (row["disposition"], row["queue_reason"]) == (
++        "queue",
++        "account has another currency",
++    )
++    assert row["proposed_account"] == "Assets:Multi"
++
++
++@pytest.mark.parametrize(
++    ("target", "reason"),
++    [
++        ("Assets:Multi", "account has more than one currency"),
++        ("Assets:Pound", "account has another currency"),
++    ],
++)
++def test_a_posting_into_a_source_of_other_currencies_is_queued(
++    world: World, target: str, reason: str
++) -> None:
++    split = f"""
++[[rule]]
++id = "part"
++match = {{ pattern = '^PART(?!\\w)' }}
++splits = [
++  {{ account = "Expenses:Fees", type = "fixed", cents = 100 }},
++  {{ account = "{target}", type = "remainder" }},
++]
++"""
++    world.rules(rule("over", "OVER", target) + split)
++    world.proposed(world.statement(("OVER THERE", "-20.00"), ("PART THERE", "-20.00")))
++    for memo in ("OVER THERE", "PART THERE"):
++        row = world.row(memo)
++        assert (row["disposition"], row["queue_reason"]) == ("queue", reason)
++        assert row["method"] == "rule"
++    assert world.row("OVER THERE")["proposed_account"] == target
++
++
++def test_a_transfer_between_sources_of_one_currency_is_not_held(world: World) -> None:
++    world.rules(rule("over", "OVER", "Assets:Savings"))
++    world.proposed(world.statement(("OVER THERE", "-20.00")))
++    assert world.row("OVER THERE")["disposition"] == "create"
++
++
++# --- 10. a source that left the configuration ---------------------------------------------
++
++
++def test_the_rows_of_a_removed_source_are_queued_and_come_back(world: World) -> None:
++    files = world.statement(("GROCER ONE", "-10.00"), source="Assets:Savings")
++    world.proposed(files)
++    before = world.row("GROCER ONE")
++
++    world.configure("Assets:Checking")
++    world.proposed(files)
++    held = world.row("GROCER ONE")
++    assert held["disposition"] == "queue"
++    assert held["queue_reason"] == "the source account is not configured"
++    for column in ("proposed_account", "method", "rule_id"):
++        assert held[column] == before[column]
++    assert held["revision"] > before["revision"]
++
++    world.configure()
++    world.proposed(files)
++    back = world.row("GROCER ONE")
++    assert (back["disposition"], back["queue_reason"]) == ("create", None)
++    assert back["revision"] > held["revision"]
++
++
++def test_a_removed_source_keeps_what_knn_proposed_from_its_history(world: World) -> None:
++    world.configure(knn=KNN)
++    files = world.statement(("DELTA CLUB", "-9.00"), source="Assets:Savings")
++    world.proposed(files)
++    before = world.row("DELTA CLUB")
++    assert (before["method"], before["proposed_account"]) == ("knn", "Expenses:Fun")
++
++    world.configure("Assets:Checking", knn=KNN)
++    world.proposed(files)
++    held = world.row("DELTA CLUB")
++    assert held["queue_reason"] == "the source account is not configured"
++    for column in PROPOSAL[2:]:
++        assert held[column] == before[column]
++
++
++def test_a_removed_source_with_two_currencies_is_told_as_removed(world: World) -> None:
++    """With a proposal, with none, and as an older ``propose`` staged it: that the source
++    is not configured comes before its currencies."""
++    memos = ("GROCER ONE", "ZQXV KWJH", "GROCER TWO")
++    files = world.statement(*[(memo, "-10.00") for memo in memos], source="Assets:Multi")
++    # Staging holds both currencies, so the source has two without its configuration.
++    world.proposed(files, world.statement(source="Assets:Multi", currency="USD", month=2))
++    assert {world.row(memo)["queue_reason"] for memo in memos} == {MULTI_REASON}
++    world.forget("GROCER TWO")
++
++    world.configure("Assets:Checking")
++    world.proposed(files)
++    for memo in memos:
++        row = world.row(memo)
++        assert row["disposition"] == "queue"
++        assert row["queue_reason"] == "the source account is not configured"
++    assert world.row("GROCER ONE")["proposed_account"] == "Expenses:Food"
++    assert world.row("ZQXV KWJH")["proposed_account"] is None
++    first = world.row("GROCER TWO")
++    assert (first["proposed_account"], first["rule_id"]) == ("Expenses:Food", "grocer")
++
++
++# --- 11. what is refused before the ledger loads ------------------------------------------
++
++
++def _bad_rules(world: World) -> None:
++    world.rules('[[rule]]\nid = "broken"\n')
++
++
++def _public_rules(world: World) -> None:
++    world.rules_file.chmod(0o644)
++
++
++def _bad_profile(world: World) -> None:
++    directory = world.rules_file.parent / "normaliser"
++    directory.mkdir()
++    (directory / "default.toml").write_text("rules = 'ZQXV-PATTERN'\n", encoding="utf-8")
++
++
++def _dangling_rules(world: World) -> None:
++    world.rules_file.unlink()
++    world.rules_file.symlink_to(world.root / "nowhere")
++
++
++def _knn(text: str) -> Any:
++    return lambda world: world.configure(knn="[knn]\n" + text)
++
++
++faulty = pytest.mark.parametrize(
++    ("spoil", "named"),
++    [
++        pytest.param(_bad_rules, "rule[1]", id="rules"),
++        pytest.param(_public_rules, "rules file", id="rules-mode"),
++        pytest.param(_dangling_rules, "rules file", id="rules-dangling"),
++        pytest.param(_bad_profile, "normaliser", id="normaliser"),
++        pytest.param(_knn("max_distance = 0.3\n"), "min_margin", id="one-key"),
++        pytest.param(_knn("min_margin = 0.5\n"), "max_distance", id="the-other-key"),
++        pytest.param(
++            _knn("max_distance = '0.3'\nmin_margin = 0.5\n"), "max_distance", id="text"
++        ),
++        pytest.param(_knn("max_distance = 0.3\nmin_margin = true\n"), "min_margin", id="bool"),
++        pytest.param(
++            _knn("max_distance = false\nmin_margin = 0.5\n"), "max_distance", id="false"
++        ),
++        pytest.param(
++            _knn("max_distance = -0.1\nmin_margin = 0.5\n"), "max_distance", id="distance-low"
++        ),
++        pytest.param(
++            _knn("max_distance = 1\nmin_margin = 0.5\n"), "max_distance", id="distance-1"
++        ),
++        pytest.param(_knn("max_distance = nan\nmin_margin = 0.5\n"), "max_distance", id="nan"),
++        pytest.param(_knn("max_distance = 0.3\nmin_margin = 0\n"), "min_margin", id="margin-0"),
++        pytest.param(
++            _knn("max_distance = 0.3\nmin_margin = 1.5\n"), "min_margin", id="margin-high"
++        ),
++    ],
++)
++
++
++@faulty
++def test_a_faulty_input_exits_2_before_the_ledger_loads(
++    world: World, spoil: Any, named: str
++) -> None:
++    files = world.statement(("GROCER ONE", "-10.00"))
++    world.proposed(files)
++    before = world.snapshot()
++    spoil(world)
++    world.ledger.write_text("this is no ledger\n", encoding="utf-8")
++
++    result = world.propose(files, world.statement(("GROCER TWO", "-11.00"), month=2))
++    assert (result.code, result.out) == (2, "")
++    assert named in result.err
++    assert "load error" not in result.err
++    for value in ("GROCER", "SYNTHETIC SHOP", "Expenses", "Assets", "10.00", "ZQXV"):
++        assert value not in result.err
++    assert world.snapshot() == before
++
++
++@faulty
++def test_a_faulty_input_does_not_upgrade_an_older_store(
++    world: World, spoil: Any, named: str
++) -> None:
++    files = world.statement(("GROCER ONE", "-10.00"))
++    world.proposed(files)
++    # The store as version 4 left it: version 5 only adds this table.
++    world.sql("DROP TABLE owned_file")
++    world.sql("PRAGMA user_version = 4")
++    before = world.store.read_bytes()
++    spoil(world)
++    result = world.propose(files)
++    assert result.code == 2
++    assert named in result.err
++    assert world.store.read_bytes() == before
++
++
++@faulty
++def test_a_faulty_input_makes_no_store(world: World, spoil: Any, named: str) -> None:
++    spoil(world)
++    result = world.propose(world.statement(("GROCER ONE", "-10.00")))
++    assert result.code == 2
++    assert named in result.err
++    assert not world.store.parent.exists()
++
++
++# --- 12. the review file ------------------------------------------------------------------
++
++
++def test_the_review_file_lists_every_row_with_its_proposal_marked_open(world: World) -> None:
++    world.rules(RULES + rule("over", "OVER", "Assets:Pound"))
++    world.proposed(
++        world.statement(
++            ("GROCER ONE", "-10.00"),
++            ("BUNDLE COVER", "-30.00"),
++            ("OVER THERE", "-20.00"),
++            ("ZQXV KWJH", "-7.00"),
++        )
++    )
++    text = world.review()
++    lines = shown(text)
++    expected = {
++        "GROCER ONE": "Expenses:Food",
++        "BUNDLE COVER": "(split)",
++        "OVER THERE": "Assets:Pound",
++        "ZQXV KWJH": "(none)",
++    }
++    for memo, account in expected.items():
++        proposal = world.row(memo)["proposal_id"]
++        found = [value for row_id, value in lines.items() if proposal.endswith(row_id)]
++        assert found == [("?", account)], memo
++    assert "Expenses:Insurance:A" in text
++    assert "Expenses:Insurance:B" in text
++
++
++# --- 13. standard error closed ------------------------------------------------------------
++
++# Writes to descriptor 1 as the ledger loads, and records where it points: with standard
++# error closed it is /dev/null, and never a library that an import left open at descriptor 2.
++WATCHING_PLUGIN = """\
++import os
++
++__plugins__ = ["watch"]
++
++
++def watch(entries, options_map):
++    with open(os.environ["WATCHED"], "w", encoding="utf-8") as found:
++        found.write(os.readlink("/proc/self/fd/1"))
++    os.write(1, b"a plugin's own words")
++    return entries, []
++"""
++
++
++def test_with_standard_error_closed_the_report_is_all_of_standard_output(
++    world: World,
++) -> None:
++    (world.root / "watching_plugin.py").write_text(WATCHING_PLUGIN, encoding="utf-8")
++    ledger = world.ledger.read_text(encoding="utf-8")
++    world.ledger.write_text('plugin "watching_plugin"\n' + ledger, encoding="utf-8")
++    watched = world.root / "watched"
++    files = world.statement(("GROCER ONE", "-10.00"))
++    run = "from autobook.cli import main; raise SystemExit(main())"
++    argv = [sys.executable, "-c", run, "propose", "--config", str(world.config), files]
++    done = subprocess.run(  # noqa: S603 - this interpreter and our own arguments
++        ["/bin/sh", "-c", f"{shlex.join(argv)} 2>&-"],
++        env=dict(
++            os.environ,
++            PYTHONPATH=os.pathsep.join([str(world.root), *(p for p in sys.path if p)]),
++            WATCHED=str(watched),
++        ),
++        capture_output=True,
++        text=True,
++        check=False,
++        timeout=60,
++    )
++    assert (done.returncode, done.stdout) == (0, "file 1: admitted\n")
++    assert watched.read_text(encoding="utf-8") == os.devnull
++    assert world.row("GROCER ONE")["rule_id"] == "grocer"
+diff --git a/tests/test_skeleton.py b/tests/test_skeleton.py
+index 7eebd04..5e829ed 100644
+--- a/tests/test_skeleton.py
++++ b/tests/test_skeleton.py
+@@ -26,6 +26,7 @@ IMPLEMENTED = {
+     "autobook.pipeline.classifier",
+     "autobook.pipeline.correlator",
+     "autobook.pipeline.decide",
++    "autobook.pipeline.disposition",
+     "autobook.pipeline.handback",
+     "autobook.pipeline.mining",
+     "autobook.pipeline.normaliser",
+diff --git a/tests/test_staging.py b/tests/test_staging.py
+index 1ef92bb..7ab123d 100644
+--- a/tests/test_staging.py
++++ b/tests/test_staging.py
+@@ -862,7 +862,9 @@ def test_a_version_1_store_is_upgraded_in_place_with_every_row_kept(world: World
+     # What version 1 staged is what the overlap rule now matches.
+     assert proposals(world) == 3
+     assert keys(world, again) == keys(world, MARCH) == [f"AB-{n:026d}" for n in range(3)]
+-    assert [r["revision"] for r in world.query("SELECT revision FROM proposals")] == [0] * 3
++    # The rows were staged with nothing proposed, and this run classified them for the
++    # first time: what a review shows of them changed, so their revision did.
++    assert [r["revision"] for r in world.query("SELECT revision FROM proposals")] == [1] * 3
+ 
+ 
+ def test_a_failed_upgrade_leaves_the_version_1_store_as_it_was(world: World) -> None:
+@@ -891,7 +893,8 @@ def test_an_unknown_version_is_refused(world: World, unknown: int) -> None:
+ 
+ 
+ def test_out_of_scope_rows_are_in_neither_the_queue_nor_the_counts(world: World) -> None:
+-    admit(world, MARCH)  # three pending rows, not yet dispositioned
++    admit(world, MARCH)  # three pending rows
++    write(world, "UPDATE proposals SET disposition = NULL")  # not yet dispositioned
+     for key, status, disposition in [
+         ("queued", "pending", "queue"),
+         ("outside", "pending", "out_of_scope"),

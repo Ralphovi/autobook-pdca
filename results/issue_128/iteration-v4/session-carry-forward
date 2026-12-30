@@ -1,0 +1,21 @@
+Keep the design and build on iteration 4's patch. Fix these local defects; each needs a test that fails on iteration 4's source.
+
+1. One approved transfer marks every held line of the same amount as already booked (`_taken`, src/autobook/pipeline/disposition.py:622, used at :463, :483, :659). One approval books one line only. A distinct FX line must stay `out_of_scope` and in the "book by hand" count, must not become "pending transfer", and must not become approvable that way. The result must not depend on which side the user approved. Cover, through propose / review-file / decide and a repeat propose:
+   - two -10.00 lines of A both ruled to G, with B's +10.00 line approved into A;
+   - OVER -10.00 ruled to G and SAVE -10.00 ruled to B, with B's BACK +10.00 approved into A: SAVE is the other side, OVER stays `out_of_scope`;
+   - the same with OVER as a split into G (1.00) and B (9.00), and a B line of +9.00 ruled to an expense: it stays "counterpart not bookable", never `create`.
+   Keep iteration 4's correct case: a single held line that the approved row really books is not reported as one to book by hand.
+
+2. A replaced approval stays in force when the gate leaves the row out (src/autobook/pipeline/decide.py:246, :414, :555; src/autobook/pipeline/review_parser.py:916). "Typed over" is judged against the proposal, not the approval staging holds. Where an `approved` row is left out and the saved postings differ from the approved ones, withdraw the approval (`pending`) and say so on standard error. Keep today's behaviour where they are the same.
+   Repro: Assets:Euro proposed; approve with Expenses:Food typed over; change the `open` of Assets:Euro to GBP or to no currency; save `a` with Assets:Euro again. Today decide exits 0 and Expenses:Food stays approved.
+
+3. A split with a part into G must be held whatever G's `open` says when another part is unusable, e.g. an account that is not open (src/autobook/pipeline/rules.py:806). Today it escapes the gate when G's `open` names no currency, and `fx_gate` is stored as `[]`.
+
+4. Add tests for the five untested behaviours; each named mutant must fail:
+   - review_parser.py:916, `found != shown` -> `not found <= shown` (a held leg that goes away);
+   - review_parser.py:925, `not found <= shown` -> `typed_over and found != shown` (an edit that removes one of two shown legs);
+   - rules.py:806, `"currency-not-allowed" in problems` -> `problem == "currency-not-allowed"`;
+   - correlator.py:175 and :180, returning no candidate with the duplicate-ID or unverified reason;
+   - decide.py:92, `left_out` removed from `_RECORDS_NOTHING`.
+
+Not decided at this sign-off, still open for the human: the lost automatic match for entries booked into an account whose `open` names no currency; the count-only notice until #299; partial delivery across #38, #299 and #317. Do not change behaviour for these in this round.

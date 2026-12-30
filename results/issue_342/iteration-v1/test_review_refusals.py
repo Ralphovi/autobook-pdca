@@ -1,0 +1,555 @@
+"""What ``review-file`` writes ``decide`` reads back, and no ``a`` books a line beside an
+entry that the review showed as offered and that is a regular match by now.
+
+The review-file specification (``docs/design/specs/review-file/v1.md``), R4 (with G5) and
+R9 to R11; the case IDs are those of its *Conformance* table. The commands run over a
+synthetic ledger and configuration in ``tmp_path``, through the worlds of
+``test_decide`` and ``test_review_candidates``. Everything is invented.
+
+Nothing of Autobook is imported at module scope or in a fixture: a missing piece must fail
+a test, not the collection.
+"""
+
+from __future__ import annotations
+
+import importlib
+import json
+import os
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.test_decide import (
+    CHECKING,
+    FOOD,
+    FUN,
+    HOUSEHOLD,
+    MEMO,
+    NAME,
+    World,
+    _coa,
+    _edit,
+    _facts,
+    _id,
+    _number,
+    _parse,
+    _record,
+)
+from tests.test_propose_classify import shown
+from tests.test_review_candidates import (
+    DEPOSIT as OTHER,
+)
+from tests.test_review_candidates import (
+    KEPT,
+    Books,
+    _autobook_id,
+    _offered,
+)
+from tests.test_review_candidates import (
+    A as SOURCE,
+)
+from tests.test_review_candidates import (
+    B as OWN,
+)
+
+# Names no Beancount ledger opens: each holds a character the file shows as U+FFFD, and the
+# first two are shown alike.
+HIDDEN = "Expenses:Zero\u200bWidth"
+HIDDEN_TOO = "Expenses:Zero\u200cWidth"
+SHOWN = "Expenses:Zero\ufffdWidth"
+
+# What `decide` says of an `a` beside an offered entry that is a regular match by now, and
+# how to go on, by the row's status.
+REGULAR = (
+    "an entry the review showed as only offered is now a regular match, so `a` cannot book"
+    " the line beside it: "
+)
+PENDING = f"{REGULAR}take a new review;"
+SKIPPED = f"{REGULAR}run `autobook propose`, then take a new review;"
+APPROVED = (
+    f"{REGULAR}the earlier decision stands; to decide again, save the row with `?` and then"
+    " take a new review;"
+)
+
+
+@pytest.fixture(autouse=True)
+def descriptor_1_restored() -> Iterator[None]:
+    """The commands leave descriptor 1 on standard error; put it back."""
+    saved = os.dup(1)
+    try:
+        yield
+    finally:
+        os.dup2(saved, 1)
+        os.close(saved)
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    return tmp_path
+
+
+@pytest.fixture
+def world(home: Path, capsys: pytest.CaptureFixture[str]) -> World:
+    return World(home, capsys)
+
+
+@pytest.fixture
+def books(home: Path, capsys: pytest.CaptureFixture[str]) -> Books:
+    return Books(home, capsys)
+
+
+def _path(account: str) -> tuple[str, ...]:
+    return tuple(account.split(":"))
+
+
+def _stage_parts(world: World, *parts: tuple[str, int]) -> str:
+    """A row a split rule proposed, with these parts in cents."""
+    return world.stage(
+        amount=-sum(cents for _, cents in parts),
+        disposition="create_split",
+        proposed_splits=json.dumps(
+            [{"account": list(_path(a)), "amount_cents": c} for a, c in parts]
+        ),
+        method="rule",
+        rule_id="parts",
+    )
+
+
+def _account(text: str, line_id: str) -> str:
+    """The account column of a row line or a posting line."""
+    tokens = text.split("\n")[_number(text, line_id) - 1].split()
+    return str(tokens[4 if tokens[1] == ">" else 5])
+
+
+def _amounts(text: str, row_id: str, **parts: str) -> str:
+    """``text`` with the amounts of the posting lines ``p1``, ``p2``, ... typed over."""
+    for name, amount in parts.items():
+        text = _edit(text, f"{row_id}.{name[1:]}", amount=amount)
+    return text
+
+
+def _splits(decision: Any) -> list[tuple[tuple[str, ...], int]]:
+    return [(posting.account, posting.amount) for posting in decision.splits]
+
+
+def _refused_at(world: World, text: str, facts: Any, line_id: str, reason: str) -> None:
+    """The parser refuses ``text`` for ``reason``, at the line ``line_id``."""
+    parser = importlib.import_module("autobook.pipeline.review_parser")
+    with pytest.raises(parser.ReviewFileError, match=reason) as raised:
+        _parse(world, text, facts)
+    assert raised.value.line == _number(text, line_id)
+
+
+# --- 1. an untouched part of an edited split (R11) ------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "beside", [(), (SHOWN,)], ids=["no account as shown", "an account as shown"]
+)
+def test_c324_an_untouched_part_of_an_edited_split_keeps_its_staged_account(
+    world: World, beside: tuple[str, ...]
+) -> None:
+    proposal = _stage_parts(world, (HIDDEN, 1250), (HOUSEHOLD, 7650))
+    text = world.review()
+    row_id = _id(text, proposal)
+    assert _account(text, f"{row_id}.1") == SHOWN
+    saved = _amounts(_edit(text, row_id, status="a"), row_id, p1="10,00", p2="79,00")
+    facts = _facts(world, saved, _coa(HIDDEN, *beside))
+
+    decision = _parse(world, saved, facts)[proposal]
+
+    assert _splits(decision) == [(_path(HIDDEN), 1000), (_path(HOUSEHOLD), 7900)]
+    _record(world, facts, decision)
+    row = world.row(proposal)
+    stored = json.loads(row["approved_splits"])
+    assert (row["status"], stored[0]["account"]) == ("approved", list(_path(HIDDEN)))
+
+
+def test_c358_an_untouched_part_keeps_its_staged_account_beside_an_added_one(
+    world: World,
+) -> None:
+    proposal = _stage_parts(world, (HIDDEN, 1250), (HOUSEHOLD, 7650))
+    text = world.review()
+    row_id = _id(text, proposal)
+    saved = _amounts(_edit(text, row_id, status="a"), row_id, p2="66,50")
+    saved += f"{row_id}.3  >  10,00  EUR  {FUN}\n"
+
+    decision = _parse(world, saved, _facts(world, saved, _coa(HIDDEN)))[proposal]
+
+    assert _splits(decision) == [
+        (_path(HIDDEN), 1250),
+        (_path(HOUSEHOLD), 6650),
+        (_path(FUN), 1000),
+    ]
+
+
+@pytest.mark.parametrize("status", ["a", "?", "s"])
+def test_c359_parts_shown_alike_are_read_as_text(world: World, status: str) -> None:
+    """With the first of them deleted and the rest renumbered, the column of what is then
+    ``.1`` does not say which account it stands for, so nothing is guessed."""
+    proposal = _stage_parts(world, (HIDDEN, 1000), (HIDDEN_TOO, 2000), (HOUSEHOLD, 5900))
+    text = world.review()
+    row_id = _id(text, proposal)
+    facts = _facts(world, text, _coa(HIDDEN, HIDDEN_TOO))
+    kept = [line for line in text.split("\n") if not line.startswith(f"{row_id}.")]
+    renumbered = "\n".join(kept) + (
+        f"{row_id}.0  >  -89,00  EUR  {CHECKING}\n"
+        f"{row_id}.1  >  30,00  EUR  {SHOWN}\n"
+        f"{row_id}.2  >  59,00  EUR  {HOUSEHOLD}\n"
+    )
+
+    saved = _edit(renumbered, row_id, status=status)
+    _refused_at(world, saved, facts, f"{row_id}.1", "no such account in the ledger")
+    # Nor where only amounts were changed and no number.
+    saved = _amounts(_edit(text, row_id, status=status), row_id, p1="11,00", p2="19,00")
+    _refused_at(world, saved, facts, f"{row_id}.1", "no such account in the ledger")
+
+
+def test_c359_parts_shown_alike_of_one_account_keep_it(world: World) -> None:
+    proposal = _stage_parts(world, (HIDDEN, 1000), (HIDDEN, 2000))
+    text = world.review()
+    row_id = _id(text, proposal)
+    saved = _amounts(_edit(text, row_id, status="a"), row_id, p1="11,00", p2="19,00")
+
+    decision = _parse(world, saved, _facts(world, saved, _coa(HIDDEN)))[proposal]
+
+    assert _splits(decision) == [(_path(HIDDEN), 1100), (_path(HIDDEN), 1900)]
+
+
+def test_c358_an_account_typed_on_a_part_of_an_edited_split_is_judged_as_typed(
+    world: World,
+) -> None:
+    proposal = _stage_parts(world, (HIDDEN, 1250), (HOUSEHOLD, 7650))
+    text = world.review()
+    row_id = _id(text, proposal)
+    saved = _amounts(_edit(text, row_id, status="a"), row_id, p1="10,00", p2="79,00")
+    saved = _edit(saved, f"{row_id}.1", account=FUN)
+
+    decision = _parse(world, saved, _facts(world, saved, _coa(HIDDEN)))[proposal]
+
+    assert _splits(decision)[0] == (_path(FUN), 1000)
+
+
+@pytest.mark.parametrize("status", ["a", "?", "s"])
+@pytest.mark.parametrize(
+    ("account", "reason"),
+    [
+        (CHECKING, "the destination is the source account"),
+        ("Expenses:Gone", "no such account in the ledger"),
+    ],
+)
+def test_c340_an_untouched_part_of_an_edited_split_is_checked_at_every_status(
+    world: World, account: str, reason: str, status: str
+) -> None:
+    proposal = _stage_parts(world, (account, 100), (FOOD, 200))
+    text = world.review()
+    row_id = _id(text, proposal)
+    saved = _amounts(_edit(text, row_id, status=status), row_id, p1="1,50", p2="1,50")
+
+    _refused_at(world, saved, _facts(world, saved), f"{row_id}.1", reason)
+
+
+# --- 2. a staged account named like a placeholder (R10, R11) --------------------------------
+
+PLACEHOLDERS = ["(split)", "(none)", "(orphaned match)"]
+
+
+@pytest.mark.parametrize("name", PLACEHOLDERS)
+def test_c360_a_row_whose_account_reads_as_a_placeholder_shows_none(
+    world: World, name: str
+) -> None:
+    proposal = world.stage(proposed_account=name)
+    text = world.review()
+    row_id = _id(text, proposal)
+
+    assert world.decide(text) == (0, "")
+    assert _account(text, row_id) == "(none)"
+    world.refused(_edit(text, row_id, status="a"))
+    assert world.decide(_edit(text, row_id, status="a", account=FOOD)) == (0, "")
+    row = world.row(proposal)
+    assert (row["status"], row["approved_account"]) == ("approved", FOOD)
+
+
+@pytest.mark.parametrize("name", PLACEHOLDERS)
+def test_c361_a_part_whose_account_reads_as_a_placeholder_shows_none(
+    world: World, name: str
+) -> None:
+    proposal = _stage_parts(world, (name, 1250), (HOUSEHOLD, 7650))
+    text = world.review()
+    row_id = _id(text, proposal)
+
+    assert world.decide(text) == (0, "")
+    assert _account(text, f"{row_id}.1") == "(none)"
+    world.refused(_edit(text, row_id, status="a"))
+    typed = _edit(_edit(text, row_id, status="a"), f"{row_id}.1", account=FOOD)
+    assert world.decide(typed) == (0, "")
+    row = world.row(proposal)
+    assert row["status"] == "approved"
+    assert json.loads(row["approved_splits"])[0]["account"] == list(_path(FOOD))
+
+
+def test_c325_none_typed_over_the_account_of_a_part_still_aborts(world: World) -> None:
+    proposal = _stage_parts(world, (FOOD, 1250), (HOUSEHOLD, 7650))
+    text = world.review()
+    row_id = _id(text, proposal)
+
+    assert "a posting needs an account" in world.refused(
+        _edit(text, f"{row_id}.1", account="(none)")
+    )
+
+
+# --- 3. too many posting lines (R9) ---------------------------------------------------------
+
+
+def _not_written(world: World, proposal: str) -> None:
+    """``review-file`` writes and records nothing, and names the row by its ID alone."""
+    before = world.digest()
+    cli = importlib.import_module("autobook.cli")
+
+    assert cli.main(["review-file", "--config", str(world.config)]) == 2
+    out, err = world.capsys.readouterr()
+
+    assert (out, world.digest()) == ("", before)
+    assert proposal in err
+    assert "nothing was recorded" in err
+    assert not [said for said in (MEMO, NAME, "Expenses", "Assets", "EUR") if said in err]
+
+
+def test_c362_a_split_of_10000_posting_lines_is_written_and_read(world: World) -> None:
+    proposal = _stage_parts(world, *[(FOOD, 1)] * 9999)
+    text = world.review()
+    row_id = _id(text, proposal)
+    assert f"\n{row_id}.9999 " in text
+
+    assert world.decide(_edit(text, row_id, status="a")) == (0, "")
+    assert world.row(proposal)["status"] == "approved"
+
+
+def test_c362_a_split_of_10001_posting_lines_is_not_written(world: World) -> None:
+    proposal = _stage_parts(world, *[(FOOD, 1)] * 10000)
+    world.update(proposal, name=NAME)
+
+    _not_written(world, proposal)
+
+
+def _book_postings(world: World, count: int) -> None:
+    """An entry of ``count`` postings that the row's search finds."""
+    lines = [f"  {CHECKING}  -42.90 EUR", f"  {FOOD}  42.90 EUR"]
+    lines += [f"  {FUN}  0.00 EUR"] * (count - len(lines))
+    with (world.root / "ledger.beancount").open("a", encoding="utf-8") as ledger:
+        ledger.write('2026-07-14 * "many"\n' + "\n".join(lines) + "\n")
+
+
+def test_c363_a_candidate_of_10000_posting_lines_is_written_and_read(world: World) -> None:
+    proposal = world.stage(proposed_account=FOOD)
+    _book_postings(world, 10000)
+    text = world.review()
+    assert ".9999 " in text
+
+    assert world.decide(text) == (0, "")
+    assert world.decide(_edit(text, _id(text, proposal), status="a")) == (0, "")
+
+
+def test_c363_a_candidate_of_10001_posting_lines_is_not_written(world: World) -> None:
+    proposal = world.stage(proposed_account=FOOD, name=NAME)
+    _book_postings(world, 10001)
+
+    _not_written(world, proposal)
+
+
+# --- 4. an offered entry that is a regular match by now (R4, G5) ----------------------------
+#
+# C238's setup: SHOP ONE is matched (`search`) to the hand-written entry H, which moves
+# 10.00 EUR to an account of the user's that is no source. The review is written while that
+# account's `open` names a second currency, so section 7 only offers H.
+
+ROW = "SHOP ONE"
+
+
+def _only_offered(books: Books) -> str:
+    books.write("by hand", f"{SOURCE}  -10.00 EUR", f"{OTHER}  10.00 EUR")
+    books.spent(ROW)
+    books.set(ROW, proposed_account=FOOD)
+    books.reopen(OTHER, "EUR,GBP")
+    text = books.review()
+    assert [line["fx_offered"] for line in books.baseline(text, ROW)["lines"]] == [True]
+    return text
+
+
+def _regular_now(books: Books) -> None:
+    """H stays as it is, and section 7 no longer only offers it."""
+    books.reopen(OTHER, "EUR")
+
+
+def _listed_again(books: Books) -> str:
+    """A new review lists the row, and shows H as the ordinary match it is."""
+    text = books.review()
+    assert books.row_id(text, ROW) in shown(text)
+    lines = books.baseline(text, ROW)["lines"]
+    assert [line["fx_offered"] for line in lines] == [False]
+    return text
+
+
+def test_c364_a_with_an_account_typed_over_is_refused(books: Books) -> None:
+    text = _only_offered(books)
+    typed = books.mark(text, ROW, "a", FUN)
+    _regular_now(books)
+
+    books.refused(typed, PENDING)
+
+    again = _listed_again(books)
+    books.accepted(books.mark(again, ROW, "a"))
+    assert books.state(ROW)[::2] == ("approved", "search")
+
+
+@pytest.mark.parametrize("confirmed", ["m", "a"])
+def test_c365_a_after_a_confirm_is_refused(books: Books, confirmed: str) -> None:
+    text = _only_offered(books)
+    if confirmed == "m":
+        books.accepted(books.choose(text, ROW, "by hand"))
+        _regular_now(books)
+    else:
+        _regular_now(books)
+        books.accepted(books.mark(books.review(), ROW, "a"))
+    stands = books.state(ROW)
+
+    books.refused(books.mark(text, ROW, "a"), APPROVED)
+
+    assert books.state(ROW) == stands
+    books.accepted(text)  # its row is `?`
+    assert books.state(ROW)[0] == "pending"
+    _listed_again(books)
+
+
+def test_c366_a_after_s_is_refused(books: Books) -> None:
+    text = _only_offered(books)
+    books.accepted(books.mark(text, ROW, "s"))
+    _regular_now(books)
+
+    books.refused(books.mark(text, ROW, "a"), SKIPPED)
+
+    books.propose_again()
+    _listed_again(books)
+
+
+def test_c367_a_create_recorded_while_offered_is_not_recorded_again(books: Books) -> None:
+    text = _only_offered(books)
+    saved = books.mark(text, ROW, "a")
+    books.accepted(saved)
+    _regular_now(books)
+
+    books.refused(saved, APPROVED)
+
+    books.accepted(text)
+    assert books.state(ROW)[0] == "pending"
+    _listed_again(books)
+
+
+def test_c368_a_after_the_match_was_given_up_is_refused(books: Books) -> None:
+    text = _only_offered(books)
+    books.accepted(books.choose(text, ROW, "by hand"))
+    books.accepted(text)
+    assert books.state(ROW)[:3] == ("pending", None, None)
+    _regular_now(books)
+
+    books.refused(books.mark(text, ROW, "a"), PENDING)
+
+    _listed_again(books)
+
+
+def test_c369_a_that_would_only_queue_the_row_is_refused(books: Books) -> None:
+    text = _only_offered(books)
+    typed = books.mark(text, ROW, "a", FUN)
+    _regular_now(books)
+    books.reopen(SOURCE, "")  # so the source account cannot book the line: L1 queues it
+
+    books.refused(typed, PENDING)
+
+
+def test_c370_a_beside_an_offered_entry_the_row_was_not_matched_to_is_refused(
+    books: Books,
+) -> None:
+    books.write("by hand", f"{SOURCE}  -10.00 EUR", f"{OTHER}  10.00 EUR")
+    books.paid("also by hand")
+    books.spent(ROW)
+    assert books.row(ROW)["matched_entry"] is None
+    books.set(ROW, proposed_account=FOOD)
+    books.reopen(OTHER, "EUR,GBP")
+    text = books.review()
+    offered = [line["fx_offered"] for line in books.baseline(text, ROW)["lines"]]
+    assert sorted(offered) == [False, True]
+    saved = books.mark(text, ROW, "a")
+    assert books.checked(saved).code == 0
+    _regular_now(books)
+
+    books.refused(saved, PENDING)
+
+    again = books.review()
+    books.accepted(books.mark(again, ROW, "a"))
+    assert books.state(ROW)[0] == "approved"
+
+
+# --- what stays as it was
+
+
+@pytest.mark.parametrize("account", [None, FUN], ids=["as shown", "typed over"])
+@pytest.mark.parametrize("first", [None, "m", "s"], ids=["at once", "after m", "after s"])
+def test_c238_a_beside_an_entry_still_only_offered_is_a_create(
+    books: Books, first: str | None, account: str | None
+) -> None:
+    text = _only_offered(books)
+    if first == "m":
+        books.accepted(books.choose(text, ROW, "by hand"))
+    elif first == "s":
+        books.accepted(books.mark(text, ROW, "s"))
+
+    books.accepted(books.mark(text, ROW, "a", account))
+
+    assert books.state(ROW) == ("approved", None, None, account or FOOD)
+
+
+@pytest.mark.parametrize("account", [None, FUN], ids=["as shown", "typed over"])
+@pytest.mark.parametrize("confirmed", [False, True], ids=["at once", "after a confirm"])
+def test_c234_a_beside_an_entry_changed_since_the_review_is_a_create(
+    books: Books, confirmed: bool, account: str | None
+) -> None:
+    text = _offered(books, account=FOOD)
+    postings = (f"{SOURCE}  -10.00 EUR", f"{FOOD}  10.00 EUR")
+    books.edit(0, "by hand", *postings, autobook_id=_autobook_id("A"))
+    if confirmed:
+        books.accepted(books.mark(books.review(), "SHOP ONE", "a"))
+
+    books.accepted(books.mark(text, "SHOP ONE", "a", account))
+
+    assert books.state("SHOP ONE") == ("approved", None, None, account or FOOD)
+
+
+@pytest.mark.parametrize("first", [None, "a", "s"], ids=["at once", "after a", "after s"])
+def test_c129_a_over_a_match_shown_as_an_ordinary_one_is_a_create(
+    books: Books, first: str | None
+) -> None:
+    books.paid("by hand")
+    books.spent(ROW)
+    books.set(ROW, proposed_account=FOOD)
+    text = books.review()
+    if first is not None:
+        books.accepted(books.mark(text, ROW, first))
+
+    books.accepted(books.mark(text, ROW, "a", FUN))
+
+    assert books.state(ROW) == ("approved", None, None, FUN)
+
+
+def test_c364_an_edit_that_changes_a_search_is_kept_and_creates_nothing(books: Books) -> None:
+    text = _only_offered(books)
+    typed = books.mark(text, ROW, "a", OWN)
+    _regular_now(books)
+
+    assert KEPT in books.accepted(typed)
+
+    assert books.state(ROW)[0::3] == ("pending", None)

@@ -1,0 +1,18 @@
+docs(0005): allow a written split on a row the FX gate queued
+
+The issue asks to reject such a split. It is settled the other way round: the
+maintainer decided that on a row the FX-leg gate only queued, the user may
+write one. The proposed account may be wrong, the user may already type over
+it, and the gate checks the parts as saved. `decide` behaves this way once
+the gate is in place, so no code changes.
+
+Proposal 0005 section 12 now says what an FX-gated row is, the one kind of
+row that takes no split: a row with create barred, or one that offers `m`
+only because of the candidate itself. The review-file specification follows
+it, open question 50 is withdrawn, and tests guard both sides of the rule.
+
+Writing a split approves nothing by itself. A part into another currency
+still refuses the file, and some parts leave the row pending with the edit
+kept.
+
+Fixes #230

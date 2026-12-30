@@ -1,0 +1,12 @@
+{
+  "mode": "new-pr",
+  "branch": "fix/238-reader-existing-bookmarks",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/307",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-24",
+  "id_pending": false,
+  "patch_digest": "bad256394681f85f950f371d7c9a608721f3736905ad69200ad5195b659f940d",
+  "cut_from": "3e067b0cc4c08ea260b42c469692695289e97d26"
+}

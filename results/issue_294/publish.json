@@ -1,0 +1,13 @@
+{
+  "mode": "stacked-pr",
+  "branch": "fix/294-review-spec-user-splits",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/337",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-26",
+  "id_pending": false,
+  "patch_digest": "2cd27fe8c31b7754c33713b274d106b045e2625d9d21c539a9d663386de6d274",
+  "cut_from": "14a890939bcc104e50b3e4888ae763f9e5f59aed",
+  "stacks_on": []
+}

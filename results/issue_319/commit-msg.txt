@@ -1,0 +1,24 @@
+feat(propose): classify pending rows with rules and kNN
+
+`autobook propose` only admitted statements, so every row of the review had
+no proposal and the user had to classify each line by hand. It now
+classifies every pending row on each run, through the rules file and then,
+where the new optional `[knn]` table sets both thresholds, kNN over the
+ledger's history and the user's review corrections. A row nothing decides
+stays queued, as do rows of an account that is not configured or has several
+currencies, and postings into another source of a different currency.
+
+A row whose proposal changes gets a new revision, so a review file written
+before the change can no longer approve it. A faulty rules file, normaliser
+profile or `[knn]` table is refused before the staging store is touched.
+
+There is no ledger search or transfer pairing in `propose` yet. A line the
+ledger already holds, and both sides of a transfer between own accounts, can
+be proposed as new entries, and an approval given to such a row stays.
+
+With standard output closed, commands that keep it for their own output now
+open descriptor 1 first, so no other file can take its place.
+
+Refs #232
+
+Fixes #319

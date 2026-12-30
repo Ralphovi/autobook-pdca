@@ -1,0 +1,13 @@
+{
+  "mode": "stacked-pr",
+  "branch": "fix/292-changed-match-needs-reset-first",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/335",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-26",
+  "id_pending": false,
+  "patch_digest": "af78a83cf17490b8c027608244d8868ee50aab3cb851988b562c7d7c2ea9c68b",
+  "cut_from": "550aecc062d2664147ac13964f123d8b9b79d58f",
+  "stacks_on": []
+}

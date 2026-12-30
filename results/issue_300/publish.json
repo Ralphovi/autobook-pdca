@@ -1,0 +1,12 @@
+{
+  "mode": "new-pr",
+  "branch": "enhancement/300-spec-entry-format",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/310",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-24",
+  "id_pending": false,
+  "patch_digest": "5919b90268aee6f8f18fd414b775917b966c2eaad763a54185bdab8960fbb636",
+  "cut_from": "d13e1476c074321576560a1aa40da5542a515768"
+}

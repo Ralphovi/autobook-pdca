@@ -1,0 +1,18 @@
+docs(review-file): reapprove `unverified` rows only by a typed `m`
+
+The review-file specification did not say what a review shows or records on
+the lines of an `unverified` row. A match the user had chosen could not be
+approved again where the row no longer offers `m` in general, and nothing
+stopped a file from marking the row's own entry as unrelated to it.
+
+A review now never writes `m` on an `unverified` row. Where one candidate line
+stands for the chosen entry alone, the user approves the match again by typing
+`m` on it. A file saved unchanged keeps the row's match, claim and approval.
+
+A new live check, L4, refuses `u` on the entry the user chose with `m` or the
+row wrote. Where that entry can no longer be located, it refuses `u` on every
+line not already covered by the judgement. Search matches are not covered.
+
+Documentation only; the code does not follow these rules yet.
+
+Fixes #211

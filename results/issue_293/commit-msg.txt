@@ -1,0 +1,20 @@
+docs(review-file): let a displayed FX match be declined
+
+A bank line can be matched to a ledger entry that later becomes one Autobook
+only offers, never takes by itself, for example because it now moves two
+currencies. Proposal 0005 lets the user decline that offer and book the line
+as new. The review-file specification refused the whole file instead,
+unrelated decisions included.
+
+Rule G3 now has an exception for a match that the review showed as such an
+offer. It does not apply to an unchanged entry that has since become an
+ordinary match again. A comment above the row warns that approving books the
+line again, or says what prevents that, and how to confirm the entry instead.
+
+An older review can still book a line beside an unchanged entry in some cases.
+The specification names known gaps of this kind as an open question.
+
+Specification only. No code changes; decide does not have the exception yet
+(#299).
+
+Fixes #293

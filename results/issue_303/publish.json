@@ -1,0 +1,13 @@
+{
+  "mode": "stacked-pr",
+  "branch": "fix/303-drop-x-for-bank-lines",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/339",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-26",
+  "id_pending": false,
+  "patch_digest": "df5350d6c8886d44c3373e87448d99963d5a85b93af43c7f73b30b6f1aae9fc4",
+  "cut_from": "b76581f7f0f4be774107283aa1c6c2febda02415",
+  "stacks_on": []
+}

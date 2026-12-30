@@ -1,0 +1,6 @@
+Change no byte rule and no expected bytes. The full `nox -s gate` passes with the new file tracked (rerun at sign-off: 8 sessions, 3196 tests, 198 links, 0 broken).
+1. `docs/design/specs/entry-format/v1.md:261` (R9): the span is called "what undo removes", but 0005 §10.5 also removes entries the user edited, and an indented line added below the last posting would be orphaned. Define the span as Autobook wrote it, and leave edited entries to #39 (AI-decided).
+2. `docs/design/specs/entry-format/v1.md:628` (E11): "Only a line of 0.00 booked to one account gives it" is wrong. Only a split's destination parts are never zero; a 0.00 source line can be split into +100 and -100 cents (`src/autobook/pipeline/review_parser.py:528-572`). Correct the sentence.
+3. The human allows two more changed files, beyond criterion 5: `docs/design/README.md` and `docs/design/architecture/05-building-block-view.md`, which still say this specification does not exist. Apply Appendix D of the previous build notes (`iteration-v4/build-notes.md` once archived).
+4. Raw control characters (R5, open question 8) stay as they are for this draft. They are to be settled with #106 before #38 is built.
+5. The red docs gate in Check is a harness fault (eduralph/pdca-harness#1119: added files are untracked). Do not work around it, and keep the README link.

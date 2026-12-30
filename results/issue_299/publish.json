@@ -1,0 +1,13 @@
+{
+  "mode": "stacked-pr",
+  "branch": "enhancement/299-candidate-lines-and-chosen-match",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/338",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-26",
+  "id_pending": false,
+  "patch_digest": "aa2d9f95e0b192a22a8a0ecfab9a4bd82dd3c9049326e1b73423a0b7026ba994",
+  "cut_from": "62a292ac084c64799ca7f80be0dce17667d9ad37",
+  "stacks_on": []
+}

@@ -1,0 +1,13 @@
+{
+  "mode": "stacked-pr",
+  "branch": "fix/206-fx-confirmation-per-candidate",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/315",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-26",
+  "id_pending": false,
+  "patch_digest": "249b48164b605f26c9affb4f2dfa06e9d3439f7c13a93796bf3a9d0b36f26b57",
+  "cut_from": "d4cc6a15f9c86a7445a6ce9071d8f026c1052db1",
+  "stacks_on": []
+}

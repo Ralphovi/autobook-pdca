@@ -1,0 +1,19 @@
+test(review-file): audit every conformance case against the tests
+
+The review-file specification says that an implementation conforms when its
+tests cover every case in its Conformance table, but nothing showed whether
+they do. Wrong cases and missing behaviour need to be found while version 1
+can still be edited.
+
+tests/review_file_cases.py now splits each of the 260 cases into parts and
+says for each part which tests cover it, or why none does: it needs something
+not built yet, the code contradicts it, or it is still untested. A new test
+keeps that list in step with the specification and with the tests pytest
+collects, and new and stricter tests cover parts that decide what gets booked,
+approved, released or withdrawn.
+
+Of 834 parts, 343 are covered, 335 are untested, 114 wait for unbuilt
+features and 42 are contradicted by the code. Autobook's behaviour and the
+specification are unchanged.
+
+Fixes #343

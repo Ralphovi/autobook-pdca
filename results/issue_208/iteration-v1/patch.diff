@@ -1,0 +1,105 @@
+diff --git a/.oss-scanner/threat_model.md b/.oss-scanner/threat_model.md
+index 11c7049..3007b99 100644
+--- a/.oss-scanner/threat_model.md
++++ b/.oss-scanner/threat_model.md
+@@ -870,7 +870,10 @@ the properties a finding breaks.
+     links and postings, §18.1), also for an entry Autobook created. An entry edited
+     since is not the match the user approved, even one that keeps its `autobook-id`,
+     date and source movement while another posting changes; another entry never takes
+-    its place.
++    its place. At `decide` only, a match the review recorded as **held** (shown on one
++    line with an identical entry), and that the row still holds, may resolve to that
++    entry and the identical copies of it shown, at least one and no more, each still
++    with that fingerprint (proposal 0005 §8.2).
+   - A matched entry is recorded by **identity**: a hand-written entry by its content
+     hash (*Ledger package*), an entry Autobook created by its `autobook-id`. One
+     candidate in the window is not one entry: to accept any match, searched or chosen,
+diff --git a/docs/design/proposals/draft/0005-beancount-ledger.md b/docs/design/proposals/draft/0005-beancount-ledger.md
+index ad5baad..373d655 100644
+--- a/docs/design/proposals/draft/0005-beancount-ledger.md
++++ b/docs/design/proposals/draft/0005-beancount-ledger.md
+@@ -1561,7 +1561,24 @@ prefix only selects the line. A chosen match's recorded identity must resolve
+ to exactly one entry that passes the match predicate, is unclaimed by another
+ row and still has the review fingerprint the review showed, at `decide`, at
+ apply, in the read-back, in recovery and in `autobook resolve`; other
+-candidates may remain. The same choice seen again is a no-op on an applied
++candidates may remain.
++
++There is one exception, at `decide` only: a chosen match that the review
++recorded as **held**, because it shows the entry on one line with an identical
++entry, such as a copy of it, so that no line can carry the row's `m`. The file
++saved with the row unchanged, or without the row, then keeps the match, as the
++same choice seen again. The row must still be `approved` with that match when
++`decide` reads the file: where a later decision has changed the row, that file
++is refused (exit 5), since a held match is kept, never chosen again. The held
++identity may resolve to the entry and the identical copies of it that the
++review showed (same identity and review fingerprint), at least one and no more
++than shown, and each of them must still have the review fingerprint the review
++showed. So a further copy, an edit of any of them that keeps its
++`autobook-id`, or an edit or a deletion that leaves none of them refuses the
++file (exit 5), and nothing is recorded. At apply, in the read-back, in
++recovery and in `autobook resolve` exactly one entry is still required.
++
++The same choice seen again is a no-op on an applied
+ row, or that row's approval on one not yet applied; a different one on an
+ applied row needs `autobook undo`. An `m` on a candidate line of any other
+ row aborts the parse (exit 5). `x` on the row rejects it: Autobook does not
+@@ -1751,19 +1768,24 @@ one alone; the rows become `rejected`, their claims released, the entries
+ left as the user's), recorded before batch
+ selection and never part of the write batch (after an `a` or `m` the row
+ stays `unverified` until `resolve` passes) — plus every **chosen match**
+-(§8.2) marked `m` in it — a trade-screen choice (§18.1), a §7 FX
+-confirmation or the match of a line of a multi-currency source account,
+-whatever the candidate's currencies: an `m` on a candidate is that row's
+-approval of the match, so `apply --from FILE` validates a choice from the
+-same file. A row that an
++(§8.2) that this file marks `m` or keeps as held — a trade-screen choice
++(§18.1), a §7 FX confirmation or the match of a line of a multi-currency
++source account, whatever the candidate's currencies: an `m` on a candidate is
++that row's approval of the match, so `apply --from FILE` validates a choice
++from the same file. A held match, kept by leaving its row unchanged or out
++(§8.2), is in the batch like a marked one: `apply` queues it while a copy of
++the entry exists (§18.1) and accepts the match once the copy is gone. A row that an
+ earlier `decide` left `approved` but that this file omits or no longer marks
+ `a` is not booked, and returns to `pending` — the same for a match an
+ earlier `decide` recorded from an `m` that this file no longer carries: the
+-recorded match is cleared and the row is decided by this file alone. This
+-implicit withdrawal applies only to provisional approvals (`approved`
+-rows); an `unverified` row omitted from the file keeps its match, its
+-claim and its state until `resolve` validates or rejects it. A stored
+-approval is never a substitute for the file being applied. It holds the lock until staging is
++recorded match is cleared and the row is decided by this file alone. Neither
++clause withdraws a held match that the file keeps (§8.2): the file names the
++review that recorded the match as held, so leaving its row unchanged, or out,
++is this file's own decision to keep it. This implicit withdrawal applies only
++to provisional approvals (`approved` rows); an `unverified` row omitted from
++the file keeps its match, its claim and its state until `resolve` validates
++or rejects it. A stored approval is never a substitute for the file being
++applied. It holds the lock until staging is
+ updated after step 7 or 8. A run that cannot take the lock, or refuses in recovery or the pre-image
+ check, changes nothing, staging included.
+ `decide` takes the same lock, and refuses while a batch journal exists
+@@ -3629,16 +3651,19 @@ to the review-file specification (below).
+   in the read-back and in recovery: the chosen entry must pass the ordinary predicate, be unclaimed
+   by another row, still have the review fingerprint the review showed, and be the
+   only entry with that identity (an identical second entry makes the choice
+-  ambiguous and queues the row). The candidate's review fingerprint as shown
++  ambiguous: at apply it queues the row, which stays `approved`, while the
++  copy exists). The candidate's review fingerprint as shown
+   must still match when `decide` records it; the hash prefix only selects
+   the line. `decide` runs the same check under the writer
+-  lock before it records the choice, so a candidate edited since the review
+-  aborts the parse; and it checks the
++  lock before it records the choice (for a held match with §8.2's exception,
++  which allows the identical copies the review showed), so a candidate edited
++  since the review aborts the parse; and it checks the
+   file's choices **together**, with every release and replacement they
+   make, before recording any of them: two `m` on one entry in one account
+   and currency abort the parse. Uniqueness among
+   candidates and the trade predicate apply only to automatic matches; a
+-  chosen identity must still resolve to exactly one entry (§8.2). On a row
++  chosen identity must still resolve to exactly one entry (§8.2, which excepts
++  a held match at `decide`). On a row
+   whose proposal is an automatic trade match, `a` confirms that match (a
+   candidate with movements in more than one currency, or any candidate of
+   a line on a multi-currency source account, is never one: §7

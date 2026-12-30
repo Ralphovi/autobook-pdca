@@ -1,0 +1,18 @@
+feat(reader): report each account's reconciliation bookmark
+
+A custom "autobook-reconciled" directive records how far a statement account
+has been reconciled with the bank. Autobook did not read these, so it had no
+way to know that an older entry is already settled and must not be offered
+as a new match.
+
+The "existing" contract, now version 3, carries the newest valid bookmark for
+each account and currency. Beancount checks nothing about a custom directive,
+so the reader checks each one itself. One that fails a check, or that
+disagrees with another on the latest date, does not count and is listed with
+its file, line and reason. The account then falls back to an earlier
+bookmark, or has none.
+
+Bookmarks are only reported. No candidate search is narrowed by them yet, and
+nothing writes them. Version 2 documents are refused.
+
+Fixes #238

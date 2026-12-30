@@ -1,0 +1,26 @@
+docs(recovery): specify crash recovery and autobook resolve
+
+If an apply or undo stops partway, the next run has to finish it, restore
+what was there, or stop without losing any version of the ledger. The
+recovery specification left both automatic recovery and `autobook resolve`
+as placeholders, so nothing said when a row may count as applied or be
+released, or what a user is told about the copies Autobook keeps.
+
+Fill in both: the decision table for automatic recovery, and the forms of
+`autobook resolve` with their exit codes and crash points, with conformance
+examples.
+
+Proposal 0005 governs these rules, except for three decisions that go
+beyond it or interpret it:
+
+- `resolve` makes every ledger file its decision depends on durable, not
+  only the owned file.
+- It names every version it keeps and says which may hold a save that the
+  ledger does not contain.
+- After an undo, a matched row is released only if the removal of at least
+  one created row is verified, and an edited or lost unverified match keeps
+  its claim.
+
+Documentation only; no code implements the document yet.
+
+Fixes #322

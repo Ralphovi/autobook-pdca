@@ -1,0 +1,13 @@
+{
+  "mode": "stacked-pr",
+  "branch": "fix/309-own-entry-dash-keeps-judgement",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/340",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-26",
+  "id_pending": false,
+  "patch_digest": "a24854e23a27a0b3a03f0b39c531d9e7fae7a5c1e174e492dd8f41921abad038",
+  "cut_from": "66bd794b17f539b87a91af6f43f924c0fa4393fd",
+  "stacks_on": []
+}

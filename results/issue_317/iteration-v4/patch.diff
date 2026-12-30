@@ -1,0 +1,2287 @@
+diff --git a/.oss-scanner/threat_model.md b/.oss-scanner/threat_model.md
+index 43756e9..dae12f0 100644
+--- a/.oss-scanner/threat_model.md
++++ b/.oss-scanner/threat_model.md
+@@ -56,9 +56,9 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+     4). Of the section 11 tables only `statements`, `statement_lines`, `proposals` and
+     `correction_holds` are written, by admission (a proposal is staged `pending`, with the
+     line's facts and an `AB-` ULID); a pending proposal's classification columns,
+-    `matched_entry` and `match_source`, and `transfers_pending`, by `propose`
+-    (*Classification*, below); `reviews`, by `review-file`; and the decision
+-    columns of `proposals` (`status`, `approved_account`, `approved_splits`,
++    `matched_entry` and `match_source`, and `transfers_pending`, by `propose`, which also
++    trims `human_correction` (*Classification*, below); `reviews`, by `review-file`; and
++    the decision columns of `proposals` (`status`, `approved_account`, `approved_splits`,
+     `human_correction`, `revision`, `matched_entry`, `match_source`, `applied_entry`), by
+     `decide` (#194, *Review file*, below); the others are empty. An older store (version 1
+     to 5) is upgraded in place, additively, in one transaction when `propose` or
+@@ -613,8 +613,9 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+     match, `disposition` (`create`, `create_split`, `queue` or `out_of_scope`),
+     `queue_reason`, `proposed_account`, `proposed_splits`, `method`, `rule_id`,
+     `confidence`, the two versions and the FX-leg gate's `fx_gate` and `match_held`, in the
+-    transaction of the admission. It writes no decision column, no other
+-    row and nothing to the ledger. A change of `disposition`, `queue_reason`,
++    transaction of the admission. Of the decision columns it writes only
++    `human_correction`, to take out what a row without a kept edit no longer needs; it
++    writes no other row and nothing to the ledger. A change of `disposition`, `queue_reason`,
+     `proposed_account`, `proposed_splits`, `method`, `rule_id`, `fx_gate` or `match_held`
+     raises the row's `revision`, so a review written before it cannot approve the row (but
+     for the first `match_held` after an upgrade, which `decide` reads from the row). A
+@@ -626,6 +627,16 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+     call with exit 2 and the store untouched (an older one is not upgraded, a missing one
+     is not made); a refused profile is not quoted. The index holds the `corpus` of the loaded
+     ledger and the rows of staging that review corrected.
++  - A `pending` row for which the user typed an account or split that `decide` kept (#317)
++    is proposed with it, in place of what the rules and kNN say; only the trade rules are
++    asked. It goes through the same gate, holds, pairing and screen, and is never
++    `out_of_scope`. One entry in the source account that fits is matched only where it
++    moves every account typed; else the row is queued, with a reason that tells of the
++    entry. That is so also where another line of the run takes the entry, where the FX-leg
++    gate would hold it, and where the source account is not configured: there is no
++    `match_held` then, so `decide` does not refuse `a`. Such a row can be booked a second
++    time where the entry was the same payment: the queue reason is the only warning until
++    #299, and apply has to search again (#38).
+   - It queues, whatever was decided, a row of a source account that is not configured or
+     has more than one currency.
+   - The **FX-leg gate** (`pipeline/fx_gate`, #128) keeps a line's amount out of an account
+@@ -666,10 +677,11 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+   - Limits: a match is only proposed. No candidate line shows its entry and nothing
+     confirms it (#299), so the row stays `pending`; a comment says the line is already in
+     the ledger, and `a` with an account typed over it is still approved as a create, which
+-    apply has to search again (#38). An account typed over in the review is not searched in
+-    the ledger (#317). A new line with an earlier date can take a match nobody has
+-    confirmed. The other side of a transfer can still be proposed as
+-    a `create` where the first side matched an entry that the other side's search does not
++    apply has to search again (#38). An account typed over in the review is searched in
++    the ledger only by the next `propose`, and only where `decide` keeps the edit. A new
++    line with an earlier date can take a match nobody has confirmed. The other side of a
++    transfer can still be proposed as a `create` where the first side matched an entry
++    that the other side's search does not
+     find (one the user booked as an expense, or dated more than five days from the other
+     side's line), or where the first side, approved to an expense account, is `applied`:
+     only an `approved` row holds it. The screen runs for pending rows only, and its
+@@ -736,9 +748,9 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+   checked before staging is opened; the rest, and every decision, run in one `BEGIN
+   IMMEDIATE` transaction begun before the first staging read, so the file is recorded
+   whole or not at all, and `--check` records nothing. A correction a decision records on
+-  a row a rule proposed (a saved account other than the one the row held) is counted
+-  against that rule in the same transaction; a count only grows, and a store too old to
+-  hold one refuses the decision. No message quotes the file.
++  a row a rule proposed (an account typed over whose saved record is not the one the row
++  held) is counted against that rule in the same transaction; a count only grows, and a
++  store too old to hold one refuses the decision. No message quotes the file.
+   `decide` runs the FX-leg gate on the saved postings of every row marked `a` that is not
+   `applied`, with the chart as loaded now and the currencies of the configuration and
+   staging, against the results the review recorded: a typed account with an excluded leg,
+diff --git a/docs/design/architecture/05-building-block-view.md b/docs/design/architecture/05-building-block-view.md
+index 6c0e769..8b6e1e0 100644
+--- a/docs/design/architecture/05-building-block-view.md
++++ b/docs/design/architecture/05-building-block-view.md
+@@ -1538,12 +1538,13 @@ statement cannot complete until the user corrects the ledger. After
+ completion, an edit is the user's, and `autobook status` reports that the
+ reconciled period changed (proposal 0005 §8.2).
+ 
+-**As built (#319, #320, #128).** `pipeline/disposition.py` searches, classifies, pairs and
+-screens the pending rows, and `autobook propose` runs it on every call, after admission, in
+-the same transaction and on the same ledger load: every `pending` row, of this call's
+-statements or an earlier one's, but a row whose `match_source` is `chosen` or `rebound`.
+-No other row's proposal or match is written, and no decision column (`approved_account`,
+-`approved_splits`, `human_correction`) is written.
++**As built (#319, #320, #128, #317).** `pipeline/disposition.py` searches, classifies,
++pairs and screens the pending rows, and `autobook propose` runs it on every call, after
++admission, in the same transaction and on the same ledger load: every `pending` row, of
++this call's statements or an earlier one's, but a row whose `match_source` is `chosen` or
++`rebound`. No other row's proposal or match is written. Of the decision columns it writes
++only `human_correction`, and only to take out what a row without a kept edit no longer
++needs (*A kept edit*, below).
+ 
+ - **The order** (proposal 0005 §7). (1) *Search* (*Correlator*): the rows above, without
+   trade lines, each for its account, currency and amount within ±5 days, cut to the
+@@ -1613,6 +1614,61 @@ No other row's proposal or match is written, and no decision column (`approved_a
+   currency", a trade line included. (3) A trade line is queued by the engine,
+   `no-clearing-account`, as no clearing account can be configured before #127. The first
+   two go before `out_of_scope` as well.
++- **A kept edit** (proposal 0005 §7, *A user's edit survives*) is a `pending` row whose
++  `human_correction` holds `saved`: the user typed that account or split, and has not
++  withdrawn it. That is how a later step recognises such a row. **No rule or model decided
++  what it proposes**, whatever its `method` and `rule_id` name.
++  - The rules are asked only whether it is a **trade line**. If it is, the row is treated
++    as any trade line and `human_correction` becomes NULL: a trade line's destination is
++    never the user's to choose.
++  - Otherwise the saved account is `proposed_account` with `create`, or the saved parts are
++    `proposed_splits` with `create_split`, in place of the classifier's result. The
++    FX-leg gate, the holds, the pairing with its reservation, the screen and the revision
++    apply as to any proposal. `method`, `rule_id`, `confidence`, `classifier_version` and
++    `normaliser_version` are not written: they describe the proposal the user corrected,
++    and a new rule written there would be charged with a correction never made against it.
++    So a changed or removed rule does not end the edit.
++  - The gate treats it as **only proposed**: a leg it cannot book queues the row, "possible
++    FX leg", and never makes it `out_of_scope`. A leg of unknown currency queues it,
++    "destination currency unknown", and the user can accept it as proposed, having seen
++    that, unless an entry that moves the account waits to be confirmed (below).
++  - An account that cannot be booked on the row's date or in its currency queues the row
++    with the engine's code (`account-not-open`, `currency-not-allowed`). The account stays
++    proposed. The code follows the gate's reason where another part of a split has one
++    ("destination currency unknown; account-not-open"): the user can accept an unknown
++    currency, but `decide` refuses the file for a closed account. Only
++    `currency-not-allowed` is left out for an account that the gate itself holds.
++  - The search runs for it too, once the lines before it are settled: what the row is told
++    of an entry depends on which of them keep theirs. One entry that fits and moves **every**
++    account the user typed is the match, as for any row, and the record stays in case the
++    entry goes. This goes before `account-not-open`: where the account was closed after the
++    entry and before the line's date, the booking exists and nothing is created. An entry
++    that does not move them all is not taken: the row is `queue`, "the ledger already holds
++    an entry of this amount that does not move the typed account", with the edit proposed,
++    no `matched_entry` and no `match_held`, and it is not eligible for the pairing. It
++    claims nothing, so the entry is free for the lines after it.
++    - The row says so whichever line comes first. Where matches of this run have taken every
++      entry that fits, it is told of those that do not move the typed account, for nobody
++      has confirmed these matches yet: of one with the reason above, of several with
++      "ambiguous match". Once the user has confirmed such a match, or has typed an account
++      the entry moves and `propose` has run, the reason goes.
++    - The same goes for an entry that the FX-leg gate would hold or that moves more than one
++      currency, and for a typed account that the gate holds: the user can still approve the
++      row. The gate's reason comes first, as always ("destination currency unknown; the
++      ledger already holds …"). An entry that **does** move every account typed and that the
++      gate holds is an early match like any other: `match_held` is set, and `a` is refused
++      until the entry can be confirmed (#299).
++    - No other reason hides it, since nothing else tells of the entry and `a` is not
++      refused: it follows the engine's code ("account-not-open; the ledger already holds …")
++      and the hold of a source account that is not configured ("the source account is not
++      configured; the ledger already holds …").
++    - An entry that does move the typed account goes to the first line that fits it, as for
++      any row. A row that gets none is taken for another transfer: it is `create`, is paired,
++      and is not told of the entry.
++  - A `pending` row whose record holds no `saved` has no edit: it is classified like any
++    row, and `proposed` and `kept_edit` are taken out of the record (NULL where nothing is
++    left). Where its source is not configured and it still proposes an edit the user has
++    taken back, it is classified again instead of keeping that proposal.
+ - **Revisions.** A change of `disposition`, `queue_reason`, `proposed_account`,
+   `proposed_splits`, `method`, `rule_id`, `matched_entry` or `match_source`, NULL
+   included, or of `fx_gate` or `match_held`, raises the row's `revision`, so
+@@ -1628,8 +1684,9 @@ No other row's proposal or match is written, and no decision column (`approved_a
+ 
+ Not built: the LLM tail (#45); the trade screens (#127); payment providers (#233);
+ candidate lines in the review file (#299), so nothing lets the user confirm a proposed
+-match, or the entry of a dropped one, and a matched row stays `pending`; and a search for
+-an account typed over in the review (#317). The screen's findings are not stored.
++match, or the entry of a dropped one, and a matched row stays `pending`. An account typed
++over in the review is searched only by the next `propose`, and only where the edit is kept.
++The screen's findings are not stored.
+ 
+ #### FX-leg gate
+ 
+@@ -1712,7 +1769,8 @@ add up to zero in one move nothing there.
+   queued over one candidate, if that moves more than one currency, whatever its accounts
+   (a conversion, a payment abroad), or the gate would hold it: it keeps the search's
+   reason if its own postings pass. Confirming the entry needs its candidate line (#299). A
+-  row with several candidates is queued as "ambiguous match", which bars no `a`.
++  row with several candidates is queued as "ambiguous match", which bars no `a`. Nor does
++  an entry that does not move what the user typed for the row (*A kept edit*).
+ - **The reason of a held row** is the gate's, whatever the search found. Where
+   `match_held` is set, the review file says in a comment that an entry may be the line.
+   Several candidates set nothing, so their reason follows the gate's: "possible FX leg;
+@@ -1783,7 +1841,10 @@ review as stale).
+ `propose` writes a classification or a match to staging (*Disposition*), and the FX-leg
+ gate's result, but no batch, rule-`auto` or ambiguity gate, so **every row the command
+ shows is `?`**, with its proposed account, `(split)` with its postings, or `(none)`, and no
+-candidate line. A row the FX-leg gate holds has R12's `FX gate:` comment, which names each
++candidate line. A row whose proposal the user has typed over (a kept edit, or one taken back
++that `propose` has not yet replaced) has no `rule` or `knn` comment and is never pre-marked:
++it shows what the user typed or, until the next `propose`, what the user has already
++corrected. A row the FX-leg gate holds has R12's `FX gate:` comment, which names each
+ account, currency and result, and `may_premark` refuses a row with such a leg whatever the
+ other gates say. A matched row is `(none)` with the comment "already in the ledger: typing
+ an account and marking it a would book it twice", which names no entry. That comment is the
+@@ -1922,14 +1983,35 @@ which holds no review (exit 3). So a refusal and `--check` leave the store byte-
+ - `human_correction` is NULL where the saved destination is the proposed one, else
+   `{"proposed": …, "saved": …}`, each an account's path components, a split's posting
+   list, or `null`. A rebind adds `matched_entry`, `match_source` and `applied_entry`, the
+-  match it replaced.
++  match it replaced. `proposed` is always what the **classifier** had proposed. A `pending`
++  row with `saved` has a **kept edit**, which `propose` proposes the row with
++  (*Disposition*), so its `proposed_account` is then the user's own. For such a row, and
++  for one that has had such an edit:
++  - `proposed` is carried over from the record, never read from the proposal.
++  - `saved` is the destination the file gives the row, typed over or, for `a`, shown
++    unedited, and is left out where that is `proposed`: there is no correction, but
++    `proposed` stays. `s` and `x` approve nothing, so where nothing is typed over, `saved`
++    is the kept edit, whatever the row shows: none where it is matched, and the classifier's
++    account where `propose` has not yet proposed it with the edit. Typing the edit again
++    is then no second correction.
++  - **`kept_edit`**, in the form of `saved`, holds the edit the row had, once the row is
++    decided and the result is not itself a kept edit. Later decisions carry it along.
++    Only a row that had a kept edit has it.
++  - A withdrawal leaves the row `pending`: it makes `kept_edit` the `saved` one again and
++    removes the member. A row without it is cleared.
++  - A match the user confirms or chooses, and a rebind, save no destination; they keep
++    `proposed` and `kept_edit`. So does the withdrawal of a rebind that repaired an
++    `applied` row, which leaves it `applied`.
+ - `proposals.proposed_splits` and `approved_splits` hold the destination postings of a
+   split, `[{"account": […], "amount_cents": 1250}, …]`, with the ledger's sign, in the
+   row's currency. `review-file` shows a split stored in this form. `propose` writes
+   `proposed_splits` for a line a split rule decides.
+ - `decide.corrected_rows` gives the `approved` and `applied` rows whose saved destination
+-  is not the proposed one as kNN index rows with provenance `corrected`. A split has no
+-  one destination and gives none. `propose` adds them to its kNN index (*Disposition*).
++  is not the one the classifier proposed as kNN index rows with provenance `corrected`. Of
++  a row with `kept_edit` that is one whose record has `saved`; of any other, one whose
++  `approved_account` is not its `proposed_account`, or that had a split proposed. A split
++  saved has no one destination and gives none. `propose` adds them to its kNN index
++  (*Disposition*).
+ 
+ **What `decide` does not do yet.**
+ 
+@@ -1946,7 +2028,9 @@ which holds no review (exit 3). So a refusal and `--check` leave the store byte-
+ - R3's *A destination typed over* applies where the review record holds `shown` for the
+   row. A review written from staging records no search result there, so `a` on an account
+   typed over is recorded as usual, but for the FX-leg gate, above; proposal 0005 section
+-  10.3 has `apply`, not built yet, search the destination again.
++  10.3 has `apply`, not built yet, search the destination again. Where the edit is kept
++  instead, the next `propose` searches the row and proposes it with the edit
++  (*Disposition*).
+ - A split the user writes leaves `disposition` and `method` as `propose` wrote them;
+   `create_split` and `user_split` (proposal 0005 section 12) need a staging migration,
+   since `method` allows neither.
+@@ -2070,12 +2154,13 @@ a refusal exits 2 with no `--out`.
+   reason, for going on would offer rejected candidates again without saying so.
+ - **Stale rules** (`autobook.pipeline.rule_staleness`, proposal 0004 §4, "Rules go
+   stale"). `decide` counts each correction review records against a rule, in the
+-  transaction that records it: on a row the rule proposed (`method = 'rule'`), a
+-  `human_correction` whose `saved` account is not the one the row held before. A rebind,
+-  a reject that only replaces a match and a correction saved again unchanged are none; a
+-  correction withdrawn and made again is one more, and withdrawing never lowers the
+-  count. A rule of the rules file is **stale** where its count is above the count its
+-  latest acceptance recorded (the baseline), where that acceptance left it suspended (a
++  transaction that records it: on a row the rule proposed (`method = 'rule'`), an account
++  or split the file types over whose `saved` record is not the one the row held before. A
++  rebind, a reject that only replaces a match, a kept edit approved as shown, a withdrawal
++  and a correction saved again unchanged are none; a correction withdrawn and made again is
++  one more, and withdrawing never lowers the count. A rule of the rules file is **stale**
++  where its count is above the count its latest acceptance recorded (the baseline), where
++  that acceptance left it suspended (a
+   re-acceptance whose numbers missed a bar, or any acceptance of a rule review corrected
+   before its first one), or where it is `created-by = "mined"` and has no acceptance
+   record (on a store of version 2 or older, every mined rule). One correction suspends.
+@@ -2571,7 +2656,11 @@ the `revision` it raises, *Disposition*) and `correction_holds` (its
+ `hold_id` is derived from the kind, the file and the identity, so a hold raised again is the
+ same row). `review-file` writes one `reviews` row per run, and `decide` writes the decision
+ columns of the listed `proposals` (*Review file*, above), and counts in `rule_corrections`
+-each correction against a rule in the same transaction (version 4). `rules accept` writes
++each correction against a rule in the same transaction (version 4). `propose` writes one of
++those columns, `human_correction`: it takes `proposed` and `kept_edit` out of the record of
++a `pending` row without a kept edit, and clears that of a trade line. A kept edit is a
++`pending` row whose record holds `saved` (`load_saved`); no column of its own marks it.
++`rules accept` writes
+ `rule_acceptances` and `rule_rejections` (version 3, with version 4's two columns). The
+ first `propose` that commits writes `owned_file` (version 5). `propose` writes the two
+ columns of version 6, `fx_gate` and `match_held` (*FX-leg gate*).
+diff --git a/docs/design/architecture/09-build-order-and-roadmap.md b/docs/design/architecture/09-build-order-and-roadmap.md
+index 6064319..37411a4 100644
+--- a/docs/design/architecture/09-build-order-and-roadmap.md
++++ b/docs/design/architecture/09-build-order-and-roadmap.md
+@@ -46,7 +46,7 @@ are the contracts between the ledger package and the rest (section 5.1).
+ | 4 | D0 + D2 | Paperless spikes for bills, then the linkage backtest | **The second premise**: linked bills resolve a meaningful share of the residual. Read-only. **Decision point** for D3 and D4; **proposal 0002 is accepted or revised on this report.** | done. Built, with tests on synthetic data: the read-only paperless client, the bill matcher and the linkage report (`python -m autobook.pipeline.trial linkage`), whose residual is the kNN's abstentions, not yet the full cascade's. The D0 checks and the report on real data are recorded in [proposal 0002, *D2 result*](../proposals/draft/0002-document-driven-booking-via-paperless.md#d2-result) (#182): 163 of the 13,438 rows the kNN abstains on gain a linked bill (1.2 %; 3.2 % from 2024, where bills are densest), a share bounded by how many payments in a private book have a bill. The share is small, so proposal 0002 is revised on it: **Decision: keep D3; defer D4** until there is meaningful demand for document-keyed rules. Accepting proposal 0002 is a separate step |
+ | 5 | 3 | OFX input, admission, staging, dedup | Statements become staged lines with stable keys; a bad statement is rejected whole | built, with tests on synthetic statements: the OFX parser and admission with the full balance chain (#30: #160, #161), and the staging store with dedup and the overlap rule (#31), run as `autobook propose`. Not yet built: the check of an account's first statement against the ledger's balance (proposal 0005 §5), so a first statement that disagrees with the ledger is not rejected for it; completing a statement, and admission against the bookmark that completion leaves in the ledger. The last two come with the writer (#274). Open follow-up: #173 (a changed memo format can be refused with the wrong reason) |
+ | 6 | 6 + R2 | Review file with its strict parser; rules file, rule engine and the candidate file for accepting mined rules. S1 waits for step 4 (order 7) | **The loop closes here**: real statements in, accepted rules first, proposals shown, decisions recorded. Until the writer exists, `autobook decide` records the saved review file's decisions to staging and nothing is written, so shadow mode is the default state | partly built. Built, with tests on synthetic data: the renderer and `autobook review-file` (#32); the strict parser and `autobook decide`, which refuses a file that is not private and records its decisions to staging (#33: #194, #195); the rules file, its engine and the precedence order (#42); and R2: `autobook trial mine` with the candidate file, `autobook rules accept`, and the count `decide` keeps of the corrections to rows a rule proposed, from which `trial mine` offers a corrected mined rule again (#179). `propose` classifies the pending rows through the rules file and kNN and records the result in staging, so the review shows the proposed account. Not yet built: pre-marking (#46), so every row is shown as `?`; a corrected mined rule's loss of its `auto` changes only what may be pre-marked, so it takes effect only then. The review-file specification is still a draft (#126, made stable by #197) |
+-| 7 | 4 | Correlation pass: transfers within and across batches, `match_existing`. S1: broker settlement lines to the clearing account (proposal 0005 §18.1) | No transfer booked twice, within a batch or across batches | partly built. Built, with tests on synthetic data: the `match_existing` search and its claims (#36), the transfer pairing pass with its `transfers_pending` reservations (#297), and the amount-independent screen of creates against booked entries (#298). `propose` runs all three in the transaction of its admission (#320). The FX-leg gate keeps a transfer into another currency from being booked, on proposals, early matches and in `decide` (#128). Not yet built: S1 (#127) |
++| 7 | 4 | Correlation pass: transfers within and across batches, `match_existing`. S1: broker settlement lines to the clearing account (proposal 0005 §18.1) | No transfer booked twice, within a batch or across batches | partly built. Built, with tests on synthetic data: the `match_existing` search and its claims (#36), the transfer pairing pass with its `transfers_pending` reservations (#297), and the amount-independent screen of creates against booked entries (#298). `propose` runs all three in the transaction of its admission (#320). The FX-leg gate keeps a transfer into another currency from being booked, on proposals, early matches and in `decide` (#128). An account the user typed that `decide` could not approve is proposed by the next `propose`, with the same search, pairing and screen (#317). Not yet built: S1 (#127) |
+ | 8 | 5 | Ledger writer: `init`, apply, read-back, assertions, undo; the entry-format, `apply-in` and recovery specifications | Writes are exact, whole or nothing, confirmed by read-back, idempotent and reversible | planned |
+ | 9 | D3 | Bill linking; `autobook-doc` on created entries | Links are right and change nothing else; on a match nothing is written and the link is in staging only; order-independent matching | planned |
+ | 10 | S2 | Its own proposal first, bound by proposal 0005 §18; then investment statements: OFX `INVSTMTRS` input and admission, the `positions` contract, purchases and sales at cost, lots named through the ledger's booking, the positions assertion | Units are booked exactly, lots are reduced as the ledger's booking method reduces them, and a wrong investment statement is rejected whole | planned ([ADR-0006](../adr/0006-securities-and-foreign-currency-in-scope.md) is Proposed) |
+diff --git a/src/autobook/pipeline/decide.py b/src/autobook/pipeline/decide.py
+index 34698e4..11eb6a3 100644
+--- a/src/autobook/pipeline/decide.py
++++ b/src/autobook/pipeline/decide.py
+@@ -14,13 +14,25 @@ error leaves the store as it was. Nothing here reads or writes a ledger.
+ :func:`record` is the second half, over typed decisions. It records what no review
+ written from staging can show yet (a match, a rebind), which :func:`decide` refuses.
+ 
++**The record of an edit.** ``human_correction`` holds ``proposed``, what the classifier
++had proposed, and ``saved``, the destination the file gives the row where that differs. A
++``pending`` row with ``saved`` has a **kept edit**, which ``propose`` proposes the row with,
++so the row's proposal is then the user's own: ``proposed`` is carried over from the record,
++never read from the proposal. Once such a row is decided and the result is no kept edit,
++``kept_edit`` holds the edit it had, in the form of ``saved``, and later decisions carry it
++along. A withdrawal makes it the ``saved`` one again, but for that of a rebind which leaves
++the row ``applied``. A match the user confirms or chooses, and a rebind, save no
++destination. A row marked ``s`` or ``x`` with nothing typed over keeps the edit as
++``saved``, whatever it shows. A row that never had a kept edit has no ``kept_edit``.
++
+ **Corrections against a rule** (proposal 0004 section 4, "Rules go stale"). Both count,
+ in the transaction that writes them, each correction a decision records on a row a rule
+-proposed (``method = 'rule'``): a ``human_correction`` whose ``saved`` account is not the
+-one the row held, as :func:`load_facts` read it. A rebind, a reject that only replaces a
+-match and a correction saved again unchanged are none; a correction withdrawn and made
+-again is one more. A store older than version 4 cannot count one, so a decision that
+-would record one there is refused, ``check`` or not (:class:`staging.StoreError`).
++proposed (``method = 'rule'``): an account or split the file types over whose ``saved``
++record is not the one the row held, as :func:`load_facts` read it. A rebind, a reject that
++only replaces a match, an edit approved as shown, a withdrawal and a correction saved again
++unchanged are none; a correction withdrawn and made again is one more. A store older than
++version 4 cannot count one, so a decision that would record one there is refused, ``check``
++or not (:class:`staging.StoreError`).
+ 
+ **The FX-leg gate** (:mod:`autobook.pipeline.fx_gate`) runs in the parser over the saved
+ postings of every row marked ``a`` that is not ``applied``, with the chart as loaded now,
+@@ -92,6 +104,9 @@ _CLAIMS = frozenset(
+ # The outcomes that record nothing, which G2 does not judge (the spec, G2).
+ _RECORDS_NOTHING = frozenset({"noop", "kept_orphan", "left_out"})
+ 
++# The outcomes that record the destination the file gives the row (`_correction`).
++_SAVES = frozenset({"create", "queued", "typed_over", "skip", "reject"})
++
+ 
+ def _path(account: str | None) -> Account | None:
+     return None if account is None else tuple(account.split(":"))
+@@ -398,6 +413,44 @@ def _correction(row: StagedRow, decision: Decision) -> dict[str, Any] | None:
+     return {"proposed": proposed, "saved": _plain(decision.destination, decision.splits)}
+ 
+ 
++def _edit_history(row: StagedRow) -> tuple[object, object] | None:
++    """What the classifier had proposed and the edit the row has, of a row with a kept edit
++    or with the record of one (``kept_edit``); None for any other."""
++    record = staging.load_correction(row.human_correction)
++    kept = record.get("saved") if row.status == "pending" else None
++    edit = record.get("kept_edit") if kept is None else kept
++    return None if edit is None else (record.get("proposed"), edit)
++
++
++def _carried(
++    outcome: str, row: StagedRow, decision: Decision, changes: dict[str, Any]
++) -> dict[str, Any]:
++    """``changes`` with the ``human_correction`` that a row with a kept edit, or with the
++    record of one, gets; those of any other row are what ``outcome`` sets."""
++    history = _edit_history(row)
++    if history is None or outcome in _RECORDS_NOTHING:
++        return changes
++    proposed, edit = history
++    if outcome == "withdraw":
++        return {**changes, "human_correction": {"proposed": proposed, "saved": edit}}
++    if outcome in _SAVES:
++        saved = _plain(decision.destination, decision.splits)
++        if outcome in ("skip", "reject") and not decision.typed_over:
++            # It approves nothing, so whatever the row shows, nobody has taken the edit back.
++            saved = edit
++        record = _rebind(row) if outcome == "reject" else {}
++        record["proposed"] = proposed
++        if saved != proposed:
++            record["saved"] = saved
++    elif "human_correction" in changes:  # a match or a rebind saves no destination
++        record = {**(changes["human_correction"] or {}), "proposed": proposed}
++    else:
++        return changes  # the record stands
++    if changes.get("status", row.status) != "pending" or "saved" not in record:
++        record["kept_edit"] = edit
++    return {**changes, "human_correction": record}
++
++
+ def _changes(  # noqa: PLR0912, PLR0915 - one case per outcome
+     outcome: str, row: StagedRow, decision: Decision
+ ) -> dict[str, Any]:
+@@ -595,9 +648,10 @@ def _plan(
+         outcome = _Table(row, decision, listed).outcome()
+         if decision.reasserts and outcome not in _RECORDS_NOTHING:
+             _check_reasserted(row, decision, listed)
++        recorded = _carried(outcome, row, decision, _changes(outcome, row, decision))
+         changes = {
+             column: value
+-            for column, value in _changes(outcome, row, decision).items()
++            for column, value in recorded.items()
+             if value != _current(row, column)
+         }
+         if changes:
+@@ -631,18 +685,23 @@ def _saved(correction: object) -> tuple[bool, object]:
+ 
+ 
+ def _counted(
+-    store: staging.Store, facts: ReviewFacts, planned: Mapping[str, Mapping[str, Any]]
++    store: staging.Store,
++    facts: ReviewFacts,
++    decisions: Sequence[Decision],
++    planned: Mapping[str, Mapping[str, Any]],
+ ) -> dict[str, int]:
+     """For each rule, how many corrections against it the ``planned`` changes record: a
+-    row it proposed whose new ``human_correction`` saves a destination other than the one
+-    the row held as ``facts`` read it (none held counts as other).
++    row it proposed that the ``decisions`` type over and whose new ``human_correction``
++    saves a destination other than the one the row held as ``facts`` read it (none held
++    counts as other).
+ 
+     :raises staging.StoreError: there is one, and the store cannot count it.
+     """
++    typed = {decision.proposal_id for decision in decisions if decision.typed_over}
+     counted: dict[str, int] = {}
+     for proposal, changes in planned.items():
+         row = facts.staged[proposal]
+-        if row.rule_id is None or "human_correction" not in changes:
++        if proposal not in typed or row.rule_id is None or "human_correction" not in changes:
+             continue
+         saves, saved = _saved(changes["human_correction"])
+         held, before = _saved(_current(row, "human_correction"))
+@@ -683,7 +742,7 @@ def record(
+         version 4.
+     """
+     planned, notices = _plan(facts, decisions)
+-    _write(store, planned, _counted(store, facts, planned))
++    _write(store, planned, _counted(store, facts, decisions, planned))
+     return notices
+ 
+ 
+@@ -717,7 +776,7 @@ def decide(
+                 facts.listed[decision.proposal_id].row_id,
+             )
+     planned, notices = _plan(facts, decisions)
+-    counted = _counted(store, facts, planned)
++    counted = _counted(store, facts, decisions, planned)
+     if not check:
+         _write(store, planned, counted)
+     return notices
+@@ -728,8 +787,9 @@ def decide(
+ 
+ def corrected_rows(store: staging.Store, normaliser: Normaliser) -> list[IndexRow]:
+     """The rows the user corrected, as ``corrected`` rows of the kNN index (ch.5,
+-    *Staging store*): approved or applied, with a saved destination that is not the
+-    proposed one. They are never rows of the ``corpus`` contract."""
++    *Staging store*): approved or applied, with a saved destination that is not the one the
++    classifier proposed (:meth:`autobook.staging.Store.corrected`). They are never rows of
++    the ``corpus`` contract."""
+     # numpy and scikit-learn are imported only where an index is fed.
+     from autobook.pipeline.classifier import IndexRow  # noqa: PLC0415
+ 
+diff --git a/src/autobook/pipeline/disposition.py b/src/autobook/pipeline/disposition.py
+index bb87bb1..afb3a03 100644
+--- a/src/autobook/pipeline/disposition.py
++++ b/src/autobook/pipeline/disposition.py
+@@ -45,6 +45,24 @@ staged ``match_held``, under which ``decide`` refuses to create beside the entry
+ row the search queued over one candidate that moves more than one currency, or that the
+ gate would have dropped, and an ``out_of_scope`` row for which the search found any entry.
+ 
++**A kept edit** (proposal 0005 section 7, *A user's edit survives*) is a ``pending`` row
++whose ``human_correction`` saves a destination: an account or a split the user typed. The
++rules are asked only whether such a row is a trade line. If it is, it is a trade line like
++any other, and the record goes: a trade line's destination is never the user's to choose.
++Otherwise the saved account or split is the proposal, in place of the classifier's, and the
++steps above and the holds below apply to it as to any proposal. ``method``, ``rule_id``,
++``confidence`` and the two versions stay as they are, for they describe the proposal the
++user corrected, so a later step knows such a row by its record, never by those columns: no
++rule or model decided it, and the gate only queues it. An account that cannot be booked on
++the row's date or in its currency queues the row with the engine's code. One entry that
++fits the line in its source account is its match only where it moves every account the
++user typed, also where one of them has been closed since: nothing is created. Else the row
++is queued with the edit proposed, claims nothing and is not paired. It is queued also where
++another row of this run takes the entry, and it is never ``match_held`` for such an entry,
++whatever the gate says of the entry or of the account typed: the user decides. Nothing but
++the reason tells of the entry then, so the reason of a hold does not replace it. Of a row
++without a kept edit, ``proposed`` and ``kept_edit`` are taken out of the record.
++
+ **Holds** replace the disposition and the reason and keep the proposal. The first that
+ applies counts:
+ 
+@@ -81,6 +99,7 @@ from __future__ import annotations
+ import datetime
+ import functools
+ import hashlib
++import itertools
+ import json
+ import os
+ from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence, Set
+@@ -121,7 +140,7 @@ __all__ = [
+ ]
+ 
+ # Raise it when the code changes what is decided for a row.
+-CLASSIFIER_VERSION: Final = 3
++CLASSIFIER_VERSION: Final = 4
+ 
+ # Answers one request of the `existing` contract, on the load of the ``coa`` and the
+ # ``corpus``.
+@@ -133,6 +152,12 @@ _NO_RULES: Final = b"version = 1\n"  # a rules file that holds no rule
+ # Queue reason of a row whose one candidate the FX-leg gate kept from matching: fixed text.
+ _UNCONFIRMED: Final = "an entry already in the ledger needs your confirmation"
+ 
++# Queue reason of a row with a kept edit whose one candidate does not move what the user
++# typed: fixed text.
++_NOT_THE_TYPED: Final = (
++    "the ledger already holds an entry of this amount that does not move the typed account"
++)
++
+ # A row's destination postings: each account path and its cents, with the ledger's sign.
+ _Postings = tuple[tuple[tuple[str, ...], int], ...]
+ # The same, or what an entry moves in each account, which need not be whole cents.
+@@ -148,18 +173,22 @@ class _Gated:
+     """A row classified and gated: the engine's answer as staging stores it, no hold
+     applied, the ``postings`` the row would get (a discarded destination's included), the
+     legs the gate holds of them and whether a deciding rule leads there. Or, of a source
+-    account that is not configured, the proposal the row keeps (:func:`_kept`)."""
++    account that is not configured, the proposal the row keeps (:func:`_kept`), or, of a
++    row with a kept edit, that edit (:func:`_edited`), with the engine's code as its
++    ``problem`` where it cannot be booked and the gate does not say so."""
+ 
+     columns: ProposalColumns
+     postings: _Postings
+     legs: tuple[fx_gate.Leg, ...]
+     deciding: bool
++    problem: str | None = None
+ 
+ 
+ @dataclass(frozen=True)
+ class _Searched:
+     """What the ledger search says, by proposal ID. ``matches`` holds the rows of the
+-    configured sources whose match, if they have one, stands. The others are of any source:
++    configured sources whose match, if they have one, stands, and every row with a kept edit
++    that is queued for an entry (:func:`_not_the_typed`). The others are of any source:
+     ``found``, the rows with any candidate; ``unconfirmed``, those of them with one that only
+     the user can confirm; and ``gate_held``, those of these where the FX-leg gate is why.
+     ``claims`` are those in force with the matches, as :meth:`Store.claims` gives them."""
+@@ -274,6 +303,8 @@ def disposition_rows(
+     classified and gated again on every run, also where its source account is no longer
+     configured. A rule put it there, not that history, and no review lists it, so an
+     outdated proposal would hide it for good.
++
++    Each result holds the ``human_correction`` the row is to keep (:func:`_record_left`).
+     """
+     rows = list(rows)
+     profiles = inputs.normaliser
+@@ -300,10 +331,18 @@ def disposition_rows(
+     @functools.cache
+     def gated(proposal_id: str) -> _Gated:
+         row, line = by_id[proposal_id], lines[proposal_id]
++        if proposal_id in edits:
++            return _edited(row, line, edits[proposal_id], coa, known)
+         if (
+             row.source_account not in configured
+             and row.stored.method is not None
+             and row.stored.disposition != "out_of_scope"
++            # An edit the user has taken back since is not the row's to keep.
++            and not staging.holds_typed(
++                row.stored.proposed_account,
++                row.stored.proposed_splits,
++                row.stored.human_correction,
++            )
+         ):
+             return _kept(row, known)
+         return _gated(row, line, inputs, coa, index, not_auto, known)
+@@ -318,6 +357,14 @@ def disposition_rows(
+             fx_gate.held_legs(row.source_account, line, known) or gated(proposal_id).legs
+         )
+ 
++    def passed_over(proposal_id: str, candidate: Candidate) -> bool:
++        """Whether the row has a kept edit and the candidate does not move every account
++        of it, so that it is not the booking the user asked for."""
++        if proposal_id not in edits:
++            return False
++        moved = {m.account for m in candidate.net_movements if Decimal(m.amount) != 0}
++        return not {path for path, _ in gated(proposal_id).postings} <= moved
++
+     # Whether a trade rule matches hangs on the trade rules alone, so nothing else is
+     # classified before the search.
+     trades = replace(
+@@ -328,8 +375,24 @@ def disposition_rows(
+         for proposal_id, line in lines.items()
+         if trades.rules and rules.classify(line, trades, coa).trade_line
+     }
++    edits = {
++        row.proposal_id: edit
++        for row in rows
++        if row.proposal_id not in trade_lines
++        and (edit := staging.load_saved(row.stored.human_correction)) is not None
++    }
+     to_search = [row for row in rows if row.proposal_id not in trade_lines]
+-    searched = _search(to_search, rows, store, configured, currencies, existing, held_back)
++    searched = _search(
++        to_search,
++        rows,
++        store,
++        configured,
++        currencies,
++        existing,
++        held_back,
++        edits.keys(),
++        passed_over,
++    )
+     matched = {pid for pid, match in searched.matches.items() if match.claim_key is not None}
+     # The postings of each row that the gate holds, its own or its one candidate's.
+     gate_held = {
+@@ -378,6 +441,12 @@ def disposition_rows(
+         results[proposal_id] = replace(
+             results[proposal_id], disposition="queue", queue_reason=reason
+         )
++    for proposal_id, columns in results.items():
++        record = by_id[proposal_id].stored.human_correction
++        results[proposal_id] = replace(
++            columns,
++            human_correction=_record_left(record, trade_line=proposal_id in trade_lines),
++        )
+     return results
+ 
+ 
+@@ -517,21 +586,25 @@ def _disposed(
+             # which name no one entry.
+             match_held=found or None,
+         )
+-    reason: str | None
++    reasons: list[str | None]
+     if hold is not None:
+-        reason = hold
++        # Beside it, the search has more to say only of a row with a kept edit: nothing else
++        # tells of an entry that the edit passes over.
++        reasons = [hold, search_reason]
+     elif verdict is not None:
+         reasons = [
+             verdict.reason,
++            gated.problem,  # the user can accept an unknown currency, never this
+             # `match_held` tells of one candidate; nothing else would tell of several.
+             None if unconfirmed else search_reason,
+             correlator._PENDING_TRANSFER if taken else None,
+         ]
+-        reason = "; ".join(text for text in reasons if text is not None)
+     else:
+-        reason = search_reason or (_UNCONFIRMED if unconfirmed else None)
++        # Neither hides the other: the edit has to change, and the entry may be the line.
++        reasons = [gated.problem, search_reason or (_UNCONFIRMED if unconfirmed else None)]
++    reason = "; ".join(dict.fromkeys(text for text in reasons if text is not None))
+     columns = replace(gated.columns, fx_gate=legs, match_held=unconfirmed or None)
+-    if reason is None:
++    if not reason:
+         return columns
+     return replace(columns, disposition="queue", queue_reason=reason)
+ 
+@@ -550,6 +623,61 @@ def _kept(row: UnclassifiedProposal, known: fx_gate.Accounts) -> _Gated:
+     return _Gated(columns, postings, legs, deciding=False)
+ 
+ 
++def _edited(
++    row: UnclassifiedProposal,
++    line: rules.Row,
++    edit: tuple[str | None, str | None],
++    coa: CoaContract,
++    known: fx_gate.Accounts,
++) -> _Gated:
++    """The kept ``edit`` of a row (:func:`autobook.staging.load_saved`) as its proposal, in
++    place of the classifier's, gated as a guess: never one a rule decided. What the engine
++    says of a destination it cannot use queues the row, which keeps it proposed."""
++    account, splits = edit
++    postings = _postings(account, splits, row.amount)
++    accounts = {held.path: held for held in coa.accounts}
++    # No clearing account can be configured before #127, so none is reserved.
++    problems = {
++        path: rules._unusable(path, line, accounts, frozenset()) for path, _ in postings
++    }
++    barred = {
++        path for path, found in problems.items() if found not in (None, "currency-not-allowed")
++    }
++    legs = _held_legs(row, [part for part in postings if part[0] not in barred], known)
++    # The gate's reason says why an account it holds cannot take the currency.
++    told = {leg.account for leg in legs}
++    codes = [
++        found
++        for path, found in problems.items()
++        if found is not None and not (found == "currency-not-allowed" and path in told)
++    ]
++    problem = "; ".join(dict.fromkeys(codes)) or None
++    disposition = "create" if splits is None else "create_split"
++    columns = replace(
++        row.stored,
++        disposition=disposition if problem is None else "queue",
++        queue_reason=problem,
++        proposed_account=account,
++        proposed_splits=splits,
++        matched_entry=None,
++        match_source=None,
++    )
++    return _Gated(columns, postings, legs, deciding=False, problem=problem)
++
++
++def _record_left(correction: str | None, *, trade_line: bool) -> str | None:
++    """The ``human_correction`` a ``pending`` row is to keep: all of it where it saves a
++    kept edit, and none of it then on a trade line; else without what only a kept edit
++    needs (``proposed``, ``saved`` and ``kept_edit``)."""
++    if staging.load_saved(correction) is not None:
++        return None if trade_line else correction
++    record = staging.load_correction(correction)
++    left = {k: v for k, v in record.items() if k not in ("proposed", "saved", "kept_edit")}
++    if left == record:
++        return correction
++    return json.dumps(left) if left else None
++
++
+ def _postings(account: str | None, splits: str | None, amount: int) -> _Postings:
+     """The destination postings of a line of ``amount`` cents, from the two columns that
+     staging holds them in."""
+@@ -582,6 +710,8 @@ def _search(
+     currencies: Mapping[str, Set[str]],
+     existing: Existing,
+     held_back: Callable[[str, Candidate], bool],
++    edited: Set[str],
++    passed_over: Callable[[str, Candidate], bool],
+ ) -> _Searched:
+     """The ledger search for ``rows`` (proposal 0005 section 8.2). The claims of all the
+     ``open_rows`` are left out: their matches are found again from nothing or dropped, so
+@@ -591,7 +721,16 @@ def _search(
+     are searched again without that one, so that it claims nothing. Such a row is
+     ``unconfirmed`` where the others leave an entry that fits. So is one the search queued
+     over one candidate that ``held_back`` refuses or that moves several currencies. A row of
+-    a source account that is not configured is searched too, but matched with nothing."""
++    a source account that is not configured is searched too, but matched with nothing.
++
++    An ``edited`` row, one with a kept edit, is searched by itself, once the lines before it
++    are settled (:func:`_batches`). One candidate that ``passed_over`` refuses is no match,
++    whatever ``held_back`` says of it: the row claims nothing and is queued for the entry,
++    which may be the line. It is never ``unconfirmed`` for it, since the user can create
++    beside it. A row that finds nothing is queued for such an entry too where only a match of
++    this run has taken it: nobody has confirmed that match yet, and the user is to know of
++    the entry whichever line comes first. An entry that moves what the user typed is left to
++    the line that has it, as for any row."""
+     if not rows:
+         return _Searched({}, set(), set(), set(), [])
+     lines = {
+@@ -619,30 +758,56 @@ def _search(
+     unverified = set(store.ids_with_status("unverified"))
+     matches: dict[str, correlator.MatchResult] = {}
+     dropped: set[str] = set()
++
++    def search(
++        some: Iterable[correlator.Line], over: Iterable[correlator._Claim]
++    ) -> dict[str, correlator.MatchResult]:
++        return correlator.match_existing(some, answered, over, unverified, several)
++
++    def for_edit(line: correlator.Line, hit: correlator.MatchResult) -> correlator.MatchResult:
++        """What ``hit``, the search over all the claims, comes to for an ``edited`` row."""
++        pid = line.proposal_id
++        if hit.disposition is None:
++            theirs = {
++                other
++                for other, match in matches.items()
++                if _wanted(lines[other]) == _wanted(line)
++                and match.candidate is not None
++                and passed_over(pid, match.candidate)
++            }
++            hit = search([line], [claim for claim in claims if claim[3] not in theirs])[pid]
++        if hit.candidate is not None and passed_over(pid, hit.candidate):
++            return _not_the_typed(hit)
++        return hit
++
+     to_match = [line for line in lines.values() if line.source_account in configured]
+-    while to_match:
+-        matches |= correlator.match_existing(to_match, answered, claims, unverified, several)
+-        refused = {
+-            line.proposal_id
+-            for line in to_match
+-            if (hit := matches[line.proposal_id]).claim_key is not None
+-            and hit.candidate is not None
+-            and held_back(line.proposal_id, hit.candidate)
+-        }
+-        dropped |= refused
+-        # An entry moves the account by one amount, so only lines of that amount want it.
+-        freed = {_wanted(lines[pid]) for pid in refused}
+-        to_match = [
+-            line
+-            for line in to_match
+-            if line.proposal_id not in dropped and _wanted(line) in freed
++    for batch in _batches(to_match, edited):
++        to_match = batch
++        while to_match:
++            for pid, hit in search(to_match, claims).items():
++                matches[pid] = for_edit(lines[pid], hit) if pid in edited else hit
++            refused = {
++                line.proposal_id
++                for line in to_match
++                if (hit := matches[line.proposal_id]).claim_key is not None
++                and hit.candidate is not None
++                and held_back(line.proposal_id, hit.candidate)
++            }
++            dropped |= refused
++            # An entry moves the account by one amount, so only lines of that amount want it.
++            freed = {_wanted(lines[pid]) for pid in refused}
++            to_match = [
++                line
++                for line in to_match
++                if line.proposal_id not in dropped and _wanted(line) in freed
++            ]
++        claims += [
++            (line.source_account, line.currency, entry, line.proposal_id)
++            for line in batch
++            if line.proposal_id not in dropped
++            and (entry := matches[line.proposal_id].claim_key) is not None
+         ]
+     matches = {pid: match for pid, match in matches.items() if pid not in dropped}
+-    claims += [
+-        (lines[pid].source_account, lines[pid].currency, match.claim_key, pid)
+-        for pid, match in matches.items()
+-        if match.claim_key is not None
+-    ]
+     found: set[str] = set()
+     unconfirmed: set[str] = set()
+     gate_held: set[str] = set()
+@@ -651,13 +816,16 @@ def _search(
+         if match is None:
+             # Dropped, or of a source that is not configured. Each by itself: two of them can
+             # wait for one entry, and neither claims it.
+-            alone = correlator.match_existing([line], answered, claims, unverified, several)
+-            match = alone[pid]
++            match = search([line], claims)[pid]
+         if match.disposition is None:
+             continue
+         found.add(pid)
+         only = match.candidate
+-        if pid in dropped or (only is not None and held_back(pid, only)):
++        if only is not None and passed_over(pid, only):
++            # `a` is not refused, so the reason has to tell of the entry, also of a source
++            # that is not configured.
++            matches[pid] = _not_the_typed(match)
++        elif pid in dropped or (only is not None and held_back(pid, only)):
+             gate_held.add(pid)
+             unconfirmed.add(pid)
+         elif only is not None and correlator._moves_several(only):
+@@ -665,6 +833,36 @@ def _search(
+     return _Searched(matches, found, unconfirmed, gate_held, claims)
+ 
+ 
++def _batches(
++    lines: Collection[correlator.Line], edited: Set[str]
++) -> Iterator[list[correlator.Line]]:
++    """The ``lines`` in the batches they are searched in, each once those before it are
++    settled: first the lines of every amount that no ``edited`` row has, together; then the
++    others, by amount and in the order the search takes them, each ``edited`` row by itself.
++
++    What such a row is told depends on the entries that the lines before it keep, so those
++    have to be final; and no line is searched again because such a row leaves an entry."""
++    shared = {_wanted(line) for line in lines if line.proposal_id in edited}
++    yield [line for line in lines if _wanted(line) not in shared]
++    in_order = sorted(
++        (line for line in lines if _wanted(line) in shared),
++        key=lambda line: (_wanted(line), line.post_date, line.proposal_id),
++    )
++    for _, batch in itertools.groupby(
++        in_order, key=lambda line: line.proposal_id if line.proposal_id in edited else None
++    ):
++        yield list(batch)
++
++
++def _not_the_typed(match: correlator.MatchResult) -> correlator.MatchResult:
++    """The result of a row with a kept edit whose one candidate does not move what was typed:
++    queued for it. A reason the search queued it with tells of the entry already, but for one
++    in several currencies, which bars a create."""
++    if match.queue_reason not in (None, correlator._MULTI_CURRENCY_ENTRY):
++        return match
++    return replace(match, disposition="queue", claim_key=None, queue_reason=_NOT_THE_TYPED)
++
++
+ def _wanted(line: correlator.Line) -> tuple[str, str, int]:
+     """What the entry of a line moves: the account, the currency and the amount."""
+     return line.source_account, line.currency, line.amount_cents
+diff --git a/src/autobook/pipeline/review_file.py b/src/autobook/pipeline/review_file.py
+index 6993715..631d2bd 100644
+--- a/src/autobook/pipeline/review_file.py
++++ b/src/autobook/pipeline/review_file.py
+@@ -9,6 +9,7 @@ record it implies out. It reads nothing and is deterministic. :func:`review_pend
+ feeds it what staging holds today and records the review; ``autobook review-file`` runs
+ it. Staging records no batch, rule-``auto`` or ambiguity gate yet, so every row the command
+ shows is ``?``. It does record the FX-leg gate's result, and the file shows it.
++A row whose proposal the user has typed over has no ``rule`` or ``knn`` comment.
+ A row the ledger search matched has a comment that says so, and so has one that an entry
+ waits to be confirmed for, where its queue reason does not say it; no candidate line is
+ shown yet (#299).
+@@ -778,12 +779,16 @@ def write_review_file(review_id: str, rows: Sequence[ReviewRow]) -> Review:
+ 
+ def _from_staging(pending: staging.PendingProposal) -> ReviewRow:
+     """What staging holds of the row. It records no batch gate, no candidates and no
+-    number of currencies; what is not recorded stays unset, so the row is ``?``."""
++    number of currencies; what is not recorded stays unset, so the row is ``?``.
++
++    ``method`` describes what the classifier proposed. Where the user has typed over that
++    (:func:`autobook.staging.holds_typed`), it is left out, so the row has no comment that
++    names a rule or a model, and :func:`may_premark` never writes it ``a``."""
+     legs = tuple(
+         FxLeg(":".join(account), currency, result)
+         for account, currency, result in staging.load_fx_gate(pending.fx_gate)
+     )
+-    method = cast("Method | None", pending.method)
++    method = None if pending.typed else cast("Method | None", pending.method)
+     knn: tuple[tuple[str, float], ...] = ()
+     if (
+         method == "knn"
+diff --git a/src/autobook/staging.py b/src/autobook/staging.py
+index 1e6d05a..9a65542 100644
+--- a/src/autobook/staging.py
++++ b/src/autobook/staging.py
+@@ -20,7 +20,9 @@ many corrections review recorded against each rule, and how many each acceptance
+ for the pending proposals, matches included (:class:`ProposalColumns`), ``review-file``
+ writes ``reviews``, and ``decide`` writes a proposal's decision columns
+ (:class:`DecisionColumns`) and, in the same transaction, counts each correction against a
+-rule. The correlator's
++rule. A ``pending`` row whose ``human_correction`` saves a destination has a **kept edit**,
++an account or a split the user typed (:func:`load_saved`): ``propose`` proposes the row with
++it, and takes out of the record what no kept edit needs any more. The correlator's
+ pairing pass, which ``propose`` runs, rewrites ``transfers_pending`` whole
+ (:meth:`Store.replace_reservations`). ``clearing_accounts``, ``operations`` and
+ ``preimages`` are created empty and nothing writes them yet. An older store is upgraded in
+@@ -78,9 +80,9 @@ import sqlite3
+ import stat
+ import time
+ from collections.abc import Iterable, Iterator, Mapping
+-from dataclasses import astuple, dataclass, field
++from dataclasses import astuple, dataclass, field, replace
+ from pathlib import Path
+-from typing import Any, Final
++from typing import Any, Final, Literal
+ 
+ __all__ = [
+     "SCHEMA_VERSION",
+@@ -99,7 +101,10 @@ __all__ = [
+     "default_path",
+     "dump_fx_gate",
+     "dump_splits",
++    "holds_typed",
++    "load_correction",
+     "load_fx_gate",
++    "load_saved",
+     "load_splits",
+     "new_proposal_id",
+     "new_ulid",
+@@ -399,13 +404,15 @@ class PendingProposal:
+     matched_entry: str | None = None
+     fx_gate: str | None = None
+     match_held: bool = False  # an entry waits for the user to confirm it as the row's
++    typed: bool = False  # the user has typed over the classifier's (`holds_typed`)
+ 
+ 
+ @dataclass(frozen=True)
+ class ProposalColumns:
+     """The columns of a proposal that the disposition step writes (proposal 0005 sections
+     6, 7, 8 and 11), as stored: accounts colon-form, ``proposed_splits`` JSON
+-    (:func:`dump_splits`). None is NULL."""
++    (:func:`dump_splits`). None is NULL. Of ``human_correction``, which a decision writes,
++    the step only takes out what a row without a kept edit no longer needs."""
+ 
+     disposition: str | None = None
+     queue_reason: str | None = None
+@@ -420,6 +427,7 @@ class ProposalColumns:
+     match_source: str | None = None
+     fx_gate: str | None = None  # the legs the FX-leg gate holds (:func:`dump_fx_gate`)
+     match_held: bool | None = None  # an entry waits for the user to confirm it as the row's
++    human_correction: str | None = field(default=None, repr=False)
+ 
+ 
+ @dataclass(frozen=True)
+@@ -573,6 +581,37 @@ def load_fx_gate(text: str | None) -> tuple[tuple[tuple[str, ...], str, str], ..
+     return tuple((tuple(account), currency, result) for account, currency, result in legs)
+ 
+ 
++def load_correction(text: str | None) -> dict[str, Any]:
++    """The record of ``human_correction``; empty for NULL and for a value that is none."""
++    try:
++        record = json.loads(text or "{}")
++    except ValueError:
++        return {}
++    return record if type(record) is dict else {}
++
++
++def load_saved(
++    text: str | None, member: Literal["saved", "kept_edit"] = "saved"
++) -> tuple[str | None, str | None] | None:
++    """The destination that ``member`` of ``human_correction`` holds, as
++    ``proposed_account`` and ``proposed_splits`` hold one: the account, colon-form, or the
++    split's stored form. None where it holds none. A ``pending`` row whose record holds a
++    ``saved`` one has a kept edit."""
++    saved = load_correction(text).get(member)
++    if type(saved) is list and saved and all(type(part) is str for part in saved):
++        return ":".join(saved), None
++    postings = load_splits(json.dumps(saved))
++    return (None, dump_splits(postings)) if postings else None
++
++
++def holds_typed(account: str | None, splits: str | None, correction: str | None) -> bool:
++    """Whether the user has typed over what the classifier proposed for a ``pending`` row,
++    whose ``proposed_account`` and ``proposed_splits`` are given: it has a kept edit, or it
++    is still proposed with one the user has taken back since (``kept_edit``)."""
++    taken_back = load_saved(correction, "kept_edit") == (account, splits)
++    return load_saved(correction) is not None or taken_back
++
++
+ def default_path() -> Path:
+     """``$XDG_DATA_HOME/autobook/staging.sqlite3``; a relative value is invalid, ignored."""
+     data = os.environ.get("XDG_DATA_HOME", "")
+@@ -895,7 +934,7 @@ class Store:
+             "SELECT proposal_id, source_account, post_date, amount, currency, raw_memo,"
+             " disposition, queue_reason, proposed_account, proposed_splits, method,"
+             " rule_id, confidence, classifier_version, normaliser_version, matched_entry,"
+-            " match_source, fx_gate, match_held FROM proposals"
++            " match_source, fx_gate, match_held, human_correction FROM proposals"
+             " WHERE status = 'pending'"
+             " AND (match_source IS NULL OR match_source NOT IN ('chosen', 'rebound'))"
+             " ORDER BY post_date, proposal_id"
+@@ -1085,15 +1124,25 @@ class Store:
+     def corrected(self) -> list[tuple[str, str, int, str, datetime.date]]:
+         """The approved and applied rows whose saved destination differs from the
+         proposed one: raw memo, source account, amount in cents, saved destination and
+-        date. A split has no one destination, so none is here."""
++        date. A split has no one destination, so none is here.
++
++        For a row that has had a kept edit (``kept_edit`` in ``human_correction``),
++        ``proposed_account`` can be the user's own account, so its record says whether it
++        differs from what the classifier had proposed: it has ``saved`` if so."""
+         rows = self._db.execute(
+-            "SELECT raw_memo, source_account, amount, approved_account, post_date"
++            "SELECT raw_memo, source_account, amount, approved_account, post_date,"
++            " human_correction,"
++            " approved_account IS NOT proposed_account OR proposed_splits IS NOT NULL"
+             " FROM proposals WHERE status IN ('approved', 'applied')"
+             " AND approved_account IS NOT NULL"
+-            " AND (approved_account IS NOT proposed_account OR proposed_splits IS NOT NULL)"
+             " ORDER BY post_date, proposal_id"
+         )
+-        return [(r[0], r[1], r[2], r[3], datetime.date.fromisoformat(r[4])) for r in rows]
++        found = []
++        for memo, source, amount, account, day, correction, differs in rows:
++            record = load_correction(correction)
++            if "saved" in record if "kept_edit" in record else differs:
++                found.append((memo, source, amount, account, datetime.date.fromisoformat(day)))
++        return found
+ 
+     def accepted_rules(self) -> set[str]:
+         """The rule IDs that have an acceptance record. None in a store older than
+@@ -1345,9 +1394,9 @@ class Store:
+ 
+     def classify_row(self, proposal_id: str, columns: ProposalColumns) -> None:
+         """Record what the disposition step found for a proposal. Of the columns a decision
+-        writes (:meth:`decide_row`), only ``matched_entry`` and ``match_source`` are
+-        written, so the caller passes only rows whose match the search owns
+-        (:meth:`open_proposals`).
++        writes (:meth:`decide_row`), only ``matched_entry``, ``match_source`` and
++        ``human_correction`` are written, so the caller passes only rows whose match the
++        search owns (:meth:`open_proposals`), each with the record it is to keep.
+ 
+         ``revision`` goes up by one where ``disposition``, ``queue_reason``,
+         ``proposed_account``, ``proposed_splits``, ``method``, ``rule_id``,
+@@ -1356,8 +1405,9 @@ class Store:
+         NULL is the same as ``[]`` and as 0, so that a row first gated after an upgrade,
+         with nothing held, stays as it was. For the same reason ``match_held`` does not count
+         on a row the gate never saw: ``decide`` reads it from the row, whatever the review
+-        showed. ``confidence``, which a review shows too, and the two versions are written
+-        without it: a review that shows an older confidence can still approve the row."""
++        showed. ``confidence``, which a review shows too, the two versions and
++        ``human_correction``, which no review shows, are written without it: a review that
++        shows an older confidence can still approve the row."""
+         bound = (
+             columns.disposition,
+             columns.queue_reason,
+@@ -1380,7 +1430,8 @@ class Store:
+             " disposition = ?, queue_reason = ?, proposed_account = ?,"
+             " proposed_splits = ?, method = ?, rule_id = ?, matched_entry = ?,"
+             " match_source = ?, fx_gate = ?, match_held = ?, confidence = ?,"
+-            " classifier_version = ?, normaliser_version = ? WHERE proposal_id = ?",
++            " classifier_version = ?, normaliser_version = ?, human_correction = ?"
++            " WHERE proposal_id = ?",
+             (
+                 *bound,
+                 columns.fx_gate,
+@@ -1391,6 +1442,7 @@ class Store:
+                 columns.confidence,
+                 columns.classifier_version,
+                 columns.normaliser_version,
++                columns.human_correction,
+                 proposal_id,
+             ),
+         )
+@@ -1533,13 +1585,16 @@ def pending_queue(store: Store) -> list[PendingProposal]:
+         "SELECT source_account, line_key, proposal_id, post_date, amount, currency, name,"
+         " raw_memo, disposition, queue_reason, revision, proposed_account,"
+         " proposed_splits, method, confidence, rule_id, matched_entry, fx_gate,"
+-        " coalesce(match_held, 0) FROM proposals"
++        " coalesce(match_held, 0), human_correction FROM proposals"
+         # IS NOT, not !=: a row not yet dispositioned (NULL) is pending too.
+         " WHERE status = 'pending' AND disposition IS NOT 'out_of_scope'"
+         " ORDER BY post_date, proposal_id"
+     )
+     return [
+-        PendingProposal(r[0], r[1], r[2], datetime.date.fromisoformat(r[3]), *r[4:])
++        replace(
++            PendingProposal(r[0], r[1], r[2], datetime.date.fromisoformat(r[3]), *r[4:-1]),
++            typed=holds_typed(r[11], r[12], r[-1]),
++        )
+         for r in rows
+     ]
+ 
+diff --git a/tests/test_propose_typed_over.py b/tests/test_propose_typed_over.py
+new file mode 100644
+index 0000000..da24b50
+--- /dev/null
++++ b/tests/test_propose_typed_over.py
+@@ -0,0 +1,1176 @@
++"""``autobook propose`` proposes a row again with the account or split the user typed for it.
++
++Proposal 0005 section 7, *A user's edit survives*, and the review-file specification, R3,
++*A destination typed over*. A **kept edit** is a ``pending`` row whose
++``human_correction`` holds a ``saved`` destination. Every statement is built by
++``tests/fixtures/synthetic/ofx_builder.py``; the ledger, the rules file and the
++configuration are written to ``tmp_path``, and everything in them is invented. The commands
++are called as ``autobook.cli.main([...])``, and staging is read back with the standard
++library's ``sqlite3``. The world is ``test_propose_correlate``'s.
++
++A kept edit is made in one of two ways. Through the commands alone, A's ``open`` loses its
++currency after ``review-file``, so ``decide`` queues the row with the edit
++(:meth:`Books.keep`). As it will be once a review records its searches (#299), the row's
++record of them is added to the review with SQL (:meth:`Books.searched`); the rest runs
++through the commands. What no review shows yet either, a match confirmed and a rebind, is
++recorded with the code ``decide`` records it with (:meth:`Books.recorded`), and the status
++that a writer leaves is set with SQL.
++
++Nothing of Autobook is imported at module scope or in a fixture: a missing module must
++fail a test, not the collection.
++"""
++
++from __future__ import annotations
++
++import dataclasses
++import importlib
++import json
++import os
++from collections.abc import Iterable, Iterator
++from pathlib import Path
++from typing import Any
++
++import pytest
++
++from tests.test_propose_classify import marked, postings, rule, shown, trade
++from tests.test_propose_correlate import DUPLICATED, RULES, A, B, Ledger
++
++# M is a source of two currencies, or of one until a test says otherwise.
++M = "Assets:Pound"
++FOOD = "Expenses:Food"
++FEES = "Expenses:Fees"
++FUN = "Expenses:Fun"
++
++X = "GROCER ONE"  # a line of A that the rule `grocer`, R, books to Expenses:Food
++R = "grocer"
++
++QUEUED_BY_DECIDE = "queued, its source or clearing account cannot book it"
++ELSEWHERE = (
++    "the ledger already holds an entry of this amount that does not move the typed account"
++)
++
++
++class Books(Ledger):
++    """:class:`Ledger` with what a test of a typed destination does and reads."""
++
++    # -- setting out --
++
++    def again(self) -> None:
++        """Another ``autobook propose``. It takes a file, so the first one is handed over
++        once more, which stages nothing."""
++        self.proposed(str(self.root / "statement-1.ofx"))
++
++    def start(self, *more: tuple[str, int, int], memo: str = X) -> None:
++        """Propose the line ``memo`` of A, -10.00 on the 10th, and ``more`` lines of A."""
++        self.proposed(self.lines(A, (memo, -1000, 10), *more))
++
++    def proposed_with(self, account: str) -> None:
++        """X, proposed by R, typed over with ``account`` and proposed with it."""
++        self.start()
++        self.keep(account)
++        self.again()
++
++    def unbookable_source(self, text: str) -> str:
++        """``decide`` over ``text`` while A's ``open`` names no currency; what it says."""
++        before = self.ledger.read_text(encoding="utf-8")
++        opening = f"open {A} EUR\n"
++        assert opening in before
++        self.ledger.write_text(before.replace(opening, f"open {A}\n"), encoding="utf-8")
++        result = self.decide(text)
++        self.ledger.write_text(before, encoding="utf-8")
++        assert result.code == 0, result.err
++        return result.err
++
++    def keep(self, account: str, memo: str = X, *, text: str | None = None) -> str:
++        """Type ``account`` over the row and keep the edit; the review as saved."""
++        saved = marked(text or self.review(), self.row(memo), "a", account)
++        assert QUEUED_BY_DECIDE in self.unbookable_source(saved)
++        row = self.row(memo)
++        assert (row["status"], row["approved_account"]) == ("pending", None)
++        return saved
++
++    def keep_unknown(self, account: str) -> None:
++        """The same with an account of unknown currency: ``decide`` keeps such an edit, for
++        the review did not show the gate's result."""
++        self.save(self.review(), "a", account)
++        assert self.decision_of() == ("pending", None)
++
++    def searched(self, text: str, memo: str = X) -> str:
++        """Record for the row in the review ``text`` that A was searched, as a review will
++        once it records its searches, so that ``decide`` keeps an edit that changes them."""
++        review_id = text.split()[2]
++        (review,) = self.sql("SELECT baselines FROM reviews WHERE review_id = ?", review_id)
++        baselines = json.loads(review["baselines"])
++        baselines[self.proposal(memo)] = {
++            "offer": "no_chosen_match",
++            "held_match": None,
++            "lines": [],
++            "shown": {"exact": [{"account": A.split(":"), "currency": "EUR", "entries": []}]},
++            "approved": None,
++            "unrelated": None,
++        }
++        self.sql(
++            "UPDATE reviews SET baselines = ? WHERE review_id = ?",
++            json.dumps(baselines),
++            review_id,
++        )
++        return text
++
++    def save(self, text: str, status: str, account: str | None = None, memo: str = X) -> None:
++        """``decide`` over ``text`` with the row marked, and typed over with ``account``."""
++        result = self.decide(marked(text, self.row(memo), status, account))
++        assert result.code == 0, result.err
++
++    def recorded(
++        self,
++        text: str,
++        kind: str,
++        entry: str | None = None,
++        *,
++        held: str | None = None,
++        orphaned: bool = False,
++        memo: str = X,
++    ) -> None:
++        """Record a decision that no review can show yet (#299), as ``decide`` records one:
++        of ``kind``, on ``entry``, where the review showed a match of the source ``held``.
++        ``orphaned``: the row's entry has gone, and the review says so."""
++        contracts = importlib.import_module("autobook.contracts")
++        decide = importlib.import_module("autobook.pipeline.decide")
++        parser = importlib.import_module("autobook.pipeline.review_parser")
++        staging = importlib.import_module("autobook.staging")
++        proposal = self.proposal(memo)
++        match = None if entry is None else parser.MatchChoice(None, entry, entry)
++        decision = parser.Decision(proposal, kind, match=match, held_source=held)
++        store = staging.open_store(self.store)
++        try:
++            with store.transaction():
++                facts = decide.load_facts(store, text.split()[2], contracts.CoaContract(()))
++                if orphaned:
++                    row, listed = facts.staged[proposal], facts.listed[proposal]
++                    offer = {"offer": "orphan", "orphaned_claim": row.matched_entry}
++                    row = dataclasses.replace(row, orphaned=True)
++                    listed = dataclasses.replace(listed, baseline=offer)
++                    facts = dataclasses.replace(
++                        facts,
++                        staged={**facts.staged, proposal: row},
++                        listed={**facts.listed, proposal: listed},
++                    )
++                assert decide.record(store, facts, [decision]) == []
++        finally:
++            store.close()
++
++    def confirm(self, text: str, memo: str = X) -> None:
++        """Confirm the row's match."""
++        entry = self.row(memo)["matched_entry"]
++        self.recorded(text, "confirm", entry, held="search", memo=memo)
++
++    def split(self, text: str, *parts: tuple[str, str], memo: str = X) -> str:
++        """``text`` with the row marked ``a`` and booked as a split the user writes, each
++        part an amount and an account."""
++        row = self.row(memo)
++        (row_id,) = [i for i in shown(text) if row["proposal_id"].endswith(i)]
++        lines = [(f"-10,00 {row['currency']}", A), *parts]
++        return marked(text, row, "a", "(split)") + "".join(
++            f"{row_id}.{n}  >  {amount}  {account}\n"
++            for n, (amount, account) in enumerate(lines)
++        )
++
++    def close(self, account: str) -> None:
++        self.entries.append(f"2026-01-05 close {account}\n")
++        self.write_ledger()
++
++    def empty_ledger(self) -> None:
++        """Delete every entry a test booked."""
++        self.entries.clear()
++        self.write_ledger()
++
++    # -- reading --
++
++    def record(self, memo: str = X) -> Any:
++        """``human_correction``, decoded."""
++        stored = self.row(memo)["human_correction"]
++        return None if stored is None else json.loads(stored)
++
++    def count(self) -> int:
++        """The corrections counted against R."""
++        found = self.sql("SELECT corrections FROM rule_corrections WHERE rule_id = ?", R)
++        return found[0]["corrections"] if found else 0
++
++    def proposal_of(self, memo: str = X) -> tuple[Any, ...]:
++        row = self.row(memo)
++        return (row["disposition"], row["queue_reason"], row["proposed_account"])
++
++    def decision_of(self, memo: str = X) -> tuple[Any, ...]:
++        row = self.row(memo)
++        return (row["status"], row["approved_account"])
++
++    def shown_as(self, text: str, memo: str = X) -> tuple[str, str]:
++        """The row's status and account column in the review ``text``."""
++        proposal = self.proposal(memo)
++        (found,) = [at for row_id, at in shown(text).items() if proposal.endswith(row_id)]
++        return found
++
++    def comments(self, text: str, memo: str = X) -> list[str]:
++        """The comment lines above the row line."""
++        proposal, notes = self.proposal(memo), []
++        for line in text.splitlines():
++            if line.startswith("#   "):
++                notes.append(line[4:])
++            elif not line.startswith("#"):
++                if proposal.endswith(line.split()[0]):
++                    return notes
++                notes = []
++        raise AssertionError("the row is not in the review file")
++
++    def indexed(self) -> list[str]:
++        """The destinations of the rows the kNN index learns as corrected."""
++        decide = importlib.import_module("autobook.pipeline.decide")
++        normaliser = importlib.import_module("autobook.pipeline.normaliser")
++        staging = importlib.import_module("autobook.staging")
++        store = staging.open_store(self.store)
++        try:
++            found = decide.corrected_rows(store, normaliser.load())
++        finally:
++            store.close()
++        return [":".join(row.destination_account) for row in found]
++
++    def of_the_rule(self) -> list[Any]:
++        """:meth:`Store.rule_corrected` of R."""
++        staging = importlib.import_module("autobook.staging")
++        store = staging.open_store(self.store)
++        try:
++            return list(store.rule_corrected(R))
++        finally:
++            store.close()
++
++
++@pytest.fixture
++def world(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
++) -> Books:
++    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
++    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
++    monkeypatch.setenv("HOME", str(tmp_path / "home"))
++    return Books(tmp_path, capsys)
++
++
++@pytest.fixture(autouse=True)
++def descriptor_1_restored() -> Iterator[None]:
++    """The command leaves descriptor 1 on standard error; put it back after each test."""
++    saved = os.dup(1)
++    try:
++        yield
++    finally:
++        os.dup2(saved, 1)
++        os.close(saved)
++
++
++def saved_as(account: str) -> list[str]:
++    """An account as ``human_correction`` holds it."""
++    return account.split(":")
++
++
++# --- 1 to 3: proposed again, approved, counted once --------------------------------------
++
++
++def test_a_kept_edit_is_proposed_again_and_approved_unchanged(world: Books) -> None:
++    world.start()
++    assert world.proposal_of() == ("create", None, FOOD)
++    old = world.review()
++    world.keep(B, text=old)
++    kept = world.row(X)
++    assert world.count() == 1
++
++    world.again()
++
++    row = world.row(X)
++    assert (row["status"], *world.proposal_of()) == ("pending", "create", None, B)
++    assert row["revision"] > kept["revision"]
++    for column in ("method", "rule_id", "human_correction"):
++        assert row[column] == kept[column], column
++    assert (row["method"], row["rule_id"]) == ("rule", R)
++    text = world.review()
++    assert world.shown_as(text) == ("?", B)
++    assert world.comments(text) == []
++
++    # The review written before the run is of the older proposal.
++    before = world.snapshot()["proposals"]
++    stale = world.decide(marked(old, world.row(X), "a"))
++    assert stale.code == 3, stale.err
++    assert world.snapshot()["proposals"] == before
++
++    world.save(text, "a")
++    assert world.decision_of() == ("approved", B)
++    assert world.count() == 1
++    record = world.record()
++    assert (record["proposed"], record["saved"]) == (saved_as(FOOD), saved_as(B))
++    assert len(world.of_the_rule()) == 1
++    assert world.indexed() == [B]
++
++
++# --- 4: stable ---------------------------------------------------------------------------
++
++
++@pytest.mark.parametrize(
++    "rules",
++    [None, RULES.replace(FOOD, FEES), ""],
++    ids=["nothing changed", "R has another target", "R is removed"],
++)
++def test_a_kept_edit_stays_whatever_the_rules_say(world: Books, rules: str | None) -> None:
++    world.proposed_with(B)
++    assert world.proposal_of() == ("create", None, B)
++    before, count = world.unchanged(), world.count()
++    if rules is not None:
++        world.rules(rules)
++
++    world.again()
++
++    assert world.unchanged() == before
++    assert world.count() == count == 1
++
++
++# --- 5: transfers ------------------------------------------------------------------------
++
++
++def test_the_typed_transfer_is_booked_once(world: Books) -> None:
++    world.rules(RULES + rule("savings-in", "SAVINGS", FOOD))
++    world.start()
++    world.keep(B)
++
++    world.proposed(world.lines(B, ("SAVINGS IN", 1000, 10)))
++
++    assert world.proposal_of() == ("create", None, B)
++    assert world.reservations() == [(B, 1000, world.proposal(X))]
++    world.assert_queued("SAVINGS IN", "pending transfer")
++
++
++def test_the_typed_account_is_screened(world: Books) -> None:
++    world.start()
++    world.proposed(world.lines(B, ("B SIDE", 900, 10)))
++    booked = world.proposal("B SIDE")
++    world.sql("UPDATE proposals SET status = 'applied' WHERE proposal_id = ?", booked)
++    world.book(10, (A, -900), (B, 900), autobook_id=booked)
++    world.keep(B)
++
++    world.again()
++
++    assert world.proposal_of() == ("queue", "transfer amounts disagree", B)
++
++
++def test_a_typed_account_of_two_currencies_is_queued_never_out_of_scope(
++    world: Books,
++) -> None:
++    world.configure(currencies={M: ("EUR",)})
++    world.start()
++    world.keep(M)
++    world.configure(currencies={M: ("EUR", "GBP")})
++
++    world.again()
++
++    # R is a deciding rule, but it did not name M: the gate queues, as for a guess.
++    assert world.proposal_of() == ("queue", "possible FX leg", M)
++    row = world.row(X)
++    assert (row["method"], row["rule_id"]) == ("rule", R)
++    assert world.reservations() == []
++    assert any(note.startswith("FX gate:") for note in world.comments(world.review()))
++
++
++def test_a_typed_account_of_unknown_currency_is_accepted_once_shown(world: Books) -> None:
++    """M is no source here, and its ``open`` names several currencies. ``decide`` keeps the
++    edit, for the review did not show the gate's result. The next one does, and ``a``
++    approves what it shows."""
++    world.configure(A, B)
++    world.start()
++    world.save(world.review(), "a", M)
++    assert world.decision_of() == ("pending", None)
++
++    world.again()
++
++    assert world.proposal_of() == ("queue", "destination currency unknown", M)
++    world.save(world.review(), "a")
++    assert world.decision_of() == ("approved", M)
++    assert world.count() == 1
++
++
++# --- 6: an entry that fits X in A --------------------------------------------------------
++
++
++def test_an_entry_that_moves_the_typed_account_is_the_match(world: Books) -> None:
++    world.start()
++    world.keep(B)
++    record = world.record()
++    world.book(10, (A, -1000), (B, 1000), narration="moved")
++
++    world.again()
++
++    world.assert_matched(X, world.content_hash("moved"))
++    assert world.record() == record
++
++    world.empty_ledger()
++    world.again()
++    assert world.proposal_of() == ("create", None, B)
++
++
++@pytest.mark.parametrize("matched", [False, True], ids=["not matched before", "matched before"])
++@pytest.mark.parametrize("approved_at_once", [False, True], ids=["kept", "approved at once"])
++def test_an_entry_that_does_not_move_the_typed_account_is_not_taken(
++    world: Books, matched: bool, approved_at_once: bool
++) -> None:
++    other = ("OTHER LINE", -1000, 11)
++    if matched:
++        world.book(10, (A, -1000), (FEES, 1000), narration="booked")
++        world.start(other)
++        world.assert_matched(X, world.content_hash("booked"))
++        world.keep(B)
++    else:
++        world.start(other)
++        world.keep(B)
++        world.book(10, (A, -1000), (FEES, 1000), narration="booked")
++
++    world.again()
++
++    assert world.proposal_of() == ("queue", ELSEWHERE, B)
++    row = world.row(X)
++    assert (row["matched_entry"], row["match_source"], row["match_held"]) == (None, None, None)
++    assert world.reservations() == []
++    world.assert_matched("OTHER LINE", world.content_hash("booked"))
++    before = world.unchanged()
++    world.again()
++    assert world.unchanged() == before
++
++    # From there, the expense account of the entry is typed over B.
++    if approved_at_once:  # the known limit: a second booking, as on the base
++        world.save(world.review(), "a", FEES)
++        assert world.decision_of() == ("approved", FEES)
++    else:
++        world.keep(FEES)
++        world.again()
++        world.assert_matched(X, world.content_hash("booked"))
++
++
++@pytest.mark.parametrize("day", [9, 11], ids=["earlier line", "later line"])
++def test_the_entry_is_told_of_whichever_line_comes_first(world: Books, day: int) -> None:
++    world.start(("OTHER LINE", -1000, day))
++    world.keep(B)
++    world.book(10, (A, -1000), (FEES, 1000), narration="booked")
++
++    world.again()
++
++    assert world.proposal_of() == ("queue", ELSEWHERE, B)
++    assert world.reservations() == []
++    world.assert_matched("OTHER LINE", world.content_hash("booked"))
++    before = world.unchanged()
++    world.again()
++    assert world.unchanged() == before
++
++    # Once the user says whose entry it is, there is nothing to tell of any more.
++    world.confirm(world.review(), "OTHER LINE")
++    world.again()
++    assert world.proposal_of() == ("create", None, B)
++
++
++@pytest.mark.parametrize(
++    ("first", "second", "proposal"),
++    [
++        (FEES, FUN, ("queue", "ambiguous match", B)),
++        (B, FEES, ("queue", ELSEWHERE, B)),
++        (FEES, B, ("queue", ELSEWHERE, B)),
++        (B, B, ("create", None, B)),
++    ],
++    ids=["neither moves B", "the first does", "the second does", "both do"],
++)
++def test_two_entries_that_earlier_lines_take(
++    world: Books, first: str, second: str, proposal: tuple[str, str | None, str]
++) -> None:
++    """The window of X, on the 10th, holds both entries; each other line is the first that
++    fits one of them. X is told of an entry that does not move B, for nobody has confirmed
++    whose it is. One that does is left to the line that has it, as for any row."""
++    world.start(("FIRST LINE", -1000, 3), ("SECOND LINE", -1000, 4))
++    world.keep(B)
++    world.book(8, (A, -1000), (first, 1000), narration="one")
++    world.book(9, (A, -1000), (second, 1000), narration="two")
++
++    world.again()
++
++    world.assert_matched("FIRST LINE", world.content_hash("one"))
++    world.assert_matched("SECOND LINE", world.content_hash("two"))
++    assert world.proposal_of() == proposal
++
++
++def test_a_transfer_beside_two_that_are_booked_is_paired(world: Books) -> None:
++    """The ledger holds two transfers of the amount, and both sides of each have their line.
++    That of X is a third one: its other side waits for it, whatever its own rule says."""
++    world.rules(RULES + rule("savings-in", "SAVINGS", FOOD))
++    world.start(("FIRST LINE", -1000, 3), ("SECOND LINE", -1000, 8))
++    world.keep(B)
++    world.book(6, (A, -1000), (B, 1000), narration="one")
++    world.book(9, (A, -1000), (B, 1000), narration="two")
++
++    world.proposed(
++        world.lines(
++            B, ("FIRST SIDE", 1000, 3), ("SECOND SIDE", 1000, 8), ("SAVINGS IN", 1000, 10)
++        )
++    )
++
++    for which, entry in (("FIRST", "one"), ("SECOND", "two")):
++        world.assert_matched(f"{which} LINE", world.content_hash(entry))
++        world.assert_matched(f"{which} SIDE", world.content_hash(entry))
++    assert world.proposal_of() == ("create", None, B)
++    assert world.reservations() == [(B, 1000, world.proposal(X))]
++    world.assert_queued("SAVINGS IN", "pending transfer")
++
++
++def test_many_edits_of_one_amount_are_searched_a_fixed_number_of_times(
++    world: Books, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    """Each fits the one entry and leaves it to the next, which must not have all that
++    follow searched again."""
++    memos = [f"GROCER {number}" for number in range(12)]
++    world.proposed(world.lines(A, *((memo, -1000, 10) for memo in memos)))
++    text = world.review()
++    for memo in memos:
++        text = marked(text, world.row(memo), "a", B)
++    world.unbookable_source(text)
++    world.book(10, (A, -1000), (FEES, 1000))
++    correlator = importlib.import_module("autobook.pipeline.correlator")
++    search, searched = correlator.match_existing, []
++
++    def counted(lines: Iterable[Any], *facts: Any) -> Any:
++        some = list(lines)
++        searched.extend(some)
++        return search(some, *facts)
++
++    monkeypatch.setattr(correlator, "match_existing", counted)
++    world.again()
++
++    assert {world.proposal_of(memo) for memo in memos} == {("queue", ELSEWHERE, B)}
++    assert len(searched) <= 2 * len(memos)
++
++
++# An entry of X's amount in A that moves an expense account; the same, M, whose currency is
++# unknown where it is no source; and the same in a second currency.
++FEES_ENTRY = f"  {A}  -10.00 EUR\n  {FEES}  10.00 EUR\n"
++POUND_ENTRY = f"  {A}  -10.00 EUR\n  {M}  10.00 EUR\n"
++ABROAD_ENTRY = f"  {A}  -10.00 EUR @@ 8.00 GBP\n  {FEES}  8.00 GBP\n"
++
++
++@pytest.mark.parametrize("day", [None, 9, 11], ids=["alone", "earlier line", "later line"])
++@pytest.mark.parametrize(
++    ("typed", "entry", "reason"),
++    [
++        (M, FEES_ENTRY, f"destination currency unknown; {ELSEWHERE}"),
++        (B, POUND_ENTRY, ELSEWHERE),
++        (B, ABROAD_ENTRY, ELSEWHERE),
++    ],
++    ids=["typed account held", "account of the entry held", "entry in two currencies"],
++)
++def test_an_entry_the_gate_holds_does_not_bar_the_typed_account(
++    world: Books, typed: str, entry: str, reason: str, day: int | None
++) -> None:
++    world.configure(A, B)
++    world.start(*([] if day is None else [("OTHER LINE", -1000, day)]))
++    (world.keep_unknown if typed == M else world.keep)(typed)
++    world.entries.append(f'2026-01-10 * "booked"\n{entry}')
++    world.write_ledger()
++
++    world.again()
++
++    assert world.proposal_of() == ("queue", reason, typed)
++    assert world.row(X)["match_held"] is None
++    world.save(world.review(), "a")
++    assert world.decision_of() == ("approved", typed)
++
++
++def test_an_entry_that_moves_the_typed_account_and_is_held_has_to_be_confirmed(
++    world: Books,
++) -> None:
++    """A guard, with the base's gate: the entry is likely the booking the user asked for."""
++    world.configure(A, B)
++    world.start()
++    world.keep_unknown(M)
++    world.book(10, (A, -1000), (M, 1000))
++
++    world.again()
++
++    assert world.proposal_of() == ("queue", "destination currency unknown", M)
++    assert world.row(X)["match_held"] == 1
++    refused = world.decide(marked(world.review(), world.row(X), "a"))
++    assert refused.code == 5
++    assert world.decision_of() == ("pending", None)
++
++
++def test_two_entries_that_fit_leave_the_typed_account_proposed(world: Books) -> None:
++    world.start()
++    world.keep(B)
++    world.book(10, (A, -1000), (FEES, 1000))
++    world.book(11, (A, -1000), (FUN, 1000))
++
++    world.again()
++
++    assert world.proposal_of() == ("queue", "ambiguous match", B)
++
++
++def test_a_reason_of_the_search_itself_stands(world: Books) -> None:
++    """It tells of the entry too, and of what is wrong with it."""
++    copied = "AB-" + "0" * 26
++    world.start()
++    world.keep(B)
++    world.book(10, (A, -1000), (FEES, 1000), autobook_id=copied)
++    world.book(25, (A, -500), (FEES, 500), autobook_id=copied)
++
++    world.again()
++
++    assert world.proposal_of() == ("queue", DUPLICATED, B)
++    assert world.row(X)["match_held"] is None
++
++
++GIVES_UP = "OTHER LINE"
++
++
++@pytest.mark.parametrize("why", ["its own edit", "the gate"])
++@pytest.mark.parametrize("later", [False, True], ids=["alone", "a later line takes the other"])
++def test_an_entry_an_earlier_line_gives_up_counts_for_the_row(
++    world: Books, why: str, later: bool
++) -> None:
++    """OTHER LINE is the first that fits the entry that moves B, but it is refused: it has an
++    edit to another account, or the gate holds what its rule proposes. The entry is free
++    again, so X must not be told only of the one that does not move B."""
++    world.rules(RULES + rule("held", GIVES_UP, M))
++    world.configure(A, B)
++    world.start((GIVES_UP, -1000, 3), *([("LATER LINE", -1000, 12)] if later else []))
++    world.keep(B)
++    if why == "its own edit":
++        world.keep(FUN, GIVES_UP)
++    world.book(6, (A, -1000), (B, 1000), narration="moved")
++    world.book(10, (A, -1000), (FEES, 1000), narration="fees")
++
++    world.again()
++
++    assert world.proposal_of() == ("queue", "ambiguous match", B)
++    if why == "its own edit":
++        assert world.proposal_of(GIVES_UP) == ("queue", ELSEWHERE, FUN)
++    else:
++        assert world.row(GIVES_UP)["match_held"] == 1
++    if later:
++        world.assert_matched("LATER LINE", world.content_hash("fees"))
++    before = world.unchanged()
++    world.again()
++    assert world.unchanged() == before
++
++
++def test_an_entry_the_row_gives_up_counts_for_a_later_line_the_gate_holds(
++    world: Books,
++) -> None:
++    """Two entries fit HELD LINE once X does not take the first, so no one entry has to be
++    confirmed for it."""
++    world.rules(RULES + rule("held", "HELD LINE", M))
++    world.configure(A, B)
++    world.start(("HELD LINE", -1000, 15))
++    world.keep(B)
++    world.book(12, (A, -1000), (FEES, 1000))
++    world.book(18, (A, -1000), (FUN, 1000))
++
++    world.again()
++
++    assert world.proposal_of() == ("queue", ELSEWHERE, B)
++    world.assert_queued("HELD LINE", "destination currency unknown; ambiguous match")
++    assert world.row("HELD LINE")["match_held"] is None
++
++
++# --- 7: how the edit ends or changes -----------------------------------------------------
++
++
++def test_the_proposed_account_typed_back_ends_the_edit(world: Books) -> None:
++    world.proposed_with(B)
++    world.save(world.searched(world.review()), "a", FOOD)
++
++    assert world.decision_of() == ("pending", None)
++    assert "saved" not in world.record()
++    # B is still proposed until the next `propose`, and no rule is named for it.
++    text = world.review()
++    assert world.shown_as(text) == ("?", B)
++    assert world.comments(text) == []
++    world.rules(RULES.replace(FOOD, FEES))
++    world.again()
++    assert world.proposal_of() == ("create", None, FEES)
++    assert world.record() is None
++    assert world.count() == 1
++
++
++def approved_as_first_proposed(world: Books) -> str:
++    """X proposed with B, then Expenses:Food typed back and approved at once; the
++    review, which shows B."""
++    world.proposed_with(B)
++    text = world.review()
++    world.save(text, "a", FOOD)
++    assert world.decision_of() == ("approved", FOOD)
++    assert "saved" not in world.record()
++    return text
++
++
++def test_the_proposed_account_approved_is_no_correction(world: Books) -> None:
++    approved_as_first_proposed(world)
++
++    assert world.indexed() == []
++    staleness = importlib.import_module("autobook.pipeline.rule_staleness")
++    normaliser = importlib.import_module("autobook.pipeline.normaliser")
++    rows = world.of_the_rule()
++    assert staleness.corrected(rows, ("Expenses", "Fees"), normaliser.load()) == ()
++    assert world.count() == 1
++
++
++def test_the_same_review_saved_with_a_question_mark_brings_the_edit_back(
++    world: Books,
++) -> None:
++    text = approved_as_first_proposed(world)
++
++    world.save(text, "?")
++
++    assert world.decision_of() == ("pending", None)
++    assert world.record() == {"proposed": saved_as(FOOD), "saved": saved_as(B)}
++    before = world.unchanged()
++    world.again()
++    assert world.unchanged() == before
++
++
++@pytest.mark.parametrize(
++    ("typed", "approved", "count"), [(None, B, 1), (FUN, FUN, 2)], ids=["B", "C"]
++)
++def test_the_same_review_saved_with_an_approval_records_it(
++    world: Books, typed: str | None, approved: str, count: int
++) -> None:
++    text = approved_as_first_proposed(world)
++
++    world.save(text, "a", typed)
++
++    assert world.decision_of() == ("approved", approved)
++    record = world.record()
++    assert (record["proposed"], record["saved"]) == (saved_as(FOOD), saved_as(approved))
++    assert world.indexed() == [approved]
++    assert world.count() == count
++
++
++def test_another_account_typed_over_is_the_edit_from_then_on(world: Books) -> None:
++    world.proposed_with(B)
++
++    world.keep(FUN)
++
++    assert world.record() == {"proposed": saved_as(FOOD), "saved": saved_as(FUN)}
++    world.again()
++    assert world.proposal_of() == ("create", None, FUN)
++    assert world.count() == 2
++
++
++@pytest.mark.parametrize(
++    ("typed", "count"), [(None, 1), (FUN, 2)], ids=["B approved", "C approved"]
++)
++def test_an_approval_withdrawn_brings_the_edit_back(
++    world: Books, typed: str | None, count: int
++) -> None:
++    world.proposed_with(B)
++    text = world.review()
++    world.save(text, "a", typed)
++    assert world.decision_of() == ("approved", typed or B)
++
++    world.save(text, "?")
++
++    assert world.decision_of() == ("pending", None)
++    assert world.record() == {"proposed": saved_as(FOOD), "saved": saved_as(B)}
++    assert world.count() == count
++    before = world.unchanged()
++    world.again()
++    assert world.unchanged() == before
++
++
++# `s` and `x`, and the status each leaves.
++SET_ASIDE = pytest.mark.parametrize(
++    ("mark", "status"), [("s", "skipped"), ("x", "rejected")], ids=["skipped", "rejected"]
++)
++
++
++@SET_ASIDE
++def test_a_row_set_aside_keeps_the_edit(world: Books, mark: str, status: str) -> None:
++    world.proposed_with(B)
++
++    world.save(world.review(), mark)
++
++    assert world.decision_of() == (status, None)
++    assert world.record() == {
++        "proposed": saved_as(FOOD),
++        "saved": saved_as(B),
++        "kept_edit": saved_as(B),
++    }
++    assert world.count() == 1
++
++
++@SET_ASIDE
++def test_a_row_set_aside_before_it_is_proposed_again_keeps_the_edit(
++    world: Books, mark: str, status: str
++) -> None:
++    """The review still shows what R proposed, and the user leaves it as it is: that takes
++    back no edit, and the same edit typed again is no second correction."""
++    world.start()
++    world.keep(B)
++    text = world.review()
++    assert world.shown_as(text) == ("?", FOOD)
++
++    world.save(text, mark)
++
++    assert world.decision_of() == (status, None)
++    assert world.record()["proposed"] == saved_as(FOOD)
++    assert world.record()["saved"] == saved_as(B)
++
++    world.keep(B, text=text)
++    assert world.count() == 1
++    world.again()
++    assert world.proposal_of() == ("create", None, B)
++
++
++@SET_ASIDE
++def test_the_proposed_account_typed_back_on_a_row_set_aside_is_no_edit(
++    world: Books, mark: str, status: str
++) -> None:
++    world.proposed_with(B)
++
++    world.save(world.review(), mark, FOOD)
++
++    assert world.decision_of() == (status, None)
++    assert world.record() == {"proposed": saved_as(FOOD), "kept_edit": saved_as(B)}
++    assert world.count() == 1
++
++
++def test_a_trade_rule_ends_the_edit(world: Books) -> None:
++    world.proposed_with(B)
++    world.rules(RULES + trade("broker", A).replace("SECURITIES", "GROCER"))
++
++    world.again()
++
++    disposition, reason, account = world.proposal_of()
++    assert (disposition, account) == ("queue", None)
++    assert reason.startswith("no-clearing-account")
++    assert world.record() is None
++
++
++# --- 8: an account that can no longer be booked ------------------------------------------
++
++
++def test_a_closed_account_queues_the_row_and_stays_shown(world: Books) -> None:
++    world.start()
++    world.keep(B)
++    world.close(B)
++
++    world.again()
++
++    assert world.proposal_of() == ("queue", "account-not-open", B)
++    assert world.shown_as(world.review()) == ("?", B)
++
++    world.empty_ledger()
++    world.again()
++    assert world.proposal_of() == ("create", None, B)
++
++
++def test_a_booking_made_before_the_account_was_closed_is_the_match(world: Books) -> None:
++    """Case 6 goes before case 8: the booking exists, so nothing is created in the account
++    that is closed on the line's date."""
++    world.start()
++    world.keep(B)
++    world.book(5, (A, -1000), (B, 1000), narration="moved")
++    world.close(B)
++
++    world.again()
++
++    world.assert_matched(X, world.content_hash("moved"))
++    assert world.record()["saved"] == saved_as(B)
++
++    world.empty_ledger()
++    world.close(B)
++    world.again()
++    assert world.proposal_of() == ("queue", "account-not-open", B)
++
++
++def test_a_closed_account_is_told_of_beside_the_entry_that_fits(world: Books) -> None:
++    world.start()
++    world.keep(B)
++    world.book(5, (A, -1000), (FEES, 1000))
++    world.close(B)
++
++    world.again()
++
++    assert world.proposal_of() == ("queue", f"account-not-open; {ELSEWHERE}", B)
++
++
++# --- 9: a split the user wrote -----------------------------------------------------------
++
++
++def split_kept(world: Books) -> tuple[tuple[tuple[str, ...], int], ...]:
++    """X booked as a split with one part to B, and the edit kept; its parts."""
++    world.start()
++    saved = world.split(world.review(), ("4,00 EUR", B), ("6,00 EUR", FUN))
++    assert QUEUED_BY_DECIDE in world.unbookable_source(saved)
++    return ((tuple(saved_as(B)), 400), (tuple(saved_as(FUN)), 600))
++
++
++def test_a_kept_split_is_proposed_and_approved_unchanged(world: Books) -> None:
++    parts = split_kept(world)
++
++    world.again()
++
++    assert world.proposal_of() == ("create_split", None, None)
++    assert postings(world.row(X)) == parts
++    text = world.review()
++    assert world.shown_as(text) == ("?", "(split)")
++    assert world.comments(text) == []
++    listed = [line.split()[2:] for line in text.splitlines() if " > " in line]
++    assert listed == [["-10,00", "EUR", A], ["4,00", "EUR", B], ["6,00", "EUR", FUN]]
++
++    world.save(text, "a")
++    row = world.row(X)
++    assert (row["status"], row["approved_account"]) == ("approved", None)
++    assert row["approved_splits"] == row["proposed_splits"]
++    assert world.count() == 1
++
++
++def test_an_entry_has_to_move_every_account_of_a_split(world: Books) -> None:
++    parts = split_kept(world)
++    world.book(10, (A, -1000), (B, 1000))
++
++    world.again()
++
++    assert world.proposal_of() == ("queue", ELSEWHERE, None)
++    assert postings(world.row(X)) == parts
++
++
++def test_a_closed_part_is_told_of_beside_the_reason_of_the_gate(world: Books) -> None:
++    """M is no source here, so its currency is unknown. The user can accept that as shown,
++    but not the closed account, for which ``decide`` refuses the whole file."""
++    world.configure(A, B)
++    world.start()
++    saved = world.split(world.review(), ("4,00 EUR", B), ("6,00 EUR", M))
++    assert world.decide(saved).code == 0
++    assert world.decision_of() == ("pending", None)
++    world.close(B)
++
++    world.again()
++
++    reason = "destination currency unknown; account-not-open"
++    assert world.proposal_of() == ("queue", reason, None)
++    assert f"queued: {reason}" in world.comments(world.review())
++
++    world.empty_ledger()
++    world.again()
++    assert world.proposal_of() == ("queue", "destination currency unknown", None)
++
++
++def test_a_currency_the_gate_already_refuses_is_told_of_once(world: Books) -> None:
++    world.configure(currencies={M: ("EUR",)})
++    world.start()
++    world.keep(M)
++    world.configure(currencies={M: ("GBP",)})
++    opened = world.ledger.read_text(encoding="utf-8")
++    assert f"open {M} EUR,GBP,USD\n" in opened
++    world.ledger.write_text(
++        opened.replace(f"open {M} EUR,GBP,USD\n", f"open {M} GBP\n"), encoding="utf-8"
++    )
++
++    world.again()
++
++    assert world.proposal_of() == ("queue", "possible FX leg", M)
++
++
++# --- 10: nothing was proposed before -----------------------------------------------------
++
++
++def test_an_account_typed_where_nothing_was_proposed(world: Books) -> None:
++    memo = "UNKNOWN SHOP"
++    world.start(memo=memo)
++    assert world.proposal_of(memo) == ("queue", "no-match", None)
++    world.keep(B, memo)
++
++    world.again()
++
++    assert world.proposal_of(memo) == ("create", None, B)
++    assert world.record(memo) == {"proposed": None, "saved": saved_as(B)}
++    text = world.review()
++    assert world.shown_as(text, memo) == ("?", B)
++    world.save(text, "a", memo=memo)
++    assert world.decision_of(memo) == ("approved", B)
++    assert world.indexed() == [B]
++    assert world.sql("SELECT * FROM rule_corrections") == []
++
++
++# --- 11: an edit on a matched row --------------------------------------------------------
++
++
++def matched_with_an_edit(world: Books) -> None:
++    """X matched to an entry that moves B, the edit to B on record."""
++    world.start()
++    world.keep(B)
++    world.book(10, (A, -1000), (B, 1000), narration="moved")
++    world.again()
++    world.assert_matched(X, world.content_hash("moved"))
++
++
++def b_is_proposed_once_the_entry_is_deleted(world: Books) -> None:
++    assert world.record()["saved"] == saved_as(B)
++    world.empty_ledger()
++    world.again()
++    assert world.proposal_of() == ("create", None, B)
++
++
++def test_another_account_approved_and_withdrawn_leaves_the_edit(world: Books) -> None:
++    matched_with_an_edit(world)
++    text = world.review()
++    world.save(text, "a", FUN)
++    assert world.decision_of() == ("approved", FUN)
++
++    world.save(text, "?")
++
++    # B only: a matched row names no rule that C could correct.
++    assert world.count() == 1
++    b_is_proposed_once_the_entry_is_deleted(world)
++
++
++def test_a_match_confirmed_and_withdrawn_leaves_the_edit(world: Books) -> None:
++    matched_with_an_edit(world)
++    text = world.review()
++    world.confirm(text)
++    assert world.decision_of() == ("approved", None)
++    assert world.record() == {"proposed": saved_as(FOOD), "kept_edit": saved_as(B)}
++
++    world.save(text, "?")
++
++    assert world.count() == 1
++    b_is_proposed_once_the_entry_is_deleted(world)
++
++
++ANOTHER = "f" * 64  # the entry that a rebind takes in place of one that has gone
++KEPT = {"proposed": saved_as(FOOD), "kept_edit": saved_as(B)}
++
++
++def rebound(world: Books, *, applied: bool = False) -> tuple[str, dict[str, Any]]:
++    """The match confirmed, and written if ``applied``; then its entry has gone and the row
++    is bound to another. The review, and what the record keeps of the match replaced."""
++    matched_with_an_edit(world)
++    text = world.review()
++    world.confirm(text)
++    former = world.row(X)["matched_entry"]
++    if applied:
++        world.set(X, status="applied", applied_entry=former)
++    world.recorded(text, "match", ANOTHER, orphaned=True)
++    assert world.row(X)["match_source"] == "rebound"
++    return text, {
++        "matched_entry": former,
++        "match_source": "search",
++        "applied_entry": former if applied else None,
++    }
++
++
++def test_a_rebind_withdrawn_leaves_the_edit(world: Books) -> None:
++    text, replaced = rebound(world)
++    assert world.decision_of() == ("approved", None)
++    assert world.record() == {**replaced, **KEPT}
++
++    world.save(text, "?")
++
++    assert world.decision_of() == ("pending", None)
++    b_is_proposed_once_the_entry_is_deleted(world)
++
++
++def test_a_repair_withdrawn_leaves_the_record_as_it_was(world: Books) -> None:
++    """The row is applied again, not pending: it has no kept edit, only the record of one,
++    which another repair needs as well."""
++    text, replaced = rebound(world, applied=True)
++    assert world.record() == {**replaced, **KEPT}
++
++    for _ in range(2):
++        world.recorded(text, "keep", held="rebound")
++        row = world.row(X)
++        assert (row["status"], row["applied_entry"]) == ("applied", replaced["applied_entry"])
++        assert world.record() == KEPT
++
++        world.recorded(text, "match", ANOTHER, orphaned=True)
++        assert world.record() == {**replaced, **KEPT}
++
++
++def test_a_rebound_row_rejected_keeps_both_records(world: Books) -> None:
++    text, replaced = rebound(world)
++
++    world.save(text, "x")
++
++    assert world.decision_of() == ("rejected", None)
++    assert world.record() == {**replaced, **KEPT, "saved": saved_as(B)}
++    assert world.count() == 1
++
++
++def test_a_skip_of_the_matched_row_leaves_the_edit(world: Books) -> None:
++    matched_with_an_edit(world)
++
++    world.save(world.review(), "s")
++
++    assert world.decision_of() == ("skipped", None)
++    assert world.record()["saved"] == saved_as(B)
++
++
++# --- a source account that is not configured ---------------------------------------------
++
++
++def test_an_unconfigured_source_proposes_the_edit_and_not_one_taken_back(
++    world: Books,
++) -> None:
++    world.proposed_with(B)
++    world.configure(B, M)
++
++    world.again()
++
++    assert world.proposal_of() == ("queue", "the source account is not configured", B)
++
++    world.save(world.searched(world.review()), "a", FOOD)
++    world.again()
++    assert world.proposal_of() == ("queue", "the source account is not configured", FOOD)
++    assert world.record() is None
++
++
++@pytest.mark.parametrize(
++    "entry",
++    [FEES_ENTRY, POUND_ENTRY, ABROAD_ENTRY],
++    ids=["an expense", "account held by the gate", "in two currencies"],
++)
++def test_an_unconfigured_source_tells_of_the_entry_beside_its_own_reason(
++    world: Books, entry: str
++) -> None:
++    """``a`` is accepted beside the entry, so the reason has to tell of it."""
++    world.configure(A, B)
++    world.start()
++    world.keep(B)
++    world.configure(B)
++    world.entries.append(f'2026-01-10 * "booked"\n{entry}')
++    world.write_ledger()
++
++    world.again()
++
++    reason = f"the source account is not configured; {ELSEWHERE}"
++    assert world.proposal_of() == ("queue", reason, B)
++    assert world.row(X)["match_held"] is None
++    text = world.review()
++    assert world.comments(text) == [f"queued: {reason}"]
++    world.save(text, "a")
++    assert world.decision_of() == ("approved", B)
++
++
++def test_an_unconfigured_source_still_bars_a_create_beside_the_typed_booking(
++    world: Books,
++) -> None:
++    """A guard, with the base's gate: the entry moves the typed account, and is held."""
++    world.configure(A, B)
++    world.start()
++    world.keep_unknown(M)
++    world.configure(B)
++    world.book(10, (A, -1000), (M, 1000))
++
++    world.again()
++
++    assert world.proposal_of() == ("queue", "the source account is not configured", M)
++    assert world.row(X)["match_held"] == 1
++    refused = world.decide(marked(world.review(), world.row(X), "a"))
++    assert refused.code == 5
++    assert world.decision_of() == ("pending", None)

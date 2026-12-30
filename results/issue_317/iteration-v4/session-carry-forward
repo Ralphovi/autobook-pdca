@@ -1,0 +1,8 @@
+Keep the design and the round 4 code as the starting point: the brief's listed cases pass. Rejected because the brief has no rule for what a row with a kept edit must disclose, so each round fixed single cases and the next review found more.
+1. Add the rule: `a` is not refused on such a row, so its queue reason names every known fact that could make `a` a second booking (a fitting entry, several entries, a transfer that reserves the line), whatever hold or gate reason also applies. Test the combinations as a matrix, not as single cases.
+2. The rule must cover these, all reproduced at sign-off with `a` accepted:
+   - an unrelated entry of the same amount hides "pending transfer", so both sides of one transfer were approved (`src/autobook/pipeline/disposition.py:603`);
+   - a source account that is no longer configured, with two fitting entries, or with the one entry that is exactly the booking typed: the reason names neither (`src/autobook/pipeline/disposition.py:824-832`). ch.5 says it does.
+3. Compare a kept split by its net movement per account: a split whose parts cancel out in one account misses its existing booking (`src/autobook/pipeline/disposition.py:366`).
+4. Decide when a kept edit ends. Proposed: an edit typed back is over, and a later `s` or `x` does not restore it (`src/autobook/pipeline/decide.py:438-440`). The present brief supports both readings.
+5. Still open for the human at Plan: whether rule 1 also covers a row whose matching entry an earlier line has taken (today a plain `create` with no warning, stated in ch.5).

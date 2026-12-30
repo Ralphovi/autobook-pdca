@@ -1,0 +1,2653 @@
+diff --git a/docs/design/specs/README.md b/docs/design/specs/README.md
+index 391276c..12bf947 100644
+--- a/docs/design/specs/README.md
++++ b/docs/design/specs/README.md
+@@ -19,3 +19,4 @@ See [ADR-0004](../adr/0004-proposal-and-spec-process.md) for the process and
+ |--------|---------|--------|---------------|
+ | Review file | v1 | draft | [Review file](review-file/v1.md) |
+ | Entry format | v1 | draft | [Entry format](entry-format/v1.md) |
++| apply-in and apply-out | v1 | draft | [apply-in and apply-out](apply-in/v1.md) |
+diff --git a/docs/design/specs/apply-in/v1.md b/docs/design/specs/apply-in/v1.md
+new file mode 100644
+index 0000000..ab7295a
+--- /dev/null
++++ b/docs/design/specs/apply-in/v1.md
+@@ -0,0 +1,2638 @@
++---
++created: 24.12.2026 23:46
++type: spec
++status: draft
++version: v1
++stability: unstable
++tracking-issue: "#301"
++supersedes:
++tags:
++  - spec
++---
++# Spec: apply-in and apply-out -- v1
++
++> Normative specification. **Status: DRAFT (unstable -- will change).** This
++> document uses [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119) keywords:
++> MUST, SHOULD, MAY.
++
++## Motivation
++
++The ledger writer never reads staging ([0005 §4.4][s44]), so it can check only
++what it is handed. [Proposal 0005 §4.4][s44] names the groups of inputs and
++leaves the fields to this specification: "The field-by-field list is fixed by
++the `apply-in` specification before the writer is built (§16)." This is that
++list, for what the pipeline hands the writer (`apply-in`) and for what it gets
++back (`apply-out`). [#37][i37] builds both.
++
++## Scope
++
++v1 specifies the fields and the JSON shape of `apply-in` and `apply-out`, and of
++the call before them, for v1 cash rows and S1 trade creates.
++
++It builds on the following and does **not** define them:
++
++| Not defined here | Defined in |
++|---|---|
++| What each check decides | [0005 §10.3][s103], [§7][s7], [§8.2][s82], [§18.1][s181] |
++| The batch journal, recovery's checks on it, what is kept on `unverified` rows, what `autobook resolve` needs beyond these inputs, and where the journal lies | [0005 §10.4][s104]; [#302][i302] |
++| The bytes of a created entry | [Entry format][ef] |
++| The review file, the record of what it showed, and how a later file replaces or withdraws a decision | [Review file][rf], [R3][r3], [R4][r4] |
++| Writing the bookmark of a completed statement | [0005 §11.2][s112], [§11.3][s113]; [#274][i274] |
++| Units, cost, price and lots | [0005 §18][s18]; [#130][i130], [#131][i131] |
++| The `coa` and `existing` contracts and the request `existing` answers | [`contracts.py`][contracts] |
++
++## Conventions
++
++- **Command**: the pipeline side of `autobook apply`. **Writer**: the ledger
++  package's writer.
++- **Batch**: the rows one `apply` hands the writer.
++- **Ledger 1**, **ledger 6**: the ledger as loaded in step 1, and as loaded
++  again in step 6 (also the fresh load of a batch with no created rows).
++- **Step N**: a step of [0005 §10.3][s103].
++- **Document**: a JSON object with a `contract` name and an integer `version`,
++  here `"apply-in"` or `"apply-out"`, version `1`, as the contracts in
++  [`contracts.py`][contracts] have them. A reader accepts only a name and
++  version it knows.
++- **No field may be absent, and none may be added.** A field that can have no
++  value holds `null`, and the tables say what that means. A document that
++  breaks a table is refused whole (R11).
++- **Money** is a JSON integer of cents, never a float and never a boolean, and
++  every amount stands beside its currency. An amount of an entry the user wrote
++  need not be whole cents; it is a decimal string, as in `existing`.
++- An **account** is a non-empty array of non-empty path components, none with a
++  `:`. It is never joined to one string.
++- A **date** is a string `YYYY-MM-DD`. A **currency** is its name as the ledger
++  spells it.
++- A **proposal ID** is `AB-` and a ULID ([0005 §10.2][s102]).
++- A **SHA-256** is 64 lower-case hex digits. A statement is named by the
++  SHA-256 of its OFX file, `statement_sha256`.
++- A **canonical identity** is an entry's `autobook-id` where that value is a
++  proposal ID, else the entry's content hash ([0005 §8.2][s82]). Any other
++  `autobook-id` is the user's metadata and identifies nothing. A **review
++  fingerprint** is as in [0005 §18.1][s181]; `existing` gives it the value of
++  the content hash. So an entry whose identity is a content hash has that same
++  value as its fingerprint.
++- The **match window** is the five days either side of a line's booking date
++  ([0005 §8.2][s82]). It is a constant, so no field carries it.
++- The **user's own accounts** are the source and cash accounts (`accounts`) and
++  every other asset or liability account of the ledger, except the clearing
++  accounts.
++- In the **Source** column, `table.column` is a column of the staging schema
++  ([0005 §11][s11]).
++
++## Requirements
++
++### R1. Two calls
++
++Step 1 runs before there is an `apply-in`: the ledger package reads the ledger
++and returns `coa` and `existing`, the command records the decisions, and only
++then does the writer get `apply-in` and go on with step 2
++([architecture §6.5][run]). So the writer is called twice.
++
++1. **The first call** carries the [`first-call` object](#the-first-call-object)
++   and the request that `existing` answers. The writer runs the checks of step 1
++   and returns `coa` and `existing`, `existing` with every loaded file's
++   SHA-256. Where a check of this call fails, there is no `apply-in` and no
++   `apply-out`, and nothing is written.
++2. **The second call** carries `apply-in`, in the same run, under the same
++   writer lock, and returns `apply-out`.
++
++What step 1 finds stays in the writer until the end of the run, under the lock:
++the hash of every loaded file, the include set, the load errors, the balance of
++every account, and the owned file's content and metadata (mode, owner, group,
++ACL and extended attributes). Steps 5 to 8 compare with these, and `apply-in`
++MUST NOT repeat them. The journal has its own copy for recovery
++([#302][i302]).
++
++The writer MUST NOT read staging or the configuration. Every configuration value
++it uses is in the first call or in `apply-in`, so that recovery can check
++against what apply checked, "not against a configuration changed since"
++([0005 §10.4][s104]).
++
++### R2. What `apply-in` carries of the review
++
++`apply-in` carries the decisions **as they stand** after every file has been
++recorded. How a decision that an earlier `decide` recorded is replaced or
++withdrawn is [R4][r4] of the review-file specification; a withdrawn approval is
++not in the batch.
++
++- **A match's mode** is `rows.match.mode`, from `proposals.match_source`.
++- **The set a create was approved over** is `rows.shown`: the member `shown` of
++  the row in `reviews.baselines` of the review the file names ([R3][r3]),
++  never recomputed from the ledger. A member that R3 leaves out is `null` here:
++  that screen does not apply, and there is **no set**. A member that is present
++  holds one `screen` per searched account. A `screen` with `"entries": []` is an
++  **empty set**: the approval is bound to there being nothing.
++- **R3's `approved`** is `rows.disposition` (its `decision`) and
++  `rows.match.identity` and `rows.match.hash` (its `match`).
++  `rows.bound_to_shown` says whether a create is held to exactly that set.
++- **R5's judgements** are `apply-in.unrelated`.
++
++What the journal carries, and how recovery refers to the approved set, is
++[#302][i302]'s.
++
++### R3. The first call
++
++#### The `first-call` object
++
++| Field | JSON type | Null | Source |
++|---|---|---|---|
++| `main_file` | string, absolute path | never | configuration `ledger.main` |
++| `owned_file` | string, absolute path | never | configuration `ledger.owned` |
++| `store_id` | string, UUID | never | the store's UUID ([0005 §11.1][s111]) |
++| `preimages` | array of `preimage` | never; `[]` where none is kept | `preimages` table |
++
++#### The `preimage` object
++
++| Field | JSON type | Null | Source |
++|---|---|---|---|
++| `path` | string, absolute path | never | `preimages.path` |
++| `sha256` | string, SHA-256 | never | `preimages.sha256` |
++
++### R4. `apply-in`
++
++#### The `apply-in` object
++
++| Field | JSON type | Null | Source |
++|---|---|---|---|
++| `contract` | string, `apply-in` | never | the contract name |
++| `version` | integer, `1` | never | the contract version |
++| `batch` | string, ULID | never | the command; `proposals.batch` |
++| `rows` | array of `row` | never | R5 |
++| `other_rows` | array of `other_row` | never | R5 |
++| `lines` | array of `line` | never | R5 |
++| `statements` | array of `statement` | never | R5 |
++| `coverage` | array of `coverage` | never | R5 |
++| `closing_balances` | array of `closing_balance` | never | R5 |
++| `bookmarks` | array of `bookmark` | never | `existing.bookmarks` of the first call |
++| `accounts` | array of `source_account` | never | R5 |
++| `clearing_accounts` | array of `clearing_account` | never | `clearing_accounts` table |
++| `known_currencies` | array of strings, currencies | never | configuration `known_currencies` and `sources.currencies`, with the currencies of admitted statements ([0005 §18.1][s181]) |
++| `holds` | array of `hold` | never | `correction_holds` table |
++| `claims` | array of `claim` | never | R5 |
++| `unrelated` | array of `unrelated` | never | `reviews.baselines`, member `unrelated` |
++
++#### The `row` object
++
++One row of the batch.
++
++| Field | JSON type | Null | Source |
++|---|---|---|---|
++| `proposal_id` | string, proposal ID | never | `proposals.proposal_id` |
++| `disposition` | string: `create`, `create_split` or `match_existing` | never | `proposals.disposition` |
++| `source_account` | array of strings, account | never | `proposals.source_account` |
++| `date` | string, date | never | `proposals.post_date` |
++| `value_date` | string, date | `null`: the line has none | `proposals.value_date` |
++| `amount_cents` | integer | never | `proposals.amount` |
++| `currency` | string, currency | never | `proposals.currency` |
++| `payee` | string | `null`: the entry has no payee | composed by the command from the staged line; which text is open ([#106][i106]) |
++| `narration` | string | never; may be empty | as `payee` |
++| `document_url` | string, not empty | `null`: no bill is linked (a `weak` match is not a link), or the row is a match, which gets no link | `proposals.doc_id` where `proposals.doc_match` is `linked` ([architecture ch. 5][ch5]; the columns come with [proposal 0002][p2]), and the paperless address in the configuration |
++| `postings` | array of `posting` | `null`: a match, which books nothing | `proposals.approved_account` or `proposals.approved_splits`, after the source posting |
++| `proposed_postings` | array of `posting` | never; `[]`: nothing is proposed | `proposals.proposed_account` or `proposals.proposed_splits`, after the source posting: what the review proposed, before any edit of the user's, a destination that currency validation discarded included |
++| `match` | `match` | `null`: a create | see `match` |
++| `trade_line` | boolean | never | a trade rule of the rules file matches the line ([0005 §18.1][s181]) |
++| `clearing_account` | array of strings, account | `null`: not a trade create | the source's active `clearing_accounts.account` |
++| `bound_to_shown` | boolean | `null`: a match | `true` for a trade create, a create on a source with more than one currency, and a create whose review showed a candidate line (`lines` in [R3][r3]) |
++| `shown` | `shown` | never | R2 |
++| `gate` | array of `gate_leg` | never; `[]`: the review showed no result for any leg | `reviews.gate_results`: the gate's results on `proposed_postings` |
++| `was_applied` | boolean | never | `proposals.status` was `applied` before this file's decisions were recorded |
++| `applied_entry` | string, canonical identity | `null`: the row has none | `proposals.applied_entry` |
++| `applied_hash` | string, SHA-256 | `null`: the row has no `applied_entry` | `proposals.applied_hash` |
++
++`postings` and `proposed_postings` list the source posting first. In `postings`
++it carries the row's account, amount and currency, the postings sum to zero, and
++their order is the entry's ([Entry format, *Conventions*][ef-conv]). A `create`
++has two postings; a `create_split` has at least two. A create carries both
++lists, also where they are equal: [0005 §7][s7] checks the FX-leg gate on what
++the review proposed and, separately, on what the user saved.
++
++#### The `posting` object
++
++| Field | JSON type | Null | Source |
++|---|---|---|---|
++| `account` | array of strings, account | never | as the field that holds it |
++| `amount_cents` | integer | never | as the field that holds it |
++| `currency` | string, currency | never | the row's `proposals.currency` |
++
++#### The `match` object
++
++| Field | JSON type | Null | Source |
++|---|---|---|---|
++| `mode` | string: `search` or `chosen` | never | `proposals.match_source` |
++| `identity` | string, canonical identity | never | `proposals.matched_entry` |
++| `hash` | string, SHA-256 | `null`: a `search` match the review showed no candidate line for | the review fingerprint in R3's `approved` or `held_match` record, else in the row's candidate line ([R3][r3]) |
++
++`hash` is the optional match hash of [0005 §4.4][s44]. A `chosen` match and the
++match of a trade line MUST carry it.
++
++#### The `shown` object
++
++| Field | JSON type | Null | Source |
++|---|---|---|---|
++| `exact` | array of `screen` | `null`: no exact search applies | `reviews.baselines`, `shown.exact` |
++| `settlement` | array of `screen` | `null`: not a settlement account | `reviews.baselines`, `shown.settlement` |
++| `transfer` | array of `screen` | `null`: the row is a match | `reviews.baselines`, `shown.transfer` |
++
++A settlement account is a source account that `clearing_accounts` names in
++`source_account`.
++
++#### The `screen` object
++
++| Field | JSON type | Null | Source |
++|---|---|---|---|
++| `account` | array of strings, account | never | the searched account |
++| `entries` | array of `shown_entry` | never; `[]`: the screen ran and found nothing | what the review showed |
++
++#### The `shown_entry` object
++
++| Field | JSON type | Null | Source |
++|---|---|---|---|
++| `identity` | string, canonical identity | never | [R3][r3] |
++| `fingerprint` | string, SHA-256 | never | [R3][r3] |
++| `count` | integer, at least 1 | never | [R3][r3] |
++
++#### The `gate_leg` object
++
++| Field | JSON type | Null | Source |
++|---|---|---|---|
++| `account` | array of strings, account | never | `reviews.gate_results` |
++| `currency` | string, currency | never | `reviews.gate_results` |
++| `result` | string: `fx_leg` or `currency_unknown` | never | `reviews.gate_results` |
++
++`fx_leg`: the FX-leg gate excludes the leg. `currency_unknown`: "destination
++currency unknown" ([0005 §7][s7]). A leg that is not listed passed.
++
++#### The `other_row` object
++
++A staged row that is not in the batch and not applied.
++
++| Field | JSON type | Null | Source |
++|---|---|---|---|
++| `proposal_id` | string, proposal ID | never | `proposals.proposal_id` |
++| `source_account` | array of strings, account | never | `proposals.source_account` |
++| `status` | string: `pending`, `approved`, `skipped`, `rejected` or `unverified` | never | `proposals.status` |
++| `date` | string, date | never | `proposals.post_date` |
++| `amount_cents` | integer | never | `proposals.amount` |
++| `currency` | string, currency | never | `proposals.currency` |
++| `postings` | array of `posting` | never; `[]`: nothing is proposed | the approved postings where the row is `approved`, else the proposed ones, a discarded destination included |
++
++#### The `line` object
++
++A staged line of a source account, once per line key.
++
++| Field | JSON type | Null | Source |
++|---|---|---|---|
++| `source_account` | array of strings, account | never | `proposals.source_account` |
++| `line_key` | string | never | `statement_lines.line_key` |
++| `proposal_id` | string, proposal ID | never | `proposals.proposal_id` |
++| `date` | string, date | never | `proposals.post_date` |
++| `amount_cents` | integer | never | `proposals.amount` |
++| `currency` | string, currency | never | `proposals.currency` |
++| `status` | string: `pending`, `approved`, `skipped`, `rejected`, `applied` or `unverified` | never | `proposals.status` |
++| `matched_entry` | string, canonical identity | `null`: the line matches no entry | `proposals.matched_entry` |
++| `entry_date` | string, date | `null`: no entry in the ledger is the line's | the date, in `existing`, of the line's matched entry; for an `applied` or `unverified` create, of the entry carrying its proposal ID |
++
++#### The `statement` object
++
++An open statement.
++
++| Field | JSON type | Null | Source |
++|---|---|---|---|
++| `source_account` | array of strings, account | never | `statements.source_account` |
++| `statement_sha256` | string, SHA-256 | never | `statements.checksum` |
++| `currencies` | array of strings, currencies | never | the currencies it carries: `statements.statement_currency`, and `statements.balance_currency` where the balance is dated |
++| `line_keys` | array of strings | never; `[]`: a statement without lines | `statement_lines.line_key`, lines it shares with another statement included |
++
++#### The `coverage` object
++
++| Field | JSON type | Null | Source |
++|---|---|---|---|
++| `account` | array of strings, account | never | `statements.source_account` |
++| `currency` | string, currency | never | a currency the statements carry |
++| `ranges` | array of `range` | never | the open admitted statements carrying it |
++
++#### The `range` object
++
++| Field | JSON type | Null | Source |
++|---|---|---|---|
++| `statement_sha256` | string, SHA-256 | never | `statements.checksum` |
++| `from` | string, date | never | `statements.coverage_start` |
++| `to` | string, date | never | the earlier of `statements.period_end` and `statements.closing_balance_date`; `period_end` without the latter ([0005 §5][s5]) |
++| `periodless` | boolean | never | `statements.periodless` |
++
++#### The `closing_balance` object
++
++| Field | JSON type | Null | Source |
++|---|---|---|---|
++| `statement_sha256` | string, SHA-256 | never | `statements.checksum` |
++| `account` | array of strings, account | never | `statements.source_account` |
++| `currency` | string, currency | `null`: the statement states no balance with a usable date, so staging records no balance currency; only where `date` is `null` | `statements.balance_currency` |
++| `date` | string, date | `null`: no usable as-of date | `statements.closing_balance_date` |
++| `amount_cents` | integer | never | `statements.closing_balance` |
++
++A closing balance with a `null` `date` is never asserted; it is carried so that
++its deferral is reported (W62).
++
++#### The `bookmark` object
++
++The shape of a bookmark in `existing`, without its file and line.
++
++| Field | JSON type | Null | Source |
++|---|---|---|---|
++| `account` | array of strings, account | never | `existing.bookmarks.account` |
++| `currency` | string, currency | never | `existing.bookmarks.currency` |
++| `through_date` | string, date | never | `existing.bookmarks.through_date` |
++| `bank_balance_cents` | integer | never | `existing.bookmarks.bank_balance_cents` |
++| `ledger_balance_cents` | integer | never | `existing.bookmarks.ledger_balance_cents` |
++| `in_transit` | array of strings, canonical identities | never; `[]`: none | `existing.bookmarks.in_transit` |
++| `statement_sha256` | string, SHA-256 | never | `existing.bookmarks.statement_sha256` |
++
++#### The `source_account` object
++
++A source account, or a cash account.
++
++| Field | JSON type | Null | Source |
++|---|---|---|---|
++| `account` | array of strings, account | never | configuration `sources.account` or `cash_accounts`; `statements.source_account` for a source no longer mapped |
++| `kind` | string: `source` or `cash` | never | which of these it comes from |
++| `order` | integer, from 0 | `null`: a cash account, or a source the configuration no longer maps, which is never the canonical side | the position of its `[[sources]]` table in the configuration |
++| `statement_currencies` | array of strings, currencies | never; `[]`: a cash account | configuration `sources.currencies`, with every currency of its admitted statements ([0005 §7][s7]) |
++
++#### The `clearing_account` object
++
++| Field | JSON type | Null | Source |
++|---|---|---|---|
++| `account` | array of strings, account | never | `clearing_accounts.account` |
++| `source_account` | array of strings, account | never | `clearing_accounts.source_account` |
++| `currency` | string, currency | never | `clearing_accounts.currency` |
++| `state` | string: `active` or `retired` | never | `clearing_accounts.state` |
++
++#### The `hold` object
++
++A source hold in force.
++
++| Field | JSON type | Null | Source |
++|---|---|---|---|
++| `account` | array of strings, account | never | as below |
++| `kind` | string: `cash_correction` or `balance_conflict` | never | `correction_holds.kind` |
++
++`correction_holds` names an OFX identity and no ledger account, and a source
++that was removed from the configuration "is still held" ([0005 §9.3][s93]). The
++command MUST write one `hold` for each account that any of these gives:
++
++1. the `sources.account` of every configured source that
++   `correction_holds.ofx_identity` is or, where it is incomplete, could be;
++2. the `statements.source_account` of every statement, admitted or rejected,
++   with that identity, or named by `correction_holds.checksum` or
++   `balance_checksums`;
++3. where the hold has no identity, every account of `accounts` whose `kind` is
++   `source`.
++
++A hold for which these give no account MUST NOT be left out. The command refuses
++the run instead, before it records a decision (exit 2), and names the hold by
++its `kind` and its `checksum`; the user ends this by configuring the source
++again.
++
++#### The `claim` object
++
++| Field | JSON type | Null | Source |
++|---|---|---|---|
++| `account` | array of strings, account | never | `proposals.source_account` of the claiming row |
++| `currency` | string, currency | never | its `proposals.currency` |
++| `entry` | string, canonical identity | never | its `proposals.matched_entry`; for a create, its `proposals.proposal_id` |
++| `proposal_id` | string, proposal ID | never | its `proposals.proposal_id` |
++| `status` | string: `pending`, `approved`, `applied` or `unverified` | never | its `proposals.status` |
++| `hash` | string, SHA-256 | `null`: no fingerprint is recorded for the claim | `proposals.applied_hash`; before it, the review fingerprint recorded in `reviews.baselines` |
++
++A claim is **validated** where its `status` is `applied` and its entry still has
++the fingerprint `hash`.
++
++#### The `unrelated` object
++
++| Field | JSON type | Null | Source |
++|---|---|---|---|
++| `proposal_id` | string, proposal ID | never | the judging row, `proposals.proposal_id` |
++| `account` | array of strings, account | never | [R5][r5] |
++| `entries` | array of `shown_entry` | never | [R5][r5] |
++
++### R5. What the arrays hold
++
++- **`rows`**: every row of the batch, each once, ordered by `date`, then
++  `proposal_id`. The batch is exactly the rows the file marks `a`, plus every
++  chosen match it marks `m` or keeps as a held match, and only a row marked `a`
++  is ever written. An `unverified` row is never in it ([0005 §10.3][s103]). The
++  writer appends the created entries in the order of `rows`.
++- **`other_rows`**: every staged row, of any source account, that is not in
++  `rows` and not `applied`.
++- **`lines`**: every staged line of every source account, the lines of `rows`
++  and `other_rows` included, **once per account and line key**, never
++  deduplicated by date, amount and memo.
++- **`statements`**: every open admitted statement of every source account. Those
++  of one account stand oldest first, in coverage order.
++- **`coverage`**: one object per account and currency that an open admitted
++  statement carries. A completed statement is not in it: its bookmark stands
++  for it.
++- **`closing_balances`**: the stated closing balance of every open admitted
++  statement of each source account that is a row's `source_account` or a
++  posting's account, ordered by account, then date, a `null` date last. An
++  investment statement's cash balance is not in it.
++- **`accounts`**: every source account and every cash account.
++- **`claims`**: every claim in force ([0005 §8.2][s82]): of each row that
++  matched an entry, and of each `applied` or `unverified` create. A `rejected`
++  or `skipped` row has none.
++- **`clearing_accounts`**, **`holds`**, **`bookmarks`**, **`unrelated`**: all of
++  them.
++
++**Whose entry it is.** The writer finds the origin of an entry whose identity is
++a proposal ID from these arrays. For an account A the entry is:
++
++- **A's own** where an object of `lines` with `source_account` A has that
++  `proposal_id`, whatever its `status`;
++- **another account's** where it is not A's own and one of these holds:
++  - an object of `claims` with `status` `applied` has the ID as its `entry` and
++    as its `proposal_id`;
++  - this batch wrote it, for a row of another account;
++  - no object of `lines` has the ID, and the entry's first posting is in another
++    source account whose bookmark, in that currency, is dated on or after the
++    entry. Its statement has completed, so its row is gone from staging. The
++    first posting is the source posting ([Entry format, *Conventions*][ef-conv]);
++- **nobody's** in every other case. The entry of a rejected row is the user's
++  ([0005 §10.4][s104]), so for every account but the row's own it is nobody's,
++  and so is an entry that these arrays cannot place.
++
++Only another account's entry can be a counterpart posting in step 7. A posting
++of a rejected row's entry is evidenced by nothing, in the row's own account too,
++unless a line matched it.
++
++### R6. Checks at apply
++
++The table has one row for each check that runs at apply, in the read-back or in
++recovery. A check of step 6 or 7 runs again in recovery, against the journal's
++baseline, and `autobook resolve` repeats the checks on the journal's copy of
++these inputs ([0005 §10.4][s104]).
++
++Not in the table: the checks the command makes before it records a decision, as
++`decide` does (the review file, the version gate, the current review, the saved
++decisions); the checks that run only at proposal; and the checks on the journal
++itself and on which version of the owned file recovery finds, which are
++[#302][i302]'s. Nor is the comparison of a bookmark with the ledger's balance
++([0005 §11.3][s113]): it is a report and stops nothing.
++
++**Reads** names every source of a check, and only these: fields of `apply-in`
++(as a path from its top); inputs of the first call; ledger 1 or ledger 6; the
++writer's own result of a step; and the files as they are now. One source is not
++repeated in every row: from step 3 on a check covers only the rows that the
++checks before it left in the batch.
++
++**On failure**: `refused`, `rolled back` and `conflict` are outcomes of the
++batch (R11); `queued` and `left out` are about one row (R9, R10); `deferred` and
++`failed` about one closing balance. Where a check has Steps `3, 6`, a row it
++fails in step 3 is queued as stated, and a failure in step 6 rolls the batch
++back. A refusal by step 1 is the first call's and has no `apply-out`.
++
++| ID | Steps | Check | 0005 | Reads | On failure |
++|---|---|---|---|---|---|
++| W01 | 1, 6 | The load is of a snapshot, and the live files and the include set equal it, after up to three tries | [§10.3][s103]: "if any differs, a save got in, and the snapshot is taken again (up to three times, then exit 4)" | no `apply-in` field; first call `main_file`; files now | refused; in step 6 conflict where a file was written and the owned file changed, else rolled back |
++| W02 | 1, 6 | No absolute include, and none that resolves outside the copy | [§10.3][s103]: "v1 therefore refuses (exit 4) a ledger with an absolute include path anywhere in the include tree" | no `apply-in` field; first call `main_file`; files now | refused; in step 6 conflict where a file was written and the owned file changed, else rolled back |
++| W03 | 1 | The owned file is in the include set | [§10.3][s103]: "The owned file must be among them, with matching root-name options" | no `apply-in` field; first call `owned_file`; ledger 1 | refused |
++| W04 | 1 | The owned file's root-name options are the main file's | [§10.3][s103]: "with matching root-name options" | no `apply-in` field; first call `owned_file`; ledger 1 | refused |
++| W05 | 1 | Every kept pre-image has its recorded hash | [§10.3][s103]: "every kept pre-image must still have its recorded hash" | no `apply-in` field; first call `preimages`; files now | refused |
++| W06 | 1, 5 | The owned path is a regular file and not a symbolic link | [§10.6][s106]: "refuse (exit 4) an owned path that is a symlink or not a regular file" | no `apply-in` field; first call `owned_file`; files now | refused |
++| W07 | 1 | No include pattern can match a scratch file or a pre-image | [§10.6][s106]: "refuses (exit 4) a ledger where either could match" | no `apply-in` field; first call `owned_file`; ledger 1 | refused |
++| W08 | 1 | The owned file's store line names this store | [§11.1][s111]: "Every run checks it against the store it opened and refuses (exit 2) a mismatch" | no `apply-in` field; first call `store_id`, `owned_file`; ledger 1 | exit 2 |
++| W09 | 2 | A create whose proposal ID is in the ledger is dropped | [§10.3][s103]: "Drop rows whose proposal ID is already in the ledger" | `rows.disposition`, `rows.proposal_id`; ledger 1 | left out: `already_in_ledger` |
++| W10 | 2 | A matched row whose applied entry is present is dropped | [§10.3][s103]: "matched rows that already have an applied_entry still present" | `rows.disposition`, `rows.applied_entry`; ledger 1 | left out: `already_in_ledger` |
++| W11 | 2 | A row that was applied and whose entry is missing is excluded | [§10.3][s103]: "is excluded and reported, never booked again from this file" | `rows.disposition`, `rows.was_applied`, `rows.applied_entry`, `rows.proposal_id`; ledger 1 | left out: `entry_missing` |
++| W12 | 3 | Each clearing account's `open` declares exactly one currency, the recorded one | [§7][s7]: "a missing directive, another currency list, or a singleton that is not the recorded currency is exit 2" | `clearing_accounts.account`, `clearing_accounts.currency`; ledger 1 | exit 2 |
++| W13 | 3 | No row's source, and no posting of a create, is in a held account | [§10.3][s103]: "its source not held, and for a created row no posting of it, on any leg, in the account of a held source" | `holds.account`, `rows.source_account`, `rows.postings.account` | queued: `source-held` |
++| W14 | 3, 6 | The source account is open on the date and declares the currency | [§10.3][s103]: "the source account open on the line's date and the line's currency declared on it" | `rows.source_account`, `rows.date`, `rows.currency`; ledger 1; ledger 6 | queued: `account-not-open` or `currency-not-allowed` |
++| W15 | 3, 6 | Every other account of a create is open on the date and allows the currency | [§10.3][s103]: "the other account open on that date and allowing the currency" | `rows.postings.account`, `rows.postings.currency`, `rows.date`; ledger 1; ledger 6 | queued: `account-not-open` or `currency-not-allowed` |
++| W16 | 3 | A create's postings are whole cents summing to exactly zero | [§10.3][s103]: "postings in whole cents summing to exactly zero" | `rows.postings.amount_cents`, `rows.postings.currency` | queued: `split-mismatch` |
++| W17 | 3 | No posting but the source posting is in the source account | [§10.3][s103]: "No posting of a v1 cash row is to the source account except the source posting" | `rows.postings.account`, `rows.source_account` | queued: `destination-is-source` |
++| W18 | 3 | A trade create has two postings, the second to an active clearing account of its source that is open on the date; no other create posts to a clearing account | [§18.1][s181]: "a trade line is a two-posting create to the clearing account, never a split" | `rows.disposition`, `rows.trade_line`, `rows.source_account`, `rows.clearing_account`, `rows.postings`, `rows.date`, `clearing_accounts`; ledger 1 | queued: `clearing-account`, `no-clearing-account`, `account-not-open` or `currency-not-allowed` |
++| W19 | 3, 6 | A `search` match is still the only candidate, after the bookmark and not claimed by another row | [§10.3][s103]: "exactly one candidate must remain, and it must be the row's matched_entry" | `rows.match`, `rows.source_account`, `rows.date`, `rows.amount_cents`, `rows.currency`, `claims`, `bookmarks`; ledger 1; ledger 6 | left out: `match_changed`, or queued: `ambiguous match` or `match-fails` |
++| W20 | 3, 6 | A `chosen` match passes the predicate, is unclaimed and has the fingerprint shown | [§8.2][s82]: "is unclaimed by another row and still has the review fingerprint the review showed" | `rows.match`, `rows.source_account`, `rows.date`, `rows.amount_cents`, `rows.currency`, `claims`, `bookmarks`; ledger 1; ledger 6 | left out: `match_changed`, or queued: `match-fails` |
++| W21 | 3, 6 | A match's identity resolves to exactly one entry in the whole ledger | [§10.3][s103]: "its canonical identity must also resolve to exactly one entry in the whole ledger" | `rows.match.identity`; ledger 1; ledger 6 | left out: `match_changed`, or queued: `the entry's autobook-id is on more than one entry` or `ambiguous match` |
++| W22 | 3, 6 | No entry an `unverified` row claims is matched, and none in a create's screen is passed over; while such an entry is not in the ledger under its identity, no possible counterpart of its row is created | [§8.2][s82]: "An entry claimed by an unverified row is a hard hold" | `claims`, `rows.match.identity`, `rows.shown`, `rows.source_account`, `rows.date`, `rows.amount_cents`, `rows.currency`, `rows.postings`, `other_rows`; ledger 1; ledger 6 | queued: `the entry is claimed by an unverified row` |
++| W23 | 3, 6 | A trade line's `search` match still passes the trade predicate, its candidates counted whatever claims them, its clearing account open | [§18.1][s181]: "all rechecked at apply, in the read-back and in recovery" | `rows.trade_line`, `rows.match`, `rows.source_account`, `rows.date`, `rows.amount_cents`, `rows.currency`, `clearing_accounts`, `claims`, `bookmarks`; ledger 1; ledger 6 | queued: `match-fails`, `ambiguous match` or `account-not-open` |
++| W24 | 3, 6 | The entry of another line's `search` match is not trade evidence | [§18.1][s181]: "it is checked afresh for every ordinary automatic match at apply, in the read-back and in recovery" | `rows.trade_line`, `rows.match`, `rows.source_account`, `clearing_accounts`, `known_currencies`; ledger 1; ledger 6 | queued: `the entry is trade evidence` |
++| W25 | 3, 6 | The full FX-leg gate, run on a `search` match's entry and proposed postings, holds nothing back; no `search` match is on a source with more than one currency | [§7][s7]: "by running the full gate again on the candidate's postings and on the row's proposed postings" | `rows.match`, `rows.proposed_postings`, `rows.source_account`, `rows.currency`, `accounts`, `clearing_accounts`; ledger 1; ledger 6 | queued: `the entry moves more than one currency`, `possible FX leg` or `the source account has more than one currency` |
++| W26 | 3, 6 | The gate, run on what the review **proposed** for a row, gives each leg the result the review showed, whatever the user saved | [§7][s7]: "the gate is run again on the **proposed** postings, and a result that differs from the one the review showed leaves the row out" | `rows.gate`, `rows.proposed_postings`, `accounts`, `clearing_accounts`; ledger 1; ledger 6 | queued: `fx-gate-changed` |
++| W27 | 3, 6 | The gate, run on what the user **saved** for a create, has no `fx_leg` leg, and no `currency_unknown` leg whose account and currency the review did not show | [§7][s7]: "a result the review did not show that only the saved postings produce" | `rows.gate`, `rows.postings`, `accounts`, `clearing_accounts`; ledger 1; ledger 6 | queued: `fx-gate-changed`, or `destination currency unknown` |
++| W28 | 3 | A create not held to a shown set finds no candidate in its source account | [§10.3][s103]: "Every created row is searched again in its source account" | `rows.disposition`, `rows.source_account`, `rows.date`, `rows.amount_cents`, `rows.currency`, `rows.bound_to_shown`, `claims`, `bookmarks`; ledger 1 | queued: `needs a match decision` |
++| W29 | 3 | For a create not held to a shown set, an entry whose identity is on several entries is a candidate whatever claims it | [§10.3][s103]: "(a copy with its autobook-id intact) is a candidate whatever its claim" | `rows.disposition`, `rows.source_account`, `rows.date`, `rows.amount_cents`, `rows.currency`, `rows.bound_to_shown`, `bookmarks`; ledger 1 | queued: `the entry's autobook-id is on more than one entry` |
++| W30 | 3, 6 | The candidates of a create held to a shown set are exactly that set, an empty one included | [§10.3][s103]: "is checked against exactly the claim-blind set its review showed (an empty set included) instead, and any difference queues it" | `rows.bound_to_shown`, `rows.shown.exact`, `rows.postings`, `rows.source_account`, `rows.date`, `rows.amount_cents`, `rows.currency`, `accounts`, `clearing_accounts`, `bookmarks`; ledger 1; ledger 6 | queued: `needs a match decision` |
++| W31 | 3 | A create not held to a shown set finds no trade evidence its review did not show | [§10.3][s103]: "screened claim-blind for candidates that are trade evidence" | `rows.disposition`, `rows.bound_to_shown`, `rows.shown.exact`, `rows.source_account`, `rows.date`, `rows.amount_cents`, `rows.currency`, `clearing_accounts`, `known_currencies`, `claims`, `bookmarks`; ledger 1 | queued: `the entry is trade evidence` |
++| W32 | 3 | A create into another of the user's own accounts finds no candidate, claimed or not, in either account; one held to a shown set, none outside that set | [§10.3][s103]: "if either search finds a candidate, the transfer may already be booked" | `rows.postings`, `rows.source_account`, `rows.date`, `rows.amount_cents`, `rows.currency`, `rows.bound_to_shown`, `rows.shown.exact`, `accounts`, `clearing_accounts`, `bookmarks`; ledger 1 | queued: `needs a match decision` |
++| W33 | 3 | A split's postings into one of the user's own accounts, summed per account and currency, find no candidate there; for a split held to a shown set, none outside that set | [§10.3][s103]: "the row's split postings are summed per account and currency first" | `rows.postings`, `rows.date`, `rows.source_account`, `rows.bound_to_shown`, `rows.shown.exact`, `accounts`, `clearing_accounts`, `bookmarks`; ledger 1 | queued: `needs a match decision` |
++| W34 | 3, 6 | The amount-independent transfer screen of a create's source and own-account legs finds what the review showed | [§7][s7]: "is also checked amount-independently, against its baseline, an empty one included" | `rows.shown.transfer`, `rows.postings`, `rows.source_account`, `rows.date`, `rows.amount_cents`, `rows.currency`, `lines`, `claims`, `accounts`, `clearing_accounts`, `bookmarks`; ledger 1; ledger 6 | queued: `transfer amounts disagree` |
++| W35 | 3, 6 | A settlement row's settlement evidence is what the review showed, counts included | [§18.1][s181]: "comparing the whole set with what the review showed, counts per review fingerprint included" | `rows.shown.settlement`, `rows.source_account`, `rows.date`, `lines.date`, `lines.source_account`, `claims`, `clearing_accounts`, `known_currencies`; ledger 1; ledger 6 | queued: `evidence-changed` |
++| W36 | 3 | The other side of a counterpart that the FX-leg gate excludes, or whose account is no longer mapped, is not booked alone; the other rows counted here and in W37 and W39 are those `pending` (a queued row is) or `approved` | [§10.3][s103]: "A counterpart the FX-leg gate excludes queues the other side" | `rows.source_account`, `rows.date`, `rows.amount_cents`, `rows.currency`, `rows.postings`, `other_rows`, `accounts`, `clearing_accounts`; ledger 1 | queued: `counterpart not bookable` |
++| W37 | 3 | No create has more than one possible counterpart, in the batch or among the other rows | [§10.3][s103]: "A row with more than one" | `rows.source_account`, `rows.date`, `rows.amount_cents`, `rows.currency`, `rows.postings`, `other_rows`, `accounts`, `clearing_accounts`; ledger 1 | queued: `ambiguous transfer` |
++| W38 | 3 | Of the two sides of a transfer in the batch, only the one that represents both movements stays | [§10.3][s103]: "Pairing does not depend on the amounts agreeing" | `rows.source_account`, `rows.date`, `rows.amount_cents`, `rows.currency`, `rows.postings`, `accounts.order` | queued: `pending transfer` or `transfer amounts disagree` |
++| W39 | 3 | The same comparison against every `pending` or `approved` row outside the batch | [§10.3][s103]: "The same comparison runs against every staged row not in the batch" | `rows.source_account`, `rows.date`, `rows.amount_cents`, `rows.currency`, `rows.postings`, `other_rows`, `accounts.order` | queued: `pending transfer` or `transfer amounts disagree` |
++| W40 | 6, 7 | A batch with no created rows finds every ledger file and pre-image unchanged | [§10.3][s103]: "no ledger file and no kept pre-image may have changed since step 1" | no `apply-in` field; first call `preimages`; result of step 1; files now | rolled back; nothing was written, so nothing is restored |
++| W41 | 3 | Projection, before the write: no selected create adds a second candidate to a `search` match | [§18.1][s181]: "a projected write that would add a second candidate is a conflict" | `rows.proposal_id`, `rows.match`, `rows.source_account`, `rows.date`, `rows.amount_cents`, `rows.currency`, `rows.postings`, `claims`, `bookmarks`; ledger 1; result of step 3 | queued: `ambiguous match` |
++| W42 | 3 | Projection: rows are selected by date, then proposal ID, and none changes a selected row's exact or transfer baseline, nor has its own changed by one | [§18.1][s181]: "a row is selected only if no already selected row's projected write changes its baselines or breaks its ordinary match predicate" | `rows.proposal_id`, `rows.source_account`, `rows.date`, `rows.amount_cents`, `rows.currency`, `rows.postings`, `rows.shown.exact`, `rows.shown.transfer`, `lines`, `claims`, `accounts`, `clearing_accounts`, `bookmarks`; ledger 1; result of step 3 | queued: `needs a match decision` or `transfer amounts disagree` |
++| W43 | 3 | Projection: no selected write enters another selected row's settlement evidence | [§18.1][s181]: "in a direct window every write except the exempt S1 trade entry" | `rows.proposal_id`, `rows.source_account`, `rows.date`, `rows.trade_line`, `rows.postings`, `rows.shown.settlement`, `lines.date`, `lines.source_account`, `clearing_accounts`, `known_currencies`; ledger 1; result of step 3 | queued: `evidence-changed` |
++| W44 | 5 | Before the journal, every file, pre-image and the include set are as in step 1 | [§10.3][s103]: "If any differs from step 1, stop: exit 4, nothing written" | no `apply-in` field; first call `preimages`; result of step 1; files now | refused |
++| W45 | 5 | Immediately before the exchange, they are unchanged | [§10.3][s103]: "re-hash every file and kept pre-image once more" | no `apply-in` field; first call `preimages`; result of step 1; files now | refused |
++| W46 | 5 | Before the pre-image is recorded as rejected, it holds exactly the rendered content | [§10.3][s103]: "the file at the pre-image path is checked to hold exactly the rendered content" | no `apply-in` field; result of step 4; files now | conflict |
++| W47 | 5 | The scratch file can be given the owned file's group | [§10.4][s104]: "the user must be a member of it; otherwise the writer refuses, exit 4" | no `apply-in` field; first call `owned_file`; files now | refused |
++| W48 | 5 | The scratch file has the owned file's mode, owner and group, and the owned file is the running user's | [§10.4][s104]: "Before the exchange the writer checks, with fstat on both open files" | no `apply-in` field; first call `owned_file`; files now | refused |
++| W49 | 5 | Neither the owned file nor the scratch file has an ACL or an extended attribute | [§10.4][s104]: "An owned file with a POSIX ACL or other extended attributes is refused (exit 4)" | no `apply-in` field; first call `owned_file`; files now | refused |
++| W50 | 5 | The owned file's file system has the atomic exchange | [§10.6][s106]: "Where it is not available, `apply` refuses with exit code 4 instead of falling back to a plain rename" | no `apply-in` field; first call `owned_file`; files now | refused |
++| W51 | 5 | What the exchange swapped out is the content the batch was rendered from, with its metadata | [§10.3][s103]: "check that what was swapped out is exactly the content the batch was rendered from (otherwise exchange back and exit 4)" | no `apply-in` field; result of step 1; result of step 4; files now | refused |
++| W52 | 5, 8 | What an exchange back swaps out is the rendered content, with the metadata the first exchange left | [§10.6][s106]: "Exchanging back is itself checked" | no `apply-in` field; result of step 4; result of step 5; files now | conflict |
++| W53 | 6 | Every created entry is there exactly once, with the approved date, accounts, amounts and currencies, and one source posting carrying the amount | [§10.3][s103]: "appears exactly once, with the approved date, accounts, and amounts with their currencies" | `rows.proposal_id`, `rows.date`, `rows.postings`, `rows.source_account`, `rows.amount_cents`, `rows.currency`; ledger 6 | rolled back |
++| W54 | 6 | No created posting loads with a cost or a price | [§10.3][s103]: "no created posting may load with a cost or a price" | `rows.proposal_id`; ledger 6 | rolled back |
++| W55 | 6 | In the searches and screens of step 6, the entries this batch wrote count as *What the batch wrote* says, and not otherwise | [§10.3][s103]: "every entry the batch just created counts as claimed for its own source account" | `rows.proposal_id`, `rows.source_account`, `rows.currency`, `rows.trade_line`; ledger 6; result of step 4 | rolled back, by the check that counts them |
++| W56 | 7 | The load reports no error that step 1 did not report | [§10.3][s103]: "The load reports no error that step 1 did not report" | no `apply-in` field; result of step 1; ledger 6 | rolled back |
++| W57 | 7 | The owned file's metadata is what the scratch file was given | [§10.3][s103]: "is still what the scratch file was given" | no `apply-in` field; result of step 5; files now | conflict |
++| W58 | 7 | The owned file's SHA-256 is the rendered content's | [§10.3][s103]: "The owned file's SHA-256 is exactly the rendered content's" | no `apply-in` field; result of step 4; files now | conflict |
++| W59 | 7 | Where a file was written, no other ledger file changed | [§10.3][s103]: "Only another file changed" | no `apply-in` field; result of step 1; files now | rolled back |
++| W60 | 7 | Each account moved by exactly the sum of the postings written to it, and no other moved | [§10.3][s103]: "moved by exactly the sum of those postings, and no other account's balance moved" | `rows.postings`; ledger 1; ledger 6 | rolled back |
++| W61 | 7 | No hold covers the account of a closing balance | [§10.3][s103]: "its closing-balance assertions are deferred and reported" | `holds.account`, `closing_balances.account` | deferred: `hold` |
++| W62 | 7 | The closing balance has a date | [§10.3][s103]: "A closing balance without a usable as-of date is never asserted" | `closing_balances.date` | deferred: `undated_balance` |
++| W63 | 7 | The account's history in the currency is covered to the closing date | [§10.3][s103]: "every day from the earlier of the earliest coverage_start" | `closing_balances`, `coverage`, `bookmarks`, `lines.source_account`, `lines.date`, `lines.currency` | deferred: `uncovered_history` |
++| W64 | 7 | No line that is not applied has a candidate dated on or before the closing date, other than an entry that a validated claim of the account or this batch gives to another line, or one judged unrelated to it; an identity on several entries is a candidate whatever claims it | [§10.3][s103]: "before subtracting, the writer runs each such line's match predicate" | `lines`, `claims`, `unrelated`, `bookmarks`, `closing_balances`; ledger 6; result of step 6 | deferred: `candidate` |
++| W65 | 7 | No line that is not applied, on a settlement account, faces settlement evidence in the balance's currency on or before the closing date; an S1 trade entry still as written and on one entry only, and one judged unrelated, are left out | [§10.3][s103]: "unless, on a settlement account, it faces settlement evidence" | `lines`, `claims`, `unrelated`, `clearing_accounts`, `known_currencies`, `closing_balances`; ledger 6; result of step 6 | deferred: `settlement_evidence` |
++| W66 | 7 | For each counterpart posting (*The expected balance*), every day from the start of the match window before it to the closing date is covered; a periodless statement covers none | [§10.3][s103]: "cover every date the bank could have booked it on" | `coverage`, `lines`, `claims`, `unrelated`, `bookmarks`, `closing_balances`, `accounts`; ledger 6; result of step 6 | deferred: `counterpart_span` |
++| W67 | 7 | No posting after the bookmark and on or before the closing date is unevidenced (*The expected balance*) | [§10.3][s103]: "the assertion is deferred and each posting is reported, whether or not the balance agrees" | `lines`, `claims`, `bookmarks`, `closing_balances`, `accounts`; ledger 6; result of step 6 | deferred: `unevidenced`, unless W69 fails |
++| W68 | 7 | A line counts by the date of its entry, not its own, in both directions: an entry after the closing date leaves its line unapplied, and an entry on or before it adds the posting of a later line | [§10.3][s103]: "whose matched posting is dated on or before it has that posting in the balance, so the posting's amount is added to the expected balance" | `lines`, `closing_balances.account`, `closing_balances.currency`, `closing_balances.date`; ledger 6; result of step 6 | none of its own: it gives W69 its expected balance |
++| W69 | 7 | The ledger's balance on the closing date is the **expected balance**, or differs from it by no more than the unevidenced postings explain | [§10.3][s103]: "equals it, minus the lines not yet applied" | `closing_balances`, `lines`, `claims`, `unrelated`, `bookmarks`, `accounts`; ledger 6; result of step 6 | failed; rolled back |
++| W70 | 7 | A statement completes: balance asserted, every line applied, and every earlier open statement of the account and currency too | [§10.3][s103]: "but only if every earlier open statement of the account and currency has every line applied too" | `statements`, `lines.source_account`, `lines.line_key`, `lines.status`, `closing_balances`; result of step 6; result of step 7 | the statement stays open |
++| W71 | 7 | A statement without an asserted closing balance of its own completes with the next one that has | [§11.2][s112]: "completes together with the next open statement of the account whose closing balance is asserted over its days" | `statements`, `lines.source_account`, `lines.line_key`, `lines.status`, `closing_balances`; result of step 6; result of step 7 | the statement stays open |
++| W72 | 7 | Every kept pre-image, this batch's too, has its hash, checked last | [§10.3][s103]: "Every kept pre-image, this batch's included, still has its recorded hash" | no `apply-in` field; first call `preimages`; result of step 5; files now | rolled back |
++| W73 | 7 | The live files and the include set equal the read-back snapshot | [§10.3][s103]: "re-hashed against the read-back snapshot" | no `apply-in` field; result of step 6; files now | conflict where a file was written and the owned file changed, else rolled back |
++| W74 | 8 | The previous content is restored only if the file holds what step 5 wrote, with its metadata | [§10.3][s103]: "only if the file still holds exactly what step 5 wrote, with the metadata it was given" | no `apply-in` field; result of step 4; result of step 5; files now | conflict |
++
++**Searches and screens.** An entry dated on or before the bookmark of the
++searched account, in the row's currency, is in no exact search and in no
++transfer screen of that account ([0005 §11.3][s113]: "Nothing on or before it is
++matched again"), unless the bookmark's `in_transit` names it and no `applied`
++claim of the account does. Settlement evidence has no such bound: it is "every"
++entry in the window ([0005 §18.1][s181]). The transfer screen of an account
++leaves out an entry that is the account's own (R5) and one that a validated
++claim of the account names, if its identity is on one entry only. Another
++account's entry and a nobody's entry both count, since this screen can only
++queue a row. The review MUST build what it shows by the same rules; otherwise
++apply would queue a row over a set that the next review shows unchanged.
++
++**What the batch wrote.** The projection (W41 to W43) and the searches and
++screens of step 6 count an entry this batch writes, or will write, by these
++rules. The entry is **as written** while it has the review fingerprint of what
++step 4 renders and exactly one entry of the ledger has its proposal ID.
++
++- An entry that is not as written counts like any other entry, everywhere.
++- For the row that writes it, an entry as written is in no search and no screen,
++  in any account.
++- For every other row, an entry as written is claimed for the source account and
++  the currency of the row that writes it: it is no candidate there. In every
++  other account or currency it counts.
++- In another row's settlement evidence it counts also in its own account, except
++  an S1 trade entry as written ([0005 §18.1][s181]).
++
++A matched row writes nothing. Its entry stays in its own screens as the review
++showed it.
++
++**The expected balance.** For a closing balance of account A in currency K on
++the date D, in cents of K:
++
++- A line of A in K is **applied** where its `status` is `applied`, or it is a
++  row of this batch that step 6 verified. Its entry's date is
++  `lines.entry_date`, and for a row of this batch the date in ledger 6.
++- A line dated on or before D that is not applied, or whose entry is dated after
++  D, is **outstanding**.
++- A **counterpart posting** is a posting to A in K, dated on or before D, of
++  another account's entry (R5) that no applied line of A matched. A line that is
++  judged unrelated to it does not account for it.
++- An **unevidenced** posting is one to A in K, dated after A's bookmark and on or
++  before D, whose entry no applied line of A created or matched and which is not
++  a counterpart posting. So is every posting of an entry whose postings to A in
++  K sum to zero.
++
++The expected balance is the stated closing balance, less the amounts of the
++outstanding lines, plus the movement in A and K of the entries dated on or
++before D of applied lines dated after D, plus the counterpart postings. The
++difference is the ledger's balance at the end of D less the expected balance.
++The unevidenced postings **explain** a difference that is not below the sum of
++the negative ones and not above the sum of the positive ones; with none, only a
++difference of zero. A difference they do not explain is `failed`. One they do is
++`deferred` while there is an unevidenced posting, also where it is zero, and
++else `asserted`.
++
++### R7. How apply queues a row
++
++A queued row is not written and the batch goes on. The writer returns it with
++`status` `queued` and a `queue_reason`; it records nothing itself. Where the
++outcome is `applied`, the command then records in staging:
++
++- `queue_reason`, `disposition` `queue` and a new `revision`, so that no older
++  review can book the row;
++- `status` `pending`, with no approval; a `chosen` match cleared and released, a
++  `search` match and its claim kept, as [R4][r4] records a withdrawal;
++- a destination the user typed over, kept for the next review
++  ([0005 §7][s7]).
++
++One case differs: a `chosen` match queued because an identical copy of its entry
++exists stays `approved`, with its match ([0005 §18.1][s181]).
++
++### R8. `apply-out`
++
++#### The `apply-out` object
++
++| Field | JSON type | Null | Source |
++|---|---|---|---|
++| `contract` | string, `apply-out` | never | the contract name |
++| `version` | integer, `1` | never | the contract version |
++| `batch` | string, ULID | never | `apply-in.batch` |
++| `operation_id` | string, ULID | never | the writer: this attempt, as in its journal |
++| `outcome` | string: `applied`, `refused`, `rolled_back` or `conflict` | never | the writer |
++| `failed_check` | string, an ID of R6 | `null`: the outcome is `applied` | the writer: the check that ended the batch |
++| `rows` | array of `out_row` | never | one per row of `apply-in.rows`, in that order |
++| `balances` | array of `balance` | never | step 7 |
++| `completed` | array of strings, SHA-256 | never; `[]`: none | the statements this batch completed |
++| `bookmarks` | array of `bookmark` | never; `[]`: none | the new bookmark of each account and currency a completed statement reconciled |
++| `preimages` | array of `kept_preimage` | never; `[]`: none | the pre-images to record |
++
++#### The `out_row` object
++
++| Field | JSON type | Null | Source |
++|---|---|---|---|
++| `proposal_id` | string, proposal ID | never | `apply-in.rows.proposal_id` |
++| `entry` | string, canonical identity | R9 | the writer |
++| `status` | string, R9 | never | the writer |
++| `queue_reason` | string, R10 | `null`: the status is not `queued` | the writer |
++| `applied_hash` | string, SHA-256 | `null`: the status is neither `created` nor `matched` | the review fingerprint of the entry as validated |
++
++For a `matched` row `applied_hash` equals `rows.match.hash` where that is not
++`null`, and equals `entry` where that is a content hash: the match was accepted
++only because its entry had not changed.
++
++#### The `balance` object
++
++| Field | JSON type | Null | Source |
++|---|---|---|---|
++| `statement_sha256` | string, SHA-256 | never | `closing_balances.statement_sha256` |
++| `result` | string: `asserted`, `failed` or `deferred` | never | step 7 |
++| `reason` | string: `hold`, `undated_balance`, `uncovered_history`, `candidate`, `settlement_evidence`, `counterpart_span` or `unevidenced` | `null`: the result is not `deferred` | step 7 |
++| `unevidenced` | array of `unevidenced_posting` | never; `[]`: there is none, or an earlier reason deferred the balance | step 7 |
++
++`reason` is **one** value, the first that applies in the order listed
++([0005 §10.3][s103], *Recording the assertion*). A closing balance that step 7
++did not reach is not in `balances`; none after a `failed` one is.
++
++#### The `unevidenced_posting` object
++
++| Field | JSON type | Null | Source |
++|---|---|---|---|
++| `entry` | string, canonical identity | never | ledger 6 |
++| `date` | string, date | never | ledger 6 |
++| `amount` | string, decimal | never | ledger 6 |
++| `currency` | string, currency | never | ledger 6 |
++
++#### The `kept_preimage` object
++
++| Field | JSON type | Null | Source |
++|---|---|---|---|
++| `path` | string, absolute path | never | the writer |
++| `kind` | string: `before` or `rejected` | never | the writer |
++| `sha256` | string, SHA-256 | never | the writer: the hash a check of step 5 or 8 saw, never one taken later |
++
++The hash is the one that identified the content: for `before`, of what the
++exchange swapped out (W51); for `rejected`, of the rendered content that W46 or
++W52 found there. The writer MUST NOT hash the path again to fill it in. An
++editor may still save into the displaced file, and a later hash would make that
++save the baseline ([0005 §10.6][s106]: "the hash it had when swapped out").
++
++### R9. Row status and entry
++
++`status` is one of these:
++
++| `status` | Meaning | `entry` |
++|---|---|---|
++| `created` | its entry is written and validated | the proposal ID |
++| `matched` | its match is validated; nothing was written for it | the matched entry's identity |
++| `queued` | step 3 or the projection queued it | `null` |
++| `already_in_ledger` | step 2 left it out, its entry being there | the identity step 2 found |
++| `entry_missing` | step 2 left it out: it was `applied` and its entry is missing, so it returns to `pending` ([0005 §10.3][s103]) | `null` |
++| `match_changed` | step 3 left it out: its matched entry no longer resolves, so it returns to `pending` ([0005 §8.2][s82]) | `null` |
++| `not_applied` | the batch ended before the row counted | `null` |
++
++`created` and `matched` appear only where the outcome is `applied`, and
++`not_applied` only where it is not. `already_in_ledger` never marks a row
++applied.
++
++### R10. Queue reasons
++
++`queue_reason` is one of these strings, exactly. A cause that
++`proposals.queue_reason` has a value for already keeps that value.
++
++| `queue_reason` | Cause | Origin |
++|---|---|---|
++| `account-not-open` | an account of the row, a clearing account too, is not open on its date | [`QueueCode`][rules] |
++| `currency-not-allowed` | an account does not allow the row's currency | [`QueueCode`][rules] |
++| `split-mismatch` | the postings do not sum to the amount | [`QueueCode`][rules] |
++| `destination-is-source` | a posting other than the source posting is in the source account | [`QueueCode`][rules] |
++| `clearing-account` | a create reaches a clearing account without being a trade create | [`QueueCode`][rules] |
++| `no-clearing-account` | a trade line whose source has no active clearing account | [`QueueCode`][rules] |
++| `ambiguous match` | a match has more than one candidate | [#36][i36] |
++| `the source account has more than one currency` | a `search` match on such a source | [#36][i36] |
++| `the entry's autobook-id is on more than one entry` | a copied entry | [#36][i36] |
++| `the entry is claimed by an unverified row` | a hard hold | [#36][i36] |
++| `the entry moves more than one currency` | a `search` match on such an entry | [#36][i36] |
++| `the entry is trade evidence` | 0005's "candidate is a trade" | [#36][i36] |
++| `needs a match decision` | the ledger holds a candidate the create was not approved over, or no longer holds one it was | [0005 §10.3][s103] |
++| `pending transfer` | the other side represents the transfer | [#297][i297] |
++| `transfer amounts disagree` | neither side represents both movements, or an entry may be the first side | [#297][i297] |
++| `ambiguous transfer` | more than one possible counterpart | [0005 §10.3][s103]; [#297][i297] leaves the text to its build |
++| `counterpart not bookable` | the FX-leg gate excludes the other side, or its account is no longer mapped | [#297][i297] |
++| `possible FX leg` | the gate would hold a `search` match back | [0005 §7][s7] |
++| `destination currency unknown` | a leg only the user's edit produces is into an account whose currency nothing settles; the edit is kept | [0005 §7][s7] |
++| `source-held` | a source hold covers the row | new: the hold |
++| `match-fails` | the matched entry no longer passes the match conditions | new |
++| `fx-gate-changed` | the gate's result on the proposed postings is not what the review showed, or it excludes a saved posting | new |
++| `evidence-changed` | the settlement evidence is not what the review showed | new |
++
++### R11. How a batch ends
++
++| `outcome` | When | Exit | `apply-out` | `rows` | `balances`, `completed`, `bookmarks` | `preimages` |
++|---|---|---|---|---|---|---|
++| `applied` | step 7 passed | 0 | yes | every status but `not_applied` | the balances reached; what completed | `before`, where a file was written |
++| `refused` | refused before anything of the batch is applied: nothing written, or exchanged back by step 5 | 4 | yes; **none** where the first call refuses | R9 | all `[]` | `rejected`, where step 5 had written the pre-image |
++| `rolled_back` | a check of step 6 or 7 failed and the previous content is back, or, in a batch with no created rows, nothing had been written | 6 | yes | R9 | the balances reached, the `failed` one included; `completed` and `bookmarks` `[]` | `rejected`, where a file was written |
++| `conflict` | the owned file or its metadata is not what the writer left (W46, W52, W57, W58, W73, W74) | 4 | yes | R9 | all `[]` | `[]`: the journal keeps every version ([#302][i302]) |
++
++Where the outcome is not `applied`, a row that step 2, step 3 or the projection
++had left out or queued keeps that status, and every other row is `not_applied`.
++A check that exits 2 (W08, W12) gives no `apply-out` and writes nothing. A batch
++in which no created row is left after steps 2 and 3 writes nothing, has no
++pre-image and still runs steps 6 and 7.
++
++**A document that breaks a table.** The writer checks a whole `first-call` or
++`apply-in` before it does anything with it. One that breaks a table of R3 or R4
++is refused: exit 2, no `apply-out`, no journal, nothing written, no row marked
++applied. `failed_check` does not apply, since the fault is the command's and not
++a check of R6. An `apply-out` that breaks a table of R8 is the writer's fault:
++the command records nothing from it and leaves the journal, so the next run
++recovers as after a crash. In both cases the message names the contract and the
++path of the field (`apply-in: rows[0].amount_cents`) and what is wrong with it.
++It MUST NOT repeat a value, since a payee, a narration or an amount would then
++reach a log.
++
++A run that stops without returning, in a crash, gives no `apply-out`; recovery
++works from the journal ([#302][i302]).
++
++### R12. What staging records
++
++Where the outcome is `applied`, the command records all of this in **one**
++transaction:
++
++| `apply-out` | Staging |
++|---|---|
++| a row `created` or `matched` | `status` `applied`, `applied_entry` = `entry`, `applied_hash`, `batch` |
++| a row `queued` | R7 |
++| a row `entry_missing` | `status` `pending`, `applied_entry` cleared, a new `revision` |
++| a row `match_changed` | `status` `pending`, the match cleared and released, a new `revision` |
++| a row `already_in_ledger` or `not_applied` | nothing |
++| `operation_id` | its `operations` row, with `committed_ts` |
++| `preimages` | a `preimages` row each, with `batch` and `operation` `apply` |
++| an `asserted` or `deferred` balance of a statement that does not complete | `statements.assertion`, `assertion_reason` (`reason`), `assertion_batch` |
++| `completed` | each statement `completing`, until its bookmark is written ([0005 §11.2][s112]) |
++
++Where the outcome is not `applied`, the command MUST mark no row applied and no
++operation committed, and records only the `preimages`. A `failed` balance is
++never recorded.
++
++## Versioning and compatibility
++
++While v1 is a draft it may change in place, and promises no compatibility
++([ADR-0004][adr4]). Once it is stable, a field added, removed or given another
++type or meaning, a value added to a closed set, or a check that reads another
++source needs a new `version`, since a reader refuses what it does not know.
++`apply-in` and `apply-out` are not stored: the journal keeps its own copy, whose
++compatibility is [#302][i302]'s.
++
++## Conformance
++
++An implementation conforms when it reads every document below, writes it back
++with the same values, refuses one with a field missing or added, and runs every
++check of R6. All data is synthetic, and the digests are made up: they are equal
++where the contract says two values are equal, and are not the hash of anything
++shown. Each example is one document; the arrays that play no part in it are
++empty.
++
++### The first call
++
++```json
++{
++ "main_file": "/books/main.beancount",
++ "owned_file": "/books/autobook.beancount",
++ "store_id": "0f8e4a2c-5b1d-4c7a-9e36-2a4b6c8d0e1f",
++ "preimages": [
++  {
++   "path": "/books/.autobook-preimage-01JZB1A2B3C4D5E6F7G8H9J0KM-01JZB3A2B3C4D5E6F7G8H9J0KM",
++   "sha256": "8e2a1a87e9c68636b62c0e580f2881bbb60ebd5b936e7c92e15bfb198a25f35e"
++  }
++ ]
++}
++```
++
++### C1. A create
++
++```json
++{
++ "contract": "apply-in",
++ "version": 1,
++ "batch": "01JZC1A2B3C4D5E6F7G8H9J0KM",
++ "rows": [
++  {
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKA",
++   "disposition": "create",
++   "source_account": ["Assets", "Bank", "Checking"],
++   "date": "2026-07-14",
++   "value_date": "2026-07-12",
++   "amount_cents": -4290,
++   "currency": "EUR",
++   "payee": null,
++   "narration": "MUSTER MARKT",
++   "document_url": null,
++   "postings": [
++    {"account": ["Assets", "Bank", "Checking"], "amount_cents": -4290, "currency": "EUR"},
++    {"account": ["Expenses", "Groceries"], "amount_cents": 4290, "currency": "EUR"}
++   ],
++   "proposed_postings": [
++    {"account": ["Assets", "Bank", "Checking"], "amount_cents": -4290, "currency": "EUR"},
++    {"account": ["Expenses", "Groceries"], "amount_cents": 4290, "currency": "EUR"}
++   ],
++   "match": null,
++   "trade_line": false,
++   "clearing_account": null,
++   "bound_to_shown": false,
++   "shown": {
++    "exact": [{"account": ["Assets", "Bank", "Checking"], "entries": []}],
++    "settlement": null,
++    "transfer": [{"account": ["Assets", "Bank", "Checking"], "entries": []}]
++   },
++   "gate": [],
++   "was_applied": false,
++   "applied_entry": null,
++   "applied_hash": null
++  }
++ ],
++ "other_rows": [],
++ "lines": [
++  {
++   "source_account": ["Assets", "Bank", "Checking"],
++   "line_key": "SYN-0001",
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKA",
++   "date": "2026-07-14",
++   "amount_cents": -4290,
++   "currency": "EUR",
++   "status": "approved",
++   "matched_entry": null,
++   "entry_date": null
++  }
++ ],
++ "statements": [
++  {
++   "source_account": ["Assets", "Bank", "Checking"],
++   "statement_sha256": "c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f",
++   "currencies": ["EUR"],
++   "line_keys": ["SYN-0001"]
++  }
++ ],
++ "coverage": [
++  {
++   "account": ["Assets", "Bank", "Checking"],
++   "currency": "EUR",
++   "ranges": [
++    {
++     "statement_sha256": "c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f",
++     "from": "2026-07-01",
++     "to": "2026-07-31",
++     "periodless": false
++    }
++   ]
++  }
++ ],
++ "closing_balances": [
++  {
++   "statement_sha256": "c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f",
++   "account": ["Assets", "Bank", "Checking"],
++   "currency": "EUR",
++   "date": "2026-07-31",
++   "amount_cents": 145710
++  }
++ ],
++ "bookmarks": [
++  {
++   "account": ["Assets", "Bank", "Checking"],
++   "currency": "EUR",
++   "through_date": "2026-06-30",
++   "bank_balance_cents": 150000,
++   "ledger_balance_cents": 150000,
++   "in_transit": [],
++   "statement_sha256": "eeab04f81ebce1cc1f0127da85710e82c931c43c0d2c00d852ee09bdfb636fc0"
++  }
++ ],
++ "accounts": [
++  {
++   "account": ["Assets", "Bank", "Checking"],
++   "kind": "source",
++   "order": 0,
++   "statement_currencies": ["EUR"]
++  }
++ ],
++ "clearing_accounts": [],
++ "known_currencies": ["EUR"],
++ "holds": [],
++ "claims": [],
++ "unrelated": []
++}
++```
++
++`apply-out`: applied; the closing balance asserted, the statement completed.
++
++```json
++{
++ "contract": "apply-out",
++ "version": 1,
++ "batch": "01JZC1A2B3C4D5E6F7G8H9J0KM",
++ "operation_id": "01JZC2A2B3C4D5E6F7G8H9J0KM",
++ "outcome": "applied",
++ "failed_check": null,
++ "rows": [
++  {
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKA",
++   "entry": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKA",
++   "status": "created",
++   "queue_reason": null,
++   "applied_hash": "c2c06549da0d3f81fd09ec98f3e611c16983ca52955be24dc034a292d8d80ff1"
++  }
++ ],
++ "balances": [
++  {
++   "statement_sha256": "c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f",
++   "result": "asserted",
++   "reason": null,
++   "unevidenced": []
++  }
++ ],
++ "completed": ["c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f"],
++ "bookmarks": [
++  {
++   "account": ["Assets", "Bank", "Checking"],
++   "currency": "EUR",
++   "through_date": "2026-07-31",
++   "bank_balance_cents": 145710,
++   "ledger_balance_cents": 145710,
++   "in_transit": [],
++   "statement_sha256": "c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f"
++  }
++ ],
++ "preimages": [
++  {
++   "path": "/books/.autobook-preimage-01JZC1A2B3C4D5E6F7G8H9J0KM-01JZC3A2B3C4D5E6F7G8H9J0KM",
++   "kind": "before",
++   "sha256": "9d13b502adc2f5b984061c0c8e6317ea170173d31770797728b732ff7fc0f8cc"
++  }
++ ]
++}
++```
++
++The same `apply-in`, where the balance does not come out: the batch is rolled
++back and the written file is kept as a `rejected` pre-image.
++
++```json
++{
++ "contract": "apply-out",
++ "version": 1,
++ "batch": "01JZC1A2B3C4D5E6F7G8H9J0KM",
++ "operation_id": "01JZC2A2B3C4D5E6F7G8H9J0KM",
++ "outcome": "rolled_back",
++ "failed_check": "W69",
++ "rows": [
++  {
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKA",
++   "entry": null,
++   "status": "not_applied",
++   "queue_reason": null,
++   "applied_hash": null
++  }
++ ],
++ "balances": [
++  {
++   "statement_sha256": "c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f",
++   "result": "failed",
++   "reason": null,
++   "unevidenced": []
++  }
++ ],
++ "completed": [],
++ "bookmarks": [],
++ "preimages": [
++  {
++   "path": "/books/.autobook-preimage-01JZC1A2B3C4D5E6F7G8H9J0KM-01JZC3A2B3C4D5E6F7G8H9J0KM",
++   "kind": "rejected",
++   "sha256": "5489ccf7aa861068b7d325755450b580d20b33ffbcb40c59337055892802343a"
++  }
++ ]
++}
++```
++
++### C2. A split
++
++```json
++{
++ "contract": "apply-in",
++ "version": 1,
++ "batch": "01JZC1A2B3C4D5E6F7G8H9J0KM",
++ "rows": [
++  {
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKB",
++   "disposition": "create_split",
++   "source_account": ["Assets", "Bank", "Checking"],
++   "date": "2026-07-18",
++   "value_date": null,
++   "amount_cents": -8900,
++   "currency": "EUR",
++   "payee": null,
++   "narration": "MUSTER VERSICHERUNG",
++   "document_url": null,
++   "postings": [
++    {"account": ["Assets", "Bank", "Checking"], "amount_cents": -8900, "currency": "EUR"},
++    {"account": ["Expenses", "Insurance", "Liability"], "amount_cents": 1250, "currency": "EUR"},
++    {"account": ["Expenses", "Insurance", "Home"], "amount_cents": 7650, "currency": "EUR"}
++   ],
++   "proposed_postings": [
++    {"account": ["Assets", "Bank", "Checking"], "amount_cents": -8900, "currency": "EUR"},
++    {"account": ["Expenses", "Insurance", "Liability"], "amount_cents": 1250, "currency": "EUR"},
++    {"account": ["Expenses", "Insurance", "Home"], "amount_cents": 7650, "currency": "EUR"}
++   ],
++   "match": null,
++   "trade_line": false,
++   "clearing_account": null,
++   "bound_to_shown": false,
++   "shown": {
++    "exact": [{"account": ["Assets", "Bank", "Checking"], "entries": []}],
++    "settlement": null,
++    "transfer": [{"account": ["Assets", "Bank", "Checking"], "entries": []}]
++   },
++   "gate": [],
++   "was_applied": false,
++   "applied_entry": null,
++   "applied_hash": null
++  }
++ ],
++ "other_rows": [],
++ "lines": [
++  {
++   "source_account": ["Assets", "Bank", "Checking"],
++   "line_key": "SYN-0002",
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKB",
++   "date": "2026-07-18",
++   "amount_cents": -8900,
++   "currency": "EUR",
++   "status": "approved",
++   "matched_entry": null,
++   "entry_date": null
++  }
++ ],
++ "statements": [
++  {
++   "source_account": ["Assets", "Bank", "Checking"],
++   "statement_sha256": "c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f",
++   "currencies": ["EUR"],
++   "line_keys": ["SYN-0002"]
++  }
++ ],
++ "coverage": [
++  {
++   "account": ["Assets", "Bank", "Checking"],
++   "currency": "EUR",
++   "ranges": [
++    {
++     "statement_sha256": "c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f",
++     "from": "2026-07-01",
++     "to": "2026-07-31",
++     "periodless": false
++    }
++   ]
++  }
++ ],
++ "closing_balances": [
++  {
++   "statement_sha256": "c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f",
++   "account": ["Assets", "Bank", "Checking"],
++   "currency": "EUR",
++   "date": "2026-07-31",
++   "amount_cents": 141100
++  }
++ ],
++ "bookmarks": [
++  {
++   "account": ["Assets", "Bank", "Checking"],
++   "currency": "EUR",
++   "through_date": "2026-06-30",
++   "bank_balance_cents": 150000,
++   "ledger_balance_cents": 150000,
++   "in_transit": [],
++   "statement_sha256": "eeab04f81ebce1cc1f0127da85710e82c931c43c0d2c00d852ee09bdfb636fc0"
++  }
++ ],
++ "accounts": [
++  {
++   "account": ["Assets", "Bank", "Checking"],
++   "kind": "source",
++   "order": 0,
++   "statement_currencies": ["EUR"]
++  }
++ ],
++ "clearing_accounts": [],
++ "known_currencies": ["EUR"],
++ "holds": [],
++ "claims": [],
++ "unrelated": []
++}
++```
++
++`apply-out`: applied; the closing balance deferred for an unevidenced posting.
++
++```json
++{
++ "contract": "apply-out",
++ "version": 1,
++ "batch": "01JZC1A2B3C4D5E6F7G8H9J0KM",
++ "operation_id": "01JZC2A2B3C4D5E6F7G8H9J0KM",
++ "outcome": "applied",
++ "failed_check": null,
++ "rows": [
++  {
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKB",
++   "entry": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKB",
++   "status": "created",
++   "queue_reason": null,
++   "applied_hash": "4a46071b9d0a4d419fafe45d5cf6a50f9bbd7ef718d4fc9aa91cd9b304dd0b13"
++  }
++ ],
++ "balances": [
++  {
++   "statement_sha256": "c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f",
++   "result": "deferred",
++   "reason": "unevidenced",
++   "unevidenced": [
++    {
++     "entry": "6d0e656fce6818d856544b84e49470e46a95cf4df69b89b8192778df8024b420",
++     "date": "2026-07-20",
++     "amount": "-15.00",
++     "currency": "EUR"
++    }
++   ]
++  }
++ ],
++ "completed": [],
++ "bookmarks": [],
++ "preimages": [
++  {
++   "path": "/books/.autobook-preimage-01JZC1A2B3C4D5E6F7G8H9J0KM-01JZC3A2B3C4D5E6F7G8H9J0KM",
++   "kind": "before",
++   "sha256": "9d13b502adc2f5b984061c0c8e6317ea170173d31770797728b732ff7fc0f8cc"
++  }
++ ]
++}
++```
++
++### C3. A `search` match
++
++A create in the same batch, whose proposed account the user typed over, finds an
++entry the user wrote and is queued.
++
++```json
++{
++ "contract": "apply-in",
++ "version": 1,
++ "batch": "01JZC1A2B3C4D5E6F7G8H9J0KM",
++ "rows": [
++  {
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKC",
++   "disposition": "match_existing",
++   "source_account": ["Assets", "Bank", "Checking"],
++   "date": "2026-07-05",
++   "value_date": null,
++   "amount_cents": -3000,
++   "currency": "EUR",
++   "payee": null,
++   "narration": "MUSTER VERSAND",
++   "document_url": null,
++   "postings": null,
++   "proposed_postings": [
++    {"account": ["Assets", "Bank", "Checking"], "amount_cents": -3000, "currency": "EUR"},
++    {"account": ["Expenses", "Household"], "amount_cents": 3000, "currency": "EUR"}
++   ],
++   "match": {
++    "mode": "search",
++    "identity": "b28111b011793c9c51f4b192dc60bfc98ac1581061e574a7b486d6df4fe737ef",
++    "hash": null
++   },
++   "trade_line": false,
++   "clearing_account": null,
++   "bound_to_shown": null,
++   "shown": {"exact": null, "settlement": null, "transfer": null},
++   "gate": [],
++   "was_applied": false,
++   "applied_entry": null,
++   "applied_hash": null
++  },
++  {
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKD",
++   "disposition": "create",
++   "source_account": ["Assets", "Bank", "Checking"],
++   "date": "2026-07-16",
++   "value_date": null,
++   "amount_cents": -1850,
++   "currency": "EUR",
++   "payee": null,
++   "narration": "MUSTER STREAMING",
++   "document_url": null,
++   "postings": [
++    {"account": ["Assets", "Bank", "Checking"], "amount_cents": -1850, "currency": "EUR"},
++    {"account": ["Expenses", "Leisure"], "amount_cents": 1850, "currency": "EUR"}
++   ],
++   "proposed_postings": [
++    {"account": ["Assets", "Bank", "Checking"], "amount_cents": -1850, "currency": "EUR"},
++    {"account": ["Expenses", "Subscriptions"], "amount_cents": 1850, "currency": "EUR"}
++   ],
++   "match": null,
++   "trade_line": false,
++   "clearing_account": null,
++   "bound_to_shown": false,
++   "shown": {
++    "exact": [{"account": ["Assets", "Bank", "Checking"], "entries": []}],
++    "settlement": null,
++    "transfer": [{"account": ["Assets", "Bank", "Checking"], "entries": []}]
++   },
++   "gate": [],
++   "was_applied": false,
++   "applied_entry": null,
++   "applied_hash": null
++  }
++ ],
++ "other_rows": [],
++ "lines": [
++  {
++   "source_account": ["Assets", "Bank", "Checking"],
++   "line_key": "SYN-0003",
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKC",
++   "date": "2026-07-05",
++   "amount_cents": -3000,
++   "currency": "EUR",
++   "status": "approved",
++   "matched_entry": "b28111b011793c9c51f4b192dc60bfc98ac1581061e574a7b486d6df4fe737ef",
++   "entry_date": "2026-07-05"
++  },
++  {
++   "source_account": ["Assets", "Bank", "Checking"],
++   "line_key": "SYN-0004",
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKD",
++   "date": "2026-07-16",
++   "amount_cents": -1850,
++   "currency": "EUR",
++   "status": "approved",
++   "matched_entry": null,
++   "entry_date": null
++  }
++ ],
++ "statements": [
++  {
++   "source_account": ["Assets", "Bank", "Checking"],
++   "statement_sha256": "c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f",
++   "currencies": ["EUR"],
++   "line_keys": ["SYN-0003", "SYN-0004"]
++  }
++ ],
++ "coverage": [
++  {
++   "account": ["Assets", "Bank", "Checking"],
++   "currency": "EUR",
++   "ranges": [
++    {
++     "statement_sha256": "c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f",
++     "from": "2026-07-01",
++     "to": "2026-07-31",
++     "periodless": false
++    }
++   ]
++  }
++ ],
++ "closing_balances": [
++  {
++   "statement_sha256": "c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f",
++   "account": ["Assets", "Bank", "Checking"],
++   "currency": "EUR",
++   "date": "2026-07-31",
++   "amount_cents": 145150
++  }
++ ],
++ "bookmarks": [
++  {
++   "account": ["Assets", "Bank", "Checking"],
++   "currency": "EUR",
++   "through_date": "2026-06-30",
++   "bank_balance_cents": 150000,
++   "ledger_balance_cents": 150000,
++   "in_transit": [],
++   "statement_sha256": "eeab04f81ebce1cc1f0127da85710e82c931c43c0d2c00d852ee09bdfb636fc0"
++  }
++ ],
++ "accounts": [
++  {
++   "account": ["Assets", "Bank", "Checking"],
++   "kind": "source",
++   "order": 0,
++   "statement_currencies": ["EUR"]
++  }
++ ],
++ "clearing_accounts": [],
++ "known_currencies": ["EUR"],
++ "holds": [],
++ "claims": [
++  {
++   "account": ["Assets", "Bank", "Checking"],
++   "currency": "EUR",
++   "entry": "b28111b011793c9c51f4b192dc60bfc98ac1581061e574a7b486d6df4fe737ef",
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKC",
++   "status": "approved",
++   "hash": null
++  }
++ ],
++ "unrelated": []
++}
++```
++
++```json
++{
++ "contract": "apply-out",
++ "version": 1,
++ "batch": "01JZC1A2B3C4D5E6F7G8H9J0KM",
++ "operation_id": "01JZC2A2B3C4D5E6F7G8H9J0KM",
++ "outcome": "applied",
++ "failed_check": null,
++ "rows": [
++  {
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKC",
++   "entry": "b28111b011793c9c51f4b192dc60bfc98ac1581061e574a7b486d6df4fe737ef",
++   "status": "matched",
++   "queue_reason": null,
++   "applied_hash": "b28111b011793c9c51f4b192dc60bfc98ac1581061e574a7b486d6df4fe737ef"
++  },
++  {
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKD",
++   "entry": null,
++   "status": "queued",
++   "queue_reason": "needs a match decision",
++   "applied_hash": null
++  }
++ ],
++ "balances": [
++  {
++   "statement_sha256": "c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f",
++   "result": "deferred",
++   "reason": "candidate",
++   "unevidenced": []
++  }
++ ],
++ "completed": [],
++ "bookmarks": [],
++ "preimages": []
++}
++```
++
++### C4. A `chosen` match
++
++```json
++{
++ "contract": "apply-in",
++ "version": 1,
++ "batch": "01JZC1A2B3C4D5E6F7G8H9J0KM",
++ "rows": [
++  {
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKE",
++   "disposition": "match_existing",
++   "source_account": ["Assets", "Bank", "Checking"],
++   "date": "2026-07-16",
++   "value_date": null,
++   "amount_cents": -1850,
++   "currency": "EUR",
++   "payee": null,
++   "narration": "PAYPAL MUSTER",
++   "document_url": null,
++   "postings": null,
++   "proposed_postings": [],
++   "match": {
++    "mode": "chosen",
++    "identity": "d1beedf233cb5a7e4e6ec4b0dc006c2e1d0626b16cd207921121d2f90ed7cd20",
++    "hash": "d1beedf233cb5a7e4e6ec4b0dc006c2e1d0626b16cd207921121d2f90ed7cd20"
++   },
++   "trade_line": false,
++   "clearing_account": null,
++   "bound_to_shown": null,
++   "shown": {
++    "exact": [
++     {
++      "account": ["Assets", "Bank", "Checking"],
++      "entries": [
++       {
++        "identity": "d1beedf233cb5a7e4e6ec4b0dc006c2e1d0626b16cd207921121d2f90ed7cd20",
++        "fingerprint": "d1beedf233cb5a7e4e6ec4b0dc006c2e1d0626b16cd207921121d2f90ed7cd20",
++        "count": 1
++       },
++       {
++        "identity": "c62bd347838f996717b450f8fa350c4c0217e3506d20f95125013e74fddff1ee",
++        "fingerprint": "c62bd347838f996717b450f8fa350c4c0217e3506d20f95125013e74fddff1ee",
++        "count": 1
++       }
++      ]
++     }
++    ],
++    "settlement": null,
++    "transfer": null
++   },
++   "gate": [],
++   "was_applied": false,
++   "applied_entry": null,
++   "applied_hash": null
++  }
++ ],
++ "other_rows": [],
++ "lines": [
++  {
++   "source_account": ["Assets", "Bank", "Checking"],
++   "line_key": "SYN-0005",
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKE",
++   "date": "2026-07-16",
++   "amount_cents": -1850,
++   "currency": "EUR",
++   "status": "approved",
++   "matched_entry": "d1beedf233cb5a7e4e6ec4b0dc006c2e1d0626b16cd207921121d2f90ed7cd20",
++   "entry_date": "2026-07-15"
++  }
++ ],
++ "statements": [
++  {
++   "source_account": ["Assets", "Bank", "Checking"],
++   "statement_sha256": "c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f",
++   "currencies": ["EUR"],
++   "line_keys": ["SYN-0005"]
++  }
++ ],
++ "coverage": [
++  {
++   "account": ["Assets", "Bank", "Checking"],
++   "currency": "EUR",
++   "ranges": [
++    {
++     "statement_sha256": "c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f",
++     "from": "2026-07-01",
++     "to": "2026-07-31",
++     "periodless": false
++    }
++   ]
++  }
++ ],
++ "closing_balances": [
++  {
++   "statement_sha256": "c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f",
++   "account": ["Assets", "Bank", "Checking"],
++   "currency": "EUR",
++   "date": "2026-07-31",
++   "amount_cents": 148150
++  }
++ ],
++ "bookmarks": [
++  {
++   "account": ["Assets", "Bank", "Checking"],
++   "currency": "EUR",
++   "through_date": "2026-06-30",
++   "bank_balance_cents": 150000,
++   "ledger_balance_cents": 150000,
++   "in_transit": [],
++   "statement_sha256": "eeab04f81ebce1cc1f0127da85710e82c931c43c0d2c00d852ee09bdfb636fc0"
++  }
++ ],
++ "accounts": [
++  {
++   "account": ["Assets", "Bank", "Checking"],
++   "kind": "source",
++   "order": 0,
++   "statement_currencies": ["EUR"]
++  }
++ ],
++ "clearing_accounts": [],
++ "known_currencies": ["EUR"],
++ "holds": [],
++ "claims": [
++  {
++   "account": ["Assets", "Bank", "Checking"],
++   "currency": "EUR",
++   "entry": "d1beedf233cb5a7e4e6ec4b0dc006c2e1d0626b16cd207921121d2f90ed7cd20",
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKE",
++   "status": "approved",
++   "hash": "d1beedf233cb5a7e4e6ec4b0dc006c2e1d0626b16cd207921121d2f90ed7cd20"
++  }
++ ],
++ "unrelated": []
++}
++```
++
++```json
++{
++ "contract": "apply-out",
++ "version": 1,
++ "batch": "01JZC1A2B3C4D5E6F7G8H9J0KM",
++ "operation_id": "01JZC2A2B3C4D5E6F7G8H9J0KM",
++ "outcome": "applied",
++ "failed_check": null,
++ "rows": [
++  {
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKE",
++   "entry": "d1beedf233cb5a7e4e6ec4b0dc006c2e1d0626b16cd207921121d2f90ed7cd20",
++   "status": "matched",
++   "queue_reason": null,
++   "applied_hash": "d1beedf233cb5a7e4e6ec4b0dc006c2e1d0626b16cd207921121d2f90ed7cd20"
++  }
++ ],
++ "balances": [
++  {
++   "statement_sha256": "c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f",
++   "result": "deferred",
++   "reason": "unevidenced",
++   "unevidenced": [
++    {
++     "entry": "c62bd347838f996717b450f8fa350c4c0217e3506d20f95125013e74fddff1ee",
++     "date": "2026-07-18",
++     "amount": "-18.50",
++     "currency": "EUR"
++    }
++   ]
++  }
++ ],
++ "completed": [],
++ "bookmarks": [],
++ "preimages": []
++}
++```
++
++### C5. A trade create with an empty evidence set
++
++```json
++{
++ "contract": "apply-in",
++ "version": 1,
++ "batch": "01JZC1A2B3C4D5E6F7G8H9J0KM",
++ "rows": [
++  {
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKF",
++   "disposition": "create",
++   "source_account": ["Assets", "Broker", "Cash"],
++   "date": "2026-07-10",
++   "value_date": null,
++   "amount_cents": -50000,
++   "currency": "EUR",
++   "payee": null,
++   "narration": "MUSTER BROKER KAUF",
++   "document_url": null,
++   "postings": [
++    {"account": ["Assets", "Broker", "Cash"], "amount_cents": -50000, "currency": "EUR"},
++    {"account": ["Assets", "Broker", "Clearing"], "amount_cents": 50000, "currency": "EUR"}
++   ],
++   "proposed_postings": [
++    {"account": ["Assets", "Broker", "Cash"], "amount_cents": -50000, "currency": "EUR"},
++    {"account": ["Assets", "Broker", "Clearing"], "amount_cents": 50000, "currency": "EUR"}
++   ],
++   "match": null,
++   "trade_line": true,
++   "clearing_account": ["Assets", "Broker", "Clearing"],
++   "bound_to_shown": true,
++   "shown": {
++    "exact": [{"account": ["Assets", "Broker", "Cash"], "entries": []}],
++    "settlement": [{"account": ["Assets", "Broker", "Cash"], "entries": []}],
++    "transfer": [{"account": ["Assets", "Broker", "Cash"], "entries": []}]
++   },
++   "gate": [],
++   "was_applied": false,
++   "applied_entry": null,
++   "applied_hash": null
++  }
++ ],
++ "other_rows": [
++  {
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKG",
++   "source_account": ["Assets", "Broker", "Cash"],
++   "status": "pending",
++   "date": "2026-07-24",
++   "amount_cents": -500,
++   "currency": "EUR",
++   "postings": []
++  }
++ ],
++ "lines": [
++  {
++   "source_account": ["Assets", "Broker", "Cash"],
++   "line_key": "SYN-0006",
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKF",
++   "date": "2026-07-10",
++   "amount_cents": -50000,
++   "currency": "EUR",
++   "status": "approved",
++   "matched_entry": null,
++   "entry_date": null
++  },
++  {
++   "source_account": ["Assets", "Broker", "Cash"],
++   "line_key": "SYN-0007",
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKG",
++   "date": "2026-07-24",
++   "amount_cents": -500,
++   "currency": "EUR",
++   "status": "pending",
++   "matched_entry": null,
++   "entry_date": null
++  }
++ ],
++ "statements": [
++  {
++   "source_account": ["Assets", "Broker", "Cash"],
++   "statement_sha256": "5752a7df98804b3392e58e171af89d93cbf03bcf03fab8a7809c1287ca103a5c",
++   "currencies": ["EUR"],
++   "line_keys": ["SYN-0006", "SYN-0007"]
++  }
++ ],
++ "coverage": [
++  {
++   "account": ["Assets", "Broker", "Cash"],
++   "currency": "EUR",
++   "ranges": [
++    {
++     "statement_sha256": "5752a7df98804b3392e58e171af89d93cbf03bcf03fab8a7809c1287ca103a5c",
++     "from": "2026-07-01",
++     "to": "2026-07-31",
++     "periodless": false
++    }
++   ]
++  }
++ ],
++ "closing_balances": [
++  {
++   "statement_sha256": "5752a7df98804b3392e58e171af89d93cbf03bcf03fab8a7809c1287ca103a5c",
++   "account": ["Assets", "Broker", "Cash"],
++   "currency": "EUR",
++   "date": "2026-07-31",
++   "amount_cents": 49500
++  }
++ ],
++ "bookmarks": [
++  {
++   "account": ["Assets", "Broker", "Cash"],
++   "currency": "EUR",
++   "through_date": "2026-06-30",
++   "bank_balance_cents": 100000,
++   "ledger_balance_cents": 100000,
++   "in_transit": [],
++   "statement_sha256": "4c26a84184a1b9fc7383536862f447bea6e478c1256716801342197d9bbaa743"
++  }
++ ],
++ "accounts": [
++  {
++   "account": ["Assets", "Broker", "Cash"],
++   "kind": "source",
++   "order": 0,
++   "statement_currencies": ["EUR"]
++  }
++ ],
++ "clearing_accounts": [
++  {
++   "account": ["Assets", "Broker", "Clearing"],
++   "source_account": ["Assets", "Broker", "Cash"],
++   "currency": "EUR",
++   "state": "active"
++  }
++ ],
++ "known_currencies": ["EUR"],
++ "holds": [],
++ "claims": [],
++ "unrelated": []
++}
++```
++
++`apply-out`: applied; the balance asserted, the statement open, since another of
++its lines is pending.
++
++```json
++{
++ "contract": "apply-out",
++ "version": 1,
++ "batch": "01JZC1A2B3C4D5E6F7G8H9J0KM",
++ "operation_id": "01JZC2A2B3C4D5E6F7G8H9J0KM",
++ "outcome": "applied",
++ "failed_check": null,
++ "rows": [
++  {
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKF",
++   "entry": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKF",
++   "status": "created",
++   "queue_reason": null,
++   "applied_hash": "1cb1848f481fe6e0f3e8f5f696935ed20051dc64a2c90fd87e98f4c7584ee923"
++  }
++ ],
++ "balances": [
++  {
++   "statement_sha256": "5752a7df98804b3392e58e171af89d93cbf03bcf03fab8a7809c1287ca103a5c",
++   "result": "asserted",
++   "reason": null,
++   "unevidenced": []
++  }
++ ],
++ "completed": [],
++ "bookmarks": [],
++ "preimages": [
++  {
++   "path": "/books/.autobook-preimage-01JZC1A2B3C4D5E6F7G8H9J0KM-01JZC3A2B3C4D5E6F7G8H9J0KM",
++   "kind": "before",
++   "sha256": "9d13b502adc2f5b984061c0c8e6317ea170173d31770797728b732ff7fc0f8cc"
++  }
++ ]
++}
++```
++
++### C6. A batch with only matched rows
++
++Nothing is written: no pre-image.
++
++```json
++{
++ "contract": "apply-in",
++ "version": 1,
++ "batch": "01JZC1A2B3C4D5E6F7G8H9J0KM",
++ "rows": [
++  {
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKJ",
++   "disposition": "match_existing",
++   "source_account": ["Assets", "Bank", "Savings"],
++   "date": "2026-07-08",
++   "value_date": null,
++   "amount_cents": 10000,
++   "currency": "EUR",
++   "payee": null,
++   "narration": "MUSTER UEBERTRAG",
++   "document_url": null,
++   "postings": null,
++   "proposed_postings": [],
++   "match": {"mode": "search", "identity": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKH", "hash": null},
++   "trade_line": false,
++   "clearing_account": null,
++   "bound_to_shown": null,
++   "shown": {"exact": null, "settlement": null, "transfer": null},
++   "gate": [],
++   "was_applied": false,
++   "applied_entry": null,
++   "applied_hash": null
++  },
++  {
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKK",
++   "disposition": "match_existing",
++   "source_account": ["Assets", "Bank", "Checking"],
++   "date": "2026-07-09",
++   "value_date": null,
++   "amount_cents": -2500,
++   "currency": "EUR",
++   "payee": null,
++   "narration": "MUSTER MIETE",
++   "document_url": null,
++   "postings": null,
++   "proposed_postings": [],
++   "match": {
++    "mode": "search",
++    "identity": "4d57c96db73151c142b836b9dc338cbc5371c6a2589e93fdfe1c20839d84bab3",
++    "hash": null
++   },
++   "trade_line": false,
++   "clearing_account": null,
++   "bound_to_shown": null,
++   "shown": {"exact": null, "settlement": null, "transfer": null},
++   "gate": [],
++   "was_applied": false,
++   "applied_entry": null,
++   "applied_hash": null
++  }
++ ],
++ "other_rows": [],
++ "lines": [
++  {
++   "source_account": ["Assets", "Bank", "Checking"],
++   "line_key": "SYN-0008",
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKH",
++   "date": "2026-07-07",
++   "amount_cents": -10000,
++   "currency": "EUR",
++   "status": "applied",
++   "matched_entry": null,
++   "entry_date": "2026-07-07"
++  },
++  {
++   "source_account": ["Assets", "Bank", "Checking"],
++   "line_key": "SYN-0009",
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKK",
++   "date": "2026-07-09",
++   "amount_cents": -2500,
++   "currency": "EUR",
++   "status": "approved",
++   "matched_entry": "4d57c96db73151c142b836b9dc338cbc5371c6a2589e93fdfe1c20839d84bab3",
++   "entry_date": "2026-07-09"
++  },
++  {
++   "source_account": ["Assets", "Bank", "Savings"],
++   "line_key": "SYN-0010",
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKJ",
++   "date": "2026-07-08",
++   "amount_cents": 10000,
++   "currency": "EUR",
++   "status": "approved",
++   "matched_entry": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKH",
++   "entry_date": "2026-07-07"
++  }
++ ],
++ "statements": [
++  {
++   "source_account": ["Assets", "Bank", "Checking"],
++   "statement_sha256": "c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f",
++   "currencies": ["EUR"],
++   "line_keys": ["SYN-0008", "SYN-0009"]
++  },
++  {
++   "source_account": ["Assets", "Bank", "Savings"],
++   "statement_sha256": "8eebae5c01e53a359417e15f2005e23a086fb89c23b19d9d11cf5731e1e87dcc",
++   "currencies": ["EUR"],
++   "line_keys": ["SYN-0010"]
++  }
++ ],
++ "coverage": [
++  {
++   "account": ["Assets", "Bank", "Checking"],
++   "currency": "EUR",
++   "ranges": [
++    {
++     "statement_sha256": "c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f",
++     "from": "2026-07-01",
++     "to": "2026-07-31",
++     "periodless": false
++    }
++   ]
++  },
++  {
++   "account": ["Assets", "Bank", "Savings"],
++   "currency": "EUR",
++   "ranges": [
++    {
++     "statement_sha256": "8eebae5c01e53a359417e15f2005e23a086fb89c23b19d9d11cf5731e1e87dcc",
++     "from": "2026-07-01",
++     "to": "2026-07-31",
++     "periodless": false
++    }
++   ]
++  }
++ ],
++ "closing_balances": [
++  {
++   "statement_sha256": "c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f",
++   "account": ["Assets", "Bank", "Checking"],
++   "currency": "EUR",
++   "date": "2026-07-31",
++   "amount_cents": 137500
++  },
++  {
++   "statement_sha256": "8eebae5c01e53a359417e15f2005e23a086fb89c23b19d9d11cf5731e1e87dcc",
++   "account": ["Assets", "Bank", "Savings"],
++   "currency": "EUR",
++   "date": "2026-07-31",
++   "amount_cents": 510000
++  }
++ ],
++ "bookmarks": [
++  {
++   "account": ["Assets", "Bank", "Checking"],
++   "currency": "EUR",
++   "through_date": "2026-06-30",
++   "bank_balance_cents": 150000,
++   "ledger_balance_cents": 150000,
++   "in_transit": [],
++   "statement_sha256": "eeab04f81ebce1cc1f0127da85710e82c931c43c0d2c00d852ee09bdfb636fc0"
++  },
++  {
++   "account": ["Assets", "Bank", "Savings"],
++   "currency": "EUR",
++   "through_date": "2026-06-30",
++   "bank_balance_cents": 500000,
++   "ledger_balance_cents": 500000,
++   "in_transit": [],
++   "statement_sha256": "e620d57171989d0be3eb0c002aeeae53342744071f3eb4a38f554ba85fb1e07b"
++  }
++ ],
++ "accounts": [
++  {
++   "account": ["Assets", "Bank", "Checking"],
++   "kind": "source",
++   "order": 0,
++   "statement_currencies": ["EUR"]
++  },
++  {
++   "account": ["Assets", "Bank", "Savings"],
++   "kind": "source",
++   "order": 1,
++   "statement_currencies": ["EUR"]
++  }
++ ],
++ "clearing_accounts": [],
++ "known_currencies": ["EUR"],
++ "holds": [],
++ "claims": [
++  {
++   "account": ["Assets", "Bank", "Checking"],
++   "currency": "EUR",
++   "entry": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKH",
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKH",
++   "status": "applied",
++   "hash": "f4b88f0ddac3e85d39b4dd6a1d3ea0b36e9fff20ca11734691c2794c35aaa1de"
++  },
++  {
++   "account": ["Assets", "Bank", "Savings"],
++   "currency": "EUR",
++   "entry": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKH",
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKJ",
++   "status": "approved",
++   "hash": null
++  },
++  {
++   "account": ["Assets", "Bank", "Checking"],
++   "currency": "EUR",
++   "entry": "4d57c96db73151c142b836b9dc338cbc5371c6a2589e93fdfe1c20839d84bab3",
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKK",
++   "status": "approved",
++   "hash": null
++  }
++ ],
++ "unrelated": []
++}
++```
++
++```json
++{
++ "contract": "apply-out",
++ "version": 1,
++ "batch": "01JZC1A2B3C4D5E6F7G8H9J0KM",
++ "operation_id": "01JZC2A2B3C4D5E6F7G8H9J0KM",
++ "outcome": "applied",
++ "failed_check": null,
++ "rows": [
++  {
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKJ",
++   "entry": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKH",
++   "status": "matched",
++   "queue_reason": null,
++   "applied_hash": "f4b88f0ddac3e85d39b4dd6a1d3ea0b36e9fff20ca11734691c2794c35aaa1de"
++  },
++  {
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKK",
++   "entry": "4d57c96db73151c142b836b9dc338cbc5371c6a2589e93fdfe1c20839d84bab3",
++   "status": "matched",
++   "queue_reason": null,
++   "applied_hash": "4d57c96db73151c142b836b9dc338cbc5371c6a2589e93fdfe1c20839d84bab3"
++  }
++ ],
++ "balances": [
++  {
++   "statement_sha256": "c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f",
++   "result": "asserted",
++   "reason": null,
++   "unevidenced": []
++  },
++  {
++   "statement_sha256": "8eebae5c01e53a359417e15f2005e23a086fb89c23b19d9d11cf5731e1e87dcc",
++   "result": "asserted",
++   "reason": null,
++   "unevidenced": []
++  }
++ ],
++ "completed": [
++  "c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f",
++  "8eebae5c01e53a359417e15f2005e23a086fb89c23b19d9d11cf5731e1e87dcc"
++ ],
++ "bookmarks": [
++  {
++   "account": ["Assets", "Bank", "Checking"],
++   "currency": "EUR",
++   "through_date": "2026-07-31",
++   "bank_balance_cents": 137500,
++   "ledger_balance_cents": 137500,
++   "in_transit": [],
++   "statement_sha256": "c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f"
++  },
++  {
++   "account": ["Assets", "Bank", "Savings"],
++   "currency": "EUR",
++   "through_date": "2026-07-31",
++   "bank_balance_cents": 510000,
++   "ledger_balance_cents": 510000,
++   "in_transit": [],
++   "statement_sha256": "8eebae5c01e53a359417e15f2005e23a086fb89c23b19d9d11cf5731e1e87dcc"
++  }
++ ],
++ "preimages": []
++}
++```
++
++### C7. A transfer searched in two accounts
++
++The other side, on the second account's statement, is not in the batch. The
++first account is listed first, so its side stays.
++
++```json
++{
++ "contract": "apply-in",
++ "version": 1,
++ "batch": "01JZC1A2B3C4D5E6F7G8H9J0KM",
++ "rows": [
++  {
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKM",
++   "disposition": "create",
++   "source_account": ["Assets", "Bank", "Checking"],
++   "date": "2026-07-25",
++   "value_date": null,
++   "amount_cents": -20000,
++   "currency": "EUR",
++   "payee": null,
++   "narration": "MUSTER SPAREN",
++   "document_url": null,
++   "postings": [
++    {"account": ["Assets", "Bank", "Checking"], "amount_cents": -20000, "currency": "EUR"},
++    {"account": ["Assets", "Bank", "Savings"], "amount_cents": 20000, "currency": "EUR"}
++   ],
++   "proposed_postings": [
++    {"account": ["Assets", "Bank", "Checking"], "amount_cents": -20000, "currency": "EUR"},
++    {"account": ["Assets", "Bank", "Savings"], "amount_cents": 20000, "currency": "EUR"}
++   ],
++   "match": null,
++   "trade_line": false,
++   "clearing_account": null,
++   "bound_to_shown": false,
++   "shown": {
++    "exact": [
++     {"account": ["Assets", "Bank", "Checking"], "entries": []},
++     {"account": ["Assets", "Bank", "Savings"], "entries": []}
++    ],
++    "settlement": null,
++    "transfer": [
++     {"account": ["Assets", "Bank", "Checking"], "entries": []},
++     {"account": ["Assets", "Bank", "Savings"], "entries": []}
++    ]
++   },
++   "gate": [],
++   "was_applied": false,
++   "applied_entry": null,
++   "applied_hash": null
++  }
++ ],
++ "other_rows": [
++  {
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKN",
++   "source_account": ["Assets", "Bank", "Savings"],
++   "status": "pending",
++   "date": "2026-07-25",
++   "amount_cents": 20000,
++   "currency": "EUR",
++   "postings": [
++    {"account": ["Assets", "Bank", "Savings"], "amount_cents": 20000, "currency": "EUR"},
++    {"account": ["Assets", "Bank", "Checking"], "amount_cents": -20000, "currency": "EUR"}
++   ]
++  }
++ ],
++ "lines": [
++  {
++   "source_account": ["Assets", "Bank", "Checking"],
++   "line_key": "SYN-0011",
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKM",
++   "date": "2026-07-25",
++   "amount_cents": -20000,
++   "currency": "EUR",
++   "status": "approved",
++   "matched_entry": null,
++   "entry_date": null
++  },
++  {
++   "source_account": ["Assets", "Bank", "Savings"],
++   "line_key": "SYN-0012",
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKN",
++   "date": "2026-07-25",
++   "amount_cents": 20000,
++   "currency": "EUR",
++   "status": "pending",
++   "matched_entry": null,
++   "entry_date": null
++  }
++ ],
++ "statements": [
++  {
++   "source_account": ["Assets", "Bank", "Checking"],
++   "statement_sha256": "c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f",
++   "currencies": ["EUR"],
++   "line_keys": ["SYN-0011"]
++  },
++  {
++   "source_account": ["Assets", "Bank", "Savings"],
++   "statement_sha256": "8eebae5c01e53a359417e15f2005e23a086fb89c23b19d9d11cf5731e1e87dcc",
++   "currencies": ["EUR"],
++   "line_keys": ["SYN-0012"]
++  }
++ ],
++ "coverage": [
++  {
++   "account": ["Assets", "Bank", "Checking"],
++   "currency": "EUR",
++   "ranges": [
++    {
++     "statement_sha256": "c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f",
++     "from": "2026-07-01",
++     "to": "2026-07-31",
++     "periodless": false
++    }
++   ]
++  },
++  {
++   "account": ["Assets", "Bank", "Savings"],
++   "currency": "EUR",
++   "ranges": [
++    {
++     "statement_sha256": "8eebae5c01e53a359417e15f2005e23a086fb89c23b19d9d11cf5731e1e87dcc",
++     "from": "2026-07-01",
++     "to": "2026-07-31",
++     "periodless": false
++    }
++   ]
++  }
++ ],
++ "closing_balances": [
++  {
++   "statement_sha256": "c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f",
++   "account": ["Assets", "Bank", "Checking"],
++   "currency": "EUR",
++   "date": "2026-07-31",
++   "amount_cents": 130000
++  },
++  {
++   "statement_sha256": "8eebae5c01e53a359417e15f2005e23a086fb89c23b19d9d11cf5731e1e87dcc",
++   "account": ["Assets", "Bank", "Savings"],
++   "currency": "EUR",
++   "date": "2026-07-31",
++   "amount_cents": 520000
++  }
++ ],
++ "bookmarks": [
++  {
++   "account": ["Assets", "Bank", "Checking"],
++   "currency": "EUR",
++   "through_date": "2026-06-30",
++   "bank_balance_cents": 150000,
++   "ledger_balance_cents": 150000,
++   "in_transit": [],
++   "statement_sha256": "eeab04f81ebce1cc1f0127da85710e82c931c43c0d2c00d852ee09bdfb636fc0"
++  },
++  {
++   "account": ["Assets", "Bank", "Savings"],
++   "currency": "EUR",
++   "through_date": "2026-06-30",
++   "bank_balance_cents": 500000,
++   "ledger_balance_cents": 500000,
++   "in_transit": [],
++   "statement_sha256": "e620d57171989d0be3eb0c002aeeae53342744071f3eb4a38f554ba85fb1e07b"
++  }
++ ],
++ "accounts": [
++  {
++   "account": ["Assets", "Bank", "Checking"],
++   "kind": "source",
++   "order": 0,
++   "statement_currencies": ["EUR"]
++  },
++  {
++   "account": ["Assets", "Bank", "Savings"],
++   "kind": "source",
++   "order": 1,
++   "statement_currencies": ["EUR"]
++  }
++ ],
++ "clearing_accounts": [],
++ "known_currencies": ["EUR"],
++ "holds": [],
++ "claims": [],
++ "unrelated": []
++}
++```
++
++`apply-out`: applied; the first statement completes. The second account's
++balance is deferred: its own line for the transfer is not applied yet.
++
++```json
++{
++ "contract": "apply-out",
++ "version": 1,
++ "batch": "01JZC1A2B3C4D5E6F7G8H9J0KM",
++ "operation_id": "01JZC2A2B3C4D5E6F7G8H9J0KM",
++ "outcome": "applied",
++ "failed_check": null,
++ "rows": [
++  {
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKM",
++   "entry": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKM",
++   "status": "created",
++   "queue_reason": null,
++   "applied_hash": "8a08e8e30acbe3b890c6c6a6fe19e3662b3feda5e761926591b202680feb1a42"
++  }
++ ],
++ "balances": [
++  {
++   "statement_sha256": "c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f",
++   "result": "asserted",
++   "reason": null,
++   "unevidenced": []
++  },
++  {
++   "statement_sha256": "8eebae5c01e53a359417e15f2005e23a086fb89c23b19d9d11cf5731e1e87dcc",
++   "result": "deferred",
++   "reason": "candidate",
++   "unevidenced": []
++  }
++ ],
++ "completed": ["c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f"],
++ "bookmarks": [
++  {
++   "account": ["Assets", "Bank", "Checking"],
++   "currency": "EUR",
++   "through_date": "2026-07-31",
++   "bank_balance_cents": 130000,
++   "ledger_balance_cents": 130000,
++   "in_transit": [],
++   "statement_sha256": "c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f"
++  }
++ ],
++ "preimages": [
++  {
++   "path": "/books/.autobook-preimage-01JZC1A2B3C4D5E6F7G8H9J0KM-01JZC3A2B3C4D5E6F7G8H9J0KM",
++   "kind": "before",
++   "sha256": "9d13b502adc2f5b984061c0c8e6317ea170173d31770797728b732ff7fc0f8cc"
++  }
++ ]
++}
++```
++
++### C8. An entry released to the user, and an undated balance
++
++The ledger holds an entry of -64.50 EUR in the first account with the
++`autobook-id` of the rejected row. Autobook wrote -50.00 in a run that was
++interrupted, the user changed the entry, the row became `unverified`, and the
++user rejected it. The second account's statement has no lines, and its only
++balance has no usable date.
++
++```json
++{
++ "contract": "apply-in",
++ "version": 1,
++ "batch": "01JZC1A2B3C4D5E6F7G8H9J0KM",
++ "rows": [
++  {
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKQ",
++   "disposition": "create",
++   "source_account": ["Assets", "Bank", "Checking"],
++   "date": "2026-07-21",
++   "value_date": null,
++   "amount_cents": -7500,
++   "currency": "EUR",
++   "payee": null,
++   "narration": "MUSTER SPAREN",
++   "document_url": null,
++   "postings": [
++    {"account": ["Assets", "Bank", "Checking"], "amount_cents": -7500, "currency": "EUR"},
++    {"account": ["Assets", "Bank", "Savings"], "amount_cents": 7500, "currency": "EUR"}
++   ],
++   "proposed_postings": [
++    {"account": ["Assets", "Bank", "Checking"], "amount_cents": -7500, "currency": "EUR"},
++    {"account": ["Assets", "Bank", "Savings"], "amount_cents": 7500, "currency": "EUR"}
++   ],
++   "match": null,
++   "trade_line": false,
++   "clearing_account": null,
++   "bound_to_shown": false,
++   "shown": {
++    "exact": [
++     {"account": ["Assets", "Bank", "Checking"], "entries": []},
++     {"account": ["Assets", "Bank", "Savings"], "entries": []}
++    ],
++    "settlement": null,
++    "transfer": [
++     {"account": ["Assets", "Bank", "Checking"], "entries": []},
++     {"account": ["Assets", "Bank", "Savings"], "entries": []}
++    ]
++   },
++   "gate": [],
++   "was_applied": false,
++   "applied_entry": null,
++   "applied_hash": null
++  }
++ ],
++ "other_rows": [
++  {
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKP",
++   "source_account": ["Assets", "Bank", "Checking"],
++   "status": "rejected",
++   "date": "2026-07-03",
++   "amount_cents": -5000,
++   "currency": "EUR",
++   "postings": [
++    {"account": ["Assets", "Bank", "Checking"], "amount_cents": -5000, "currency": "EUR"},
++    {"account": ["Expenses", "Household"], "amount_cents": 5000, "currency": "EUR"}
++   ]
++  }
++ ],
++ "lines": [
++  {
++   "source_account": ["Assets", "Bank", "Checking"],
++   "line_key": "SYN-0013",
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKP",
++   "date": "2026-07-03",
++   "amount_cents": -5000,
++   "currency": "EUR",
++   "status": "rejected",
++   "matched_entry": null,
++   "entry_date": null
++  },
++  {
++   "source_account": ["Assets", "Bank", "Checking"],
++   "line_key": "SYN-0014",
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKQ",
++   "date": "2026-07-21",
++   "amount_cents": -7500,
++   "currency": "EUR",
++   "status": "approved",
++   "matched_entry": null,
++   "entry_date": null
++  }
++ ],
++ "statements": [
++  {
++   "source_account": ["Assets", "Bank", "Checking"],
++   "statement_sha256": "c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f",
++   "currencies": ["EUR"],
++   "line_keys": ["SYN-0013", "SYN-0014"]
++  },
++  {
++   "source_account": ["Assets", "Bank", "Savings"],
++   "statement_sha256": "8eebae5c01e53a359417e15f2005e23a086fb89c23b19d9d11cf5731e1e87dcc",
++   "currencies": ["EUR"],
++   "line_keys": []
++  }
++ ],
++ "coverage": [
++  {
++   "account": ["Assets", "Bank", "Checking"],
++   "currency": "EUR",
++   "ranges": [
++    {
++     "statement_sha256": "c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f",
++     "from": "2026-07-01",
++     "to": "2026-07-31",
++     "periodless": false
++    }
++   ]
++  },
++  {
++   "account": ["Assets", "Bank", "Savings"],
++   "currency": "EUR",
++   "ranges": [
++    {
++     "statement_sha256": "8eebae5c01e53a359417e15f2005e23a086fb89c23b19d9d11cf5731e1e87dcc",
++     "from": "2026-07-01",
++     "to": "2026-07-31",
++     "periodless": false
++    }
++   ]
++  }
++ ],
++ "closing_balances": [
++  {
++   "statement_sha256": "c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f",
++   "account": ["Assets", "Bank", "Checking"],
++   "currency": "EUR",
++   "date": "2026-07-31",
++   "amount_cents": 137500
++  },
++  {
++   "statement_sha256": "8eebae5c01e53a359417e15f2005e23a086fb89c23b19d9d11cf5731e1e87dcc",
++   "account": ["Assets", "Bank", "Savings"],
++   "currency": null,
++   "date": null,
++   "amount_cents": 507500
++  }
++ ],
++ "bookmarks": [
++  {
++   "account": ["Assets", "Bank", "Checking"],
++   "currency": "EUR",
++   "through_date": "2026-06-30",
++   "bank_balance_cents": 150000,
++   "ledger_balance_cents": 150000,
++   "in_transit": [],
++   "statement_sha256": "eeab04f81ebce1cc1f0127da85710e82c931c43c0d2c00d852ee09bdfb636fc0"
++  },
++  {
++   "account": ["Assets", "Bank", "Savings"],
++   "currency": "EUR",
++   "through_date": "2026-06-30",
++   "bank_balance_cents": 500000,
++   "ledger_balance_cents": 500000,
++   "in_transit": [],
++   "statement_sha256": "e620d57171989d0be3eb0c002aeeae53342744071f3eb4a38f554ba85fb1e07b"
++  }
++ ],
++ "accounts": [
++  {
++   "account": ["Assets", "Bank", "Checking"],
++   "kind": "source",
++   "order": 0,
++   "statement_currencies": ["EUR"]
++  },
++  {
++   "account": ["Assets", "Bank", "Savings"],
++   "kind": "source",
++   "order": 1,
++   "statement_currencies": ["EUR"]
++  }
++ ],
++ "clearing_accounts": [],
++ "known_currencies": ["EUR"],
++ "holds": [],
++ "claims": [],
++ "unrelated": []
++}
++```
++
++`apply-out`: applied; both balances deferred. The first account's expected
++balance is 1,375.00 + 50.00 (the rejected line) = 1,425.00, and the ledger holds
++1,500.00 - 64.50 - 75.00 = 1,360.50. No applied line created or matched the
++released entry and it is not another account's (R5), so its posting is
++unevidenced. Counted as a counterpart posting, it would have made the two equal
++and a wrong balance `asserted`.
++
++```json
++{
++ "contract": "apply-out",
++ "version": 1,
++ "batch": "01JZC1A2B3C4D5E6F7G8H9J0KM",
++ "operation_id": "01JZC2A2B3C4D5E6F7G8H9J0KM",
++ "outcome": "applied",
++ "failed_check": null,
++ "rows": [
++  {
++   "proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKQ",
++   "entry": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKQ",
++   "status": "created",
++   "queue_reason": null,
++   "applied_hash": "125b7af7e947b430bf3b42828e511c3b65425584fd6d59fd2327ee1ef2a7e3e5"
++  }
++ ],
++ "balances": [
++  {
++   "statement_sha256": "c34844d52b50ebf8b372e66fc52ac27facd826ba40e28ba5eec4f8bbbddd872f",
++   "result": "deferred",
++   "reason": "unevidenced",
++   "unevidenced": [
++    {
++     "entry": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKP",
++     "date": "2026-07-03",
++     "amount": "-64.50",
++     "currency": "EUR"
++    }
++   ]
++  },
++  {
++   "statement_sha256": "8eebae5c01e53a359417e15f2005e23a086fb89c23b19d9d11cf5731e1e87dcc",
++   "result": "deferred",
++   "reason": "undated_balance",
++   "unevidenced": []
++  }
++ ],
++ "completed": [],
++ "bookmarks": [],
++ "preimages": [
++  {
++   "path": "/books/.autobook-preimage-01JZC1A2B3C4D5E6F7G8H9J0KM-01JZC3A2B3C4D5E6F7G8H9J0KM",
++   "kind": "before",
++   "sha256": "9d13b502adc2f5b984061c0c8e6317ea170173d31770797728b732ff7fc0f8cc"
++  }
++ ]
++}
++```
++
++## Open questions
++
++**Chosen for v1, to confirm.** Proposal 0005 leaves these open, and this
++specification fixes them:
++
++1. Step 1 has a call of its own, and what it finds stays in the writer until the
++   run ends (R1).
++2. `apply-in` and the first call carry **every** configuration value the writer
++   uses. 0005 bars the writer only from staging ([§4.4][s44]).
++3. The first call carries `store_id`, for the store-line check that every run
++   makes.
++4. Rows are ordered by date, then proposal ID, and entries are appended in that
++   order (R5).
++5. How the writer tells whose line created an entry, also once the creating
++   statement has completed (R5). 0005 has the pipeline join the IDs to staging
++   and does not say what an ID that staging no longer holds means.
++6. How apply queues a row (R7), and the new reasons of R10.
++7. A leg's gate results are `fx_leg` and `currency_unknown`. `reviews` holds a
++   text today, so what records a review has to write these values.
++8. The command names the batch; the writer names the operation.
++9. `failed_check` names a check of R6.
++10. `apply-out` lists the unevidenced postings, with `amount` as decimal text.
++11. Where a batch is not applied, staging records only the pre-images (R12).
++12. A statement whose balance is asserted and that does not complete is recorded
++    as `asserted` (R12). 0005's status report names that value
++    ([§4.2][s42]); the schema comment in [§11][s11] says it is never stored.
++13. A hold for which no account can be found refuses the run (exit 2) instead of
++    being left out (R4).
++14. A document that breaks a table exits 2, and its message holds no value
++    (R11). 0005 has no exit code for it.
++15. The transfer screen, like the exact search, ends at the bookmark (R6). 0005
++    says so of match candidates only, but the claims that hid an older entry are
++    gone once its statement completes.
++16. A batch with no created rows whose ledger files changed exits 6 (W40), as
++    0005's table of exit codes describes such a batch; the text of step 3 names
++    no code.
++17. "More than the unevidenced postings explain" is read as a range (R6), so a
++    batch is never rolled back over a difference that some of those postings
++    could make up. The balance is still not asserted.
++18. What the user's own accounts are (*Conventions*). 0005 uses the phrase and
++    does not define it.
++
++**Not decided.**
++
++- **[#302][i302]**: the journal, the evidence kept on `unverified` rows, and
++  what a claim of an `unverified` row holds once its entry is edited or can no
++  longer be located.
++- **[#106][i106]**: which text is the payee and which the narration.
++- **[#274][i274]**: what the writer is handed to write a bookmark, and how that
++  write is reported.
++- [#297][i297] fixes `pending transfer`, `transfer amounts disagree` and
++  `counterpart not bookable` for the pairing pass at proposal. It leaves the
++  text for more than one possible counterpart to its build, and `needs a match
++  decision` is not one of its texts: both stand here in 0005's words. Where the
++  step that queues a row for one of these causes before apply stores another
++  text, R10 takes that one, so that one cause has one name.
++
++[adr4]: ../../adr/0004-proposal-and-spec-process.md
++[ch5]: ../../architecture/05-building-block-view.md
++[contracts]: ../../../../src/autobook/contracts.py
++[ef]: ../entry-format/v1.md
++[ef-conv]: ../entry-format/v1.md#conventions
++[p2]: ../../proposals/draft/0002-document-driven-booking-via-paperless.md
++[rf]: ../review-file/v1.md
++[r3]: ../review-file/v1.md#r3-the-approved-candidate-set
++[r4]: ../review-file/v1.md#r4-replacement-and-withdrawal
++[r5]: ../review-file/v1.md#r5-the-evidence-only-unrelated-decision
++[rules]: ../../../../src/autobook/pipeline/rules.py
++[run]: ../../architecture/06-runtime-view.md#65-applying-a-batch-and-recovering-from-a-crash
++[s42]: ../../proposals/draft/0005-beancount-ledger.md#42-commands
++[s44]: ../../proposals/draft/0005-beancount-ledger.md#44-contracts-between-the-ledger-package-and-the-rest
++[s5]: ../../proposals/draft/0005-beancount-ledger.md#5-statement-input-and-admission
++[s7]: ../../proposals/draft/0005-beancount-ledger.md#7-correlation
++[s82]: ../../proposals/draft/0005-beancount-ledger.md#82-match_existing
++[s93]: ../../proposals/draft/0005-beancount-ledger.md#93-version-gate
++[s102]: ../../proposals/draft/0005-beancount-ledger.md#102-a-created-entry
++[s103]: ../../proposals/draft/0005-beancount-ledger.md#103-apply
++[s104]: ../../proposals/draft/0005-beancount-ledger.md#104-idempotency
++[s106]: ../../proposals/draft/0005-beancount-ledger.md#106-no-ledger-lock-one-writer-lock
++[s11]: ../../proposals/draft/0005-beancount-ledger.md#11-staging
++[s111]: ../../proposals/draft/0005-beancount-ledger.md#111-the-store
++[s112]: ../../proposals/draft/0005-beancount-ledger.md#112-a-statements-life-cycle
++[s113]: ../../proposals/draft/0005-beancount-ledger.md#113-bookmarks
++[s18]: ../../proposals/draft/0005-beancount-ledger.md#18-securities-and-foreign-currency
++[s181]: ../../proposals/draft/0005-beancount-ledger.md#181-s1-the-cash-side-v1
++[i36]: https://github.com/Ralphovi/autobook/issues/36
++[i37]: https://github.com/Ralphovi/autobook/issues/37
++[i106]: https://github.com/Ralphovi/autobook/issues/106
++[i130]: https://github.com/Ralphovi/autobook/issues/130
++[i131]: https://github.com/Ralphovi/autobook/issues/131
++[i274]: https://github.com/Ralphovi/autobook/issues/274
++[i297]: https://github.com/Ralphovi/autobook/issues/297
++[i302]: https://github.com/Ralphovi/autobook/issues/302

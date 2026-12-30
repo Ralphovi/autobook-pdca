@@ -1,0 +1,6 @@
+{
+ "items": [
+  "T5 Judgment — Decide whether the brief's path-based prior-art search is sufficient to clear duplicate or previously rejected work — the target's path history contains only the synthetic base commit (`brief.md:28`).",
+  "**Criterion 5 leaves out the `*(renderer)*` mark that the new case needs.** The brief asks for one new case under R7 \"for criteria 1 to 3\", but criterion 2 can only be reached by calling the renderer directly. The specification says that \"each case from C300 on, or part of one, marked *(renderer)*\" is a renderer fixture, and that `review-file` \"cannot stand in for the renderer there today\", because it shows \"no candidate line\" (`v1.md:1876-1884`). The candidate-line half of criterion 3 has the same limit. Without the mark, the case claims a result that the command cannot produce. Suggested revision: criterion 5 says that the candidate parts of the new case are marked `*(renderer)*`, as C342 is (`v1.md:2541`). The split and the row line stay unmarked, since the command does write them."
+ ]
+}

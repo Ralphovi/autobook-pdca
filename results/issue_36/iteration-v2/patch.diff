@@ -1,0 +1,1161 @@
+diff --git a/.oss-scanner/threat_model.md b/.oss-scanner/threat_model.md
+index 865ec0d..2393d98 100644
+--- a/.oss-scanner/threat_model.md
++++ b/.oss-scanner/threat_model.md
+@@ -84,8 +84,8 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+   - Built under `pipeline/`: the **normaliser** (`normaliser`), and the OFX parser
+     (`statement_source`) and `admission`, which `autobook propose` runs (*Statement
+     admission*, below). Nothing runs the normaliser on admitted lines yet.
+-  - `correlator`, `disposition`, `batch_gate` and `model_adapter` under `pipeline/`
+-    are stubs.
++  - `disposition`, `batch_gate` and `model_adapter` under `pipeline/` are stubs. Of
++    `correlator`, only the `match_existing` search is built (*Correlation pass*, below).
+ - **paperless-ngx client** (`pipeline/paperless`, built; its one caller is the linkage
+   backtest, below): reads
+   bill metadata, document history and a count of visible documents from the user's
+@@ -358,10 +358,19 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+     skipped; a rejected one is checked again when handed over again. Autobook never
+     sees the original and cannot verify the value, so the original checksum is used
+     only to reject a file, never to admit or skip one.
+-- **Correlation pass** (designed only; `pipeline/correlator` is a stub): pairs the two
+-  sides of transfers between the user's own accounts so each transfer is booked once: a
+-  source-account `match_existing` search runs before classification, and an unmatched
+-  second side queues as "pending transfer".
++- **Correlation pass** (`pipeline/correlator`): pairs the two sides of transfers between
++  the user's own accounts so each transfer is booked once: a source-account
++  `match_existing` search runs before classification, and an unmatched second side queues
++  as "pending transfer".
++  - Built: the search (`match_existing`), which nothing calls yet. It writes nothing. Its
++    claims are the staging store's, those of created entries included, and it applies the
++    account's bookmark itself. It queues rather than matches where it finds several
++    candidates, or one, claimed or not, whose `autobook-id` is on more than one entry (an
++    entry copied with its ID); and, until the steps that own them are built, where another
++    row that is `unverified` claims the one candidate, it moves more than one currency or
++    is trade evidence, or the source account has more than one currency. A queue reason is
++    fixed text, with nothing from a statement or the ledger.
++  - Designed only: transfer pairing and "pending transfer".
+ - **Bill matcher** (`pipeline/bill_matcher`, built; its one caller is the linkage
+   backtest, below, which writes no link): links a bank
+   row to a paperless bill only on an exact amount in cents, a date window and a
+diff --git a/docs/design/architecture/05-building-block-view.md b/docs/design/architecture/05-building-block-view.md
+index 2c4b864..33e51d5 100644
+--- a/docs/design/architecture/05-building-block-view.md
++++ b/docs/design/architecture/05-building-block-view.md
+@@ -834,6 +834,23 @@ the canonical side is applied; `transfers_pending` is recorded at proposal, and
+ apply queues the second of two created rows in one batch that are the same
+ transfer. Without it every transfer is booked twice.
+ 
++Built so far: the `match_existing` search (`correlator.match_existing`, proposal
++0005 §8.2). It writes nothing and nothing calls it yet; transfer pairing is a
++stub. Per line it returns `match_existing` with the entry's claim key, `queue`
++with a reason, or no match, which leaves the line to classification. It takes the
++`existing` candidates of the line's source account within ±5 days, less those
++dated on or before the account's bookmark in the line's currency and those
++another row claims; lines of one call claim in the order of post date, then
++proposal ID. Several candidates are an ambiguous match, as is a copy left over
++of a claimed entry that nothing tells apart from it. An `autobook-id` on more
++than one entry in the ledger also queues the line, whether or not a row claims
++it: a copied entry never hides behind the original's claim. Until the steps that
++own them are built, a single candidate is queued too where another row that is
++`unverified` claims it, it moves more than one currency, it is trade evidence, or
++the source account has more than one currency.
++The claims are the staging store's: per source account and currency, the entry a
++row matched, or the entry it created, by its proposal ID.
++
+ Transfers also span batches. Every transfer row first goes through a
+ `match_existing` search in its **source** account, before classification: the
+ second side of a transfer booked in an earlier batch resolves to the entry the
+@@ -1433,10 +1450,10 @@ it cannot show, with a message that quotes nothing of a row but its proposal ID,
+ has one. `version_tuple` is NULL: no version gate exists yet (#46, which must treat such a
+ review as stale).
+ 
+-Nothing writes a classification or a gate result to staging yet, and correlation is not
+-built, so **every row the command shows is `?`**, with `(none)` as its account and no
+-candidate line. The renderer covers candidate lines, no-create, orphaned, rejected, trade
+-and split rows; the command cannot feed it those yet. A row dispositioned `out_of_scope`
++Nothing writes a classification, a match or a gate result to staging yet, so **every
++row the command shows is `?`**, with `(none)` as its account and no candidate line. The
++renderer covers candidate lines, no-create, orphaned, rejected, trade and split rows; the
++command cannot feed it those yet. A row dispositioned `out_of_scope`
+ is not listed, although the review-file specification shows one for `m`: staging holds no
+ gate result, no kind of no-create row and no number of currencies to show it with (#128).
+ 
+@@ -1555,8 +1572,8 @@ which holds no review (exit 3). So a refusal and `--check` leave the store byte-
+ **What `decide` does not do yet.**
+ 
+ - It refuses (exit 5) a file with a candidate line, so no `m` or `u`: no review written
+-  from staging shows one before correlation is built, and the approved candidate set (R3)
+-  and the judgement (R5) that `reviews.baselines` would hold are not written.
++  from staging shows one while no match is recorded there, and the approved candidate
++  set (R3) and the judgement (R5) that `reviews.baselines` would hold are not written.
+   `decide.record` takes typed decisions and records a match or a rebind.
+ - No version gate (#46): `version_tuple` is NULL and nothing is compared.
+ - The checks that need the ledger's entries are not made: no claim is found orphaned, a
+diff --git a/src/autobook/pipeline/correlator.py b/src/autobook/pipeline/correlator.py
+index fe5bacd..e64535c 100644
+--- a/src/autobook/pipeline/correlator.py
++++ b/src/autobook/pipeline/correlator.py
+@@ -1,16 +1,197 @@
+ """Correlator — building block of ch.5 section 5.2.
+ 
+-Design: `docs/design/architecture/05-building-block-view.md`.
++Design: `docs/design/architecture/05-building-block-view.md` and proposal 0005
++section 8.2.
+ 
+-Stub: the entry point exists so later build steps have a symbol to change; it
+-has no behaviour yet.
++What is built: the ``match_existing`` search (:func:`match_existing`), which tells for
++each staged line whether the ledger already holds it. It writes nothing, and nothing
++calls it yet. Transfer pairing (:func:`correlate_transfers`) is a stub that raises
++:class:`NotImplementedError`.
+ 
+ Pipeline module: must never import `beancount`.
+ """
+ 
+ from __future__ import annotations
+ 
+-__all__ = ["correlate_transfers"]
++import datetime
++from collections.abc import Collection, Iterable
++from dataclasses import dataclass
++from decimal import Decimal
++from typing import Final, Literal
++
++from autobook.contracts import Candidate, ExistingContract
++
++__all__ = ["Line", "MatchResult", "correlate_transfers", "match_existing"]
++
++_WINDOW: Final = datetime.timedelta(days=5)  # either side of a line's post date
++_RELEASED: Final = ("skipped", "rejected")  # a row in one of these claims nothing
++
++# Queue reasons: fixed text, never a memo, name, account or amount.
++_AMBIGUOUS: Final = "ambiguous match"
++_MULTI_CURRENCY_SOURCE: Final = "the source account has more than one currency"
++_DUPLICATE_ID: Final = "the entry's autobook-id is on more than one entry"
++_UNVERIFIED: Final = "the entry is claimed by an unverified row"
++_MULTI_CURRENCY_ENTRY: Final = "the entry moves more than one currency"
++_TRADE: Final = "the entry is trade evidence"
++
++_Claim = tuple[str, str, str, str]  # source account, currency, entry, proposal ID
++
++
++@dataclass(frozen=True)
++class Line:
++    """A staged line as the search reads it. ``source_account`` is colon-form, as
++    staging and :meth:`~autobook.staging.Store.claims` write it; the amount has the
++    ledger's sign for that account."""
++
++    proposal_id: str
++    source_account: str
++    post_date: datetime.date
++    amount_cents: int
++    currency: str
++    status: str
++
++
++@dataclass(frozen=True)
++class MatchResult:
++    """One line's result: ``match_existing`` with the entry's claim key, ``queue`` with
++    its reason, or all None for no match, which leaves the line to classification."""
++
++    disposition: Literal["match_existing", "queue"] | None = None
++    claim_key: str | None = None
++    queue_reason: str | None = None
++
++
++def match_existing(
++    lines: Iterable[Line],
++    existing: ExistingContract,
++    claims: Iterable[_Claim],
++    unverified: Collection[str],
++    multi_currency_sources: Collection[str],
++) -> dict[str, MatchResult]:
++    """Search the ledger for each line in its source account (proposal 0005 section
++    8.2); the results by proposal ID.
++
++    ``existing`` must answer, for each line, a search of its account, currency and
++    amount that covers five days either side of its post date; ``claims`` is what
++    :meth:`~autobook.staging.Store.claims` returns; ``unverified`` holds the proposal IDs
++    of the ``unverified`` rows; ``multi_currency_sources`` the source accounts, colon-form,
++    configured with more than one currency. Lines are searched by post date, then
++    proposal ID, and a match claims its entry for the lines after it.
++
++    :raises ValueError: ``existing`` answers no such search for a line.
++    """
++    held = set(claims)
++    duplicated = {found.autobook_id for found in existing.ids if found.count > 1}
++    results: dict[str, MatchResult] = {}
++    for line in sorted(lines, key=lambda line: (line.post_date, line.proposal_id)):
++        result = _search(line, existing, held, unverified, duplicated, multi_currency_sources)
++        results[line.proposal_id] = result
++        if result.claim_key is not None and line.status not in _RELEASED:
++            held.add((line.source_account, line.currency, result.claim_key, line.proposal_id))
++    return results
++
++
++def _search(
++    line: Line,
++    existing: ExistingContract,
++    held: set[_Claim],
++    unverified: Collection[str],
++    duplicated: set[str],
++    multi_currency_sources: Collection[str],
++) -> MatchResult:
++    """The predicate and the holds for one line, over the claims ``held``. A row's own
++    claim neither excludes nor holds its candidate."""
++    others = [claim for claim in held if claim[3] != line.proposal_id]
++    candidates = _candidates(line, existing)
++    free, unclear = _unclaimed(line, candidates, others)
++    if unclear or len(free) > 1:
++        return _queue(_AMBIGUOUS)
++    # Claimed candidates included: a claim names the ID, so it cannot say which of the
++    # entries carrying it is the claimed one, and the others would go unseen.
++    if any(candidate.claim_key in duplicated for candidate in candidates):
++        return _queue(_DUPLICATE_ID)
++    if not free:
++        return MatchResult()
++    (only,) = free
++    waiting = {entry for _, _, entry, proposal in others if proposal in unverified}
++    moved = {m.currency for m in only.net_movements if Decimal(m.amount) != 0}
++    holds = (
++        (line.source_account in multi_currency_sources, _MULTI_CURRENCY_SOURCE),
++        (not waiting.isdisjoint((only.claim_key, only.content_hash)), _UNVERIFIED),
++        (len(moved) > 1, _MULTI_CURRENCY_ENTRY),
++        (only.trade_evidence, _TRADE),
++    )
++    for holding, reason in holds:
++        if holding:
++            return _queue(reason)
++    return MatchResult("match_existing", claim_key=only.claim_key)
++
++
++def _unclaimed(
++    line: Line, candidates: Iterable[Candidate], others: Iterable[_Claim]
++) -> tuple[list[Candidate], bool]:
++    """The candidates that no other row of the line's account and currency claims, and
++    whether that is unclear for one of them.
++
++    A claim by ``autobook-id`` names its entry. A claim by content hash names one of the
++    entries with that content, which no field tells apart: one written twice, or one that
++    has gained an ID since it was matched. Such claims are counted in rows, for each
++    content on its own, since a row can hold both claims on one entry. Where they take
++    some of the entries but not all, which are left is unclear.
++    """
++    rows: dict[str, set[str]] = {}
++    for source, currency, entry, proposal in others:
++        if (source, currency) == (line.source_account, line.currency):
++            rows.setdefault(entry, set()).add(proposal)
++    alike: dict[str, list[Candidate]] = {}
++    for candidate in candidates:
++        alike.setdefault(candidate.content_hash, []).append(candidate)
++    free: list[Candidate] = []
++    for content_hash, entries in alike.items():
++        named = {entry.claim_key for entry in entries} - {content_hash}
++        by_id = set().union(*(rows.get(key, set()) for key in named))
++        by_hash = rows.get(content_hash, set()) - by_id
++        left = [e for e in entries if e.claim_key not in named or e.claim_key not in rows]
++        if not by_hash:
++            free.extend(left)
++        elif len(by_hash) < len(left):
++            return [], True
++    return free, False
++
++
++def _candidates(line: Line, existing: ExistingContract) -> list[Candidate]:
++    """The entries moving the line's account by its amount and currency, within the
++    window and dated after the account's bookmark in that currency (section 11.3).
++    Claim-blind. Window and bookmark are applied here, whatever the request held."""
++    account = tuple(line.source_account.split(":"))
++    first, last = line.post_date - _WINDOW, line.post_date + _WINDOW
++    for result in existing.candidates:
++        search = result.search
++        if (
++            (search.account, search.currency, search.amount_cents)
++            == (account, line.currency, line.amount_cents)
++            and search.date_from <= first
++            and search.date_to >= last
++        ):
++            break
++    else:
++        # Answering "no match" for a search nobody made would book the line twice.
++        raise ValueError("`existing` answers no search that covers a line's window")
++    reconciled = {
++        mark.through_date
++        for mark in existing.bookmarks
++        if (mark.account, mark.currency) == (account, line.currency)
++    }
++    return [
++        candidate
++        for candidate in result.candidates
++        if first <= candidate.entry.date <= last
++        and all(candidate.entry.date > through for through in reconciled)
++    ]
++
++
++def _queue(reason: str) -> MatchResult:
++    return MatchResult("queue", queue_reason=reason)
+ 
+ 
+ def correlate_transfers() -> None:
+diff --git a/src/autobook/staging.py b/src/autobook/staging.py
+index d81682d..e0f8cb6 100644
+--- a/src/autobook/staging.py
++++ b/src/autobook/staging.py
+@@ -436,6 +436,8 @@ class ReviewRecord:
+ # The statuses whose matched entry is a claim (proposal 0005 section 8.2): a skipped or
+ # rejected row claims nothing.
+ _CLAIMING: Final = ("pending", "approved", "unverified", "applied")
++# Those in which the entry a row created is one: it has been written, or may have been.
++_CREATED: Final = ("unverified", "applied")
+ 
+ 
+ def load_splits(text: str | None) -> tuple[tuple[tuple[str, ...], int], ...]:
+@@ -825,12 +827,25 @@ class Store:
+         return {r[0] for r in self._db.execute("SELECT proposal_id FROM proposals")}
+ 
+     def claims(self) -> list[tuple[str, str, str, str]]:
+-        """The claims in force: source account, currency, entry and proposal ID. Claims
+-        are per source account and currency (proposal 0005 section 8.2)."""
++        """The claims in force: source account, currency, entry and proposal ID, at most
++        one for each row. Claims are per source account and currency (proposal 0005
++        section 8.2).
++
++        A row claims the entry it matched (``matched_entry``). A row with no match claims
++        the entry it created, by its proposal ID, which is that entry's ``autobook-id``,
++        once it is ``applied`` or while it is ``unverified``. The ledger is not read here,
++        so a created row is known by what staging holds: a create disposition, or a saved
++        destination. A review saves one on a queued row, or on one whose proposed match it
++        overrode, and leaves the disposition as it was. The ID of a row that wrote no
++        entry claims nothing, for no entry carries it."""
+         rows = self._db.execute(
+-            "SELECT source_account, currency, matched_entry, proposal_id FROM proposals"
+-            " WHERE matched_entry IS NOT NULL AND status IN (?, ?, ?, ?)",
+-            _CLAIMING,
++            "SELECT source_account, currency, coalesce(matched_entry, proposal_id),"
++            " proposal_id FROM proposals"
++            " WHERE (matched_entry IS NOT NULL AND status IN (?, ?, ?, ?))"
++            " OR (matched_entry IS NULL AND status IN (?, ?)"
++            "  AND (disposition IN ('create', 'create_split')"
++            "   OR approved_account IS NOT NULL OR approved_splits IS NOT NULL))",
++            (*_CLAIMING, *_CREATED),
+         )
+         return [(r[0], r[1], r[2], r[3]) for r in rows]
+ 
+diff --git a/tests/test_match_existing.py b/tests/test_match_existing.py
+new file mode 100644
+index 0000000..17fcdd7
+--- /dev/null
++++ b/tests/test_match_existing.py
+@@ -0,0 +1,800 @@
++"""The correlator's ``match_existing`` search, and the claims it takes off the ledger.
++
++Design: proposal 0005 sections 8.2 (the search and claims), 7 (multi-currency sources),
++11.3 (bookmarks) and 18.1 (trade evidence). Lines are admitted from synthetic OFX by
++``autobook propose``, their statuses are set through the store, and the ``existing``
++contract is built by the reader from a synthetic ledger, all in ``tmp_path``.
++
++Only modules that exist without the search are imported at module scope or in a fixture,
++so each case fails in its own body where the search is missing.
++"""
++
++from __future__ import annotations
++
++import dataclasses
++import datetime
++import os
++import sqlite3
++from collections.abc import Callable, Iterator
++from pathlib import Path
++from typing import Any
++
++import pytest
++
++from autobook import cli, staging
++from autobook.book import reader
++from autobook.contracts import ExistingContract, ExistingRequest, ExistingSearch
++from autobook.pipeline import correlator, decide, review_parser
++from tests.fixtures.synthetic import ofx_builder as b
++
++CHECKING = "Assets:Checking"
++SAVINGS = "Assets:Savings"
++FOOD = "Expenses:Food"
++CLEARING = "Assets:Broker:Clearing"
++
++DAY = datetime.date(2026, 3, 10)
++
++# Checking also allows USD, so that only the search tells the two currencies apart.
++HEADER = """\
++option "operating_currency" "EUR"
++2020-01-01 open Assets:Checking EUR,USD
++2020-01-01 open Assets:Savings EUR
++2020-01-01 open Assets:Broker:Clearing
++2020-01-01 open Expenses:Food
++"""
++
++CONFIG = """\
++[ledger]
++main = "ledger.beancount"
++owned = "autobook.beancount"
++
++[[sources]]
++account = ["Assets", "Checking"]
++kind = "bank"
++bankid = "111000"
++acctid = "ACCT-0001"
++accttype = "CHECKING"
++ids = "synthesised"
++currencies = ["EUR"]
++
++[[sources]]
++account = ["Assets", "Savings"]
++kind = "bank"
++bankid = "222000"
++acctid = "ACCT-0002"
++accttype = "SAVINGS"
++ids = "synthesised"
++currencies = ["EUR"]
++"""
++
++BANKS: dict[str, dict[str, Any]] = {
++    CHECKING: {"bankid": "111000", "acctid": "ACCT-0001", "accttype": "CHECKING"},
++    SAVINGS: {"bankid": "222000", "acctid": "ACCT-0002", "accttype": "SAVINGS"},
++}
++
++AMBIGUOUS = "ambiguous match"
++HELD_STATUSES = ("pending", "approved", "unverified", "applied")
++RELEASED_STATUSES = ("skipped", "rejected")
++
++
++def day(offset: int = 0) -> datetime.date:
++    return DAY + datetime.timedelta(days=offset)
++
++
++def entry(
++    *postings: str,
++    on: datetime.date = DAY,
++    autobook_id: str | None = None,
++    narration: str = "synthetic entry",
++) -> str:
++    meta = "" if autobook_id is None else f'  autobook-id: "{autobook_id}"\n'
++    return f'{on} * "{narration}"\n{meta}' + "".join(f"  {p}\n" for p in postings)
++
++
++def spent(
++    cents_text: str = "42.90", *, source: str = CHECKING, currency: str = "EUR", **kw: Any
++) -> str:
++    """A payment of ``cents_text`` out of ``source``."""
++    return entry(
++        f"{source}  -{cents_text} {currency}", f"{FOOD}  {cents_text} {currency}", **kw
++    )
++
++
++@pytest.fixture(autouse=True)
++def descriptor_1_restored() -> Iterator[None]:
++    """``propose`` leaves descriptor 1 on standard error; put it back."""
++    saved = os.dup(1)
++    try:
++        yield
++    finally:
++        os.dup2(saved, 1)
++        os.close(saved)
++
++
++class World:
++    """A ledger, a configuration and a staging store in ``tmp_path``."""
++
++    def __init__(self, root: Path) -> None:
++        self.root = root
++        self.files = 0
++        self.ledger = root / "ledger.beancount"
++        self.ledger.write_text(HEADER, encoding="utf-8")
++        self.config = root / "config.toml"
++        self.config.write_text(CONFIG, encoding="utf-8")
++
++    def write(self, *entries: str) -> None:
++        self.ledger.write_text(HEADER + "".join(entries), encoding="utf-8")
++
++    def sql(self, query: str, *values: Any) -> list[tuple[Any, ...]]:
++        db = sqlite3.connect(self.root / "autobook" / "staging.sqlite3")
++        try:
++            with db:
++                return list(db.execute(query, values))
++        finally:
++            db.close()
++
++    def stage(self, *lines: tuple[datetime.date, str], source: str = CHECKING) -> list[str]:
++        """Admit one statement of ``source`` with these (date, amount) lines; their
++        proposal IDs, in the order given."""
++        self.files += 1
++        txns = [
++            b.Txn(
++                f"T-{self.files}-{n}",
++                f"{on:%Y%m%d}",
++                amount,
++                memo=f"synthetic line {self.files}-{n}",
++            )
++            for n, (on, amount) in enumerate(lines)
++        ]
++        statement = b.Stmt(start="20260301", end="20260331", txns=txns, **BANKS[source])
++        path = self.root / f"statement-{self.files}.ofx"
++        path.write_bytes(b.ofx(statement))
++        assert cli.main(["propose", "--config", str(self.config), str(path)]) == 0
++        staged = self.sql(
++            "SELECT p.proposal_id FROM statement_lines l JOIN proposals p"
++            " ON p.source_account = l.source_account AND p.line_key = l.line_key"
++            " WHERE l.source_account = ? AND p.statement_checksum = l.statement_checksum"
++            " AND l.statement_checksum ="
++            "  (SELECT statement_checksum FROM statement_lines ORDER BY rowid DESC LIMIT 1)"
++            " ORDER BY l.ordinal",
++            source,
++        )
++        assert len(staged) == len(lines)
++        return [row[0] for row in staged]
++
++    def set(self, proposal_id: str, *, disposition: str | None = None, **columns: Any) -> None:
++        """Set a row's decision columns through the store."""
++        store = staging.open_store()
++        try:
++            with store.transaction():
++                held = store.proposals([proposal_id])[proposal_id].columns
++                store.decide_row(proposal_id, dataclasses.replace(held, **columns))
++        finally:
++            store.close()
++        if disposition is not None:  # no method of the store writes it yet
++            self.sql(
++                "UPDATE proposals SET disposition = ? WHERE proposal_id = ?",
++                disposition,
++                proposal_id,
++            )
++
++    def claims(self) -> list[tuple[str, str, str, str]]:
++        store = staging.open_store()
++        try:
++            return store.claims()
++        finally:
++            store.close()
++
++    def records(self, *ids: str) -> list[staging.ProposalRecord]:
++        store = staging.open_store()
++        try:
++            found = store.proposals(ids)
++        finally:
++            store.close()
++        return [found[i] for i in ids]
++
++    def reading(self) -> reader.Reading:
++        accounts = tuple(tuple(name.split(":")) for name in (CHECKING, SAVINGS))
++        reading = reader.read(self.ledger, accounts)
++        assert reading.errors == ()
++        return reading
++
++    def existing(
++        self,
++        records: list[staging.ProposalRecord],
++        *,
++        days: tuple[int, int] = (5, 5),
++        clearing: tuple[str, ...] = (),
++    ) -> ExistingContract:
++        """The ``existing`` contract for the lines' windows, of ``days`` before and after."""
++        before, after = (datetime.timedelta(days=n) for n in days)
++        searches = tuple(
++            ExistingSearch(
++                tuple(r.source_account.split(":")),
++                r.currency,
++                r.amount,
++                r.post_date - before,
++                r.post_date + after,
++            )
++            for r in records
++        )
++        return self.reading().existing(
++            ExistingRequest(
++                searches=searches,
++                screen_windows=(),
++                clearing_accounts=tuple(tuple(name.split(":")) for name in clearing),
++                settlement_accounts=(),
++                known_currencies=("EUR", "USD"),
++                settlement_windows=(),
++            )
++        )
++
++    def search(
++        self,
++        *ids: str,
++        unverified: tuple[str, ...] = (),
++        multi: tuple[str, ...] = (),
++        days: tuple[int, int] = (5, 5),
++        clearing: tuple[str, ...] = (),
++    ) -> dict[str, tuple[str | None, str | None, str | None]]:
++        """``match_existing`` over the rows ``ids``: for each, its disposition, claim key
++        and queue reason."""
++        records = self.records(*ids)
++        existing = self.existing(records, days=days, clearing=clearing)
++        claims = self.claims()
++        lines = [
++            correlator.Line(
++                r.proposal_id,
++                r.source_account,
++                r.post_date,
++                r.amount,
++                r.currency,
++                r.columns.status,
++            )
++            for r in records
++        ]
++        results = correlator.match_existing(
++            lines, existing, claims, set(unverified), set(multi)
++        )
++        return {
++            proposal: (found.disposition, found.claim_key, found.queue_reason)
++            for proposal, found in results.items()
++        }
++
++    def only_key(self, proposal_id: str) -> str:
++        """The claim key of the one candidate the reader finds for the line."""
++        (result,) = self.existing(self.records(proposal_id)).candidates
++        (candidate,) = result.candidates
++        return str(candidate.claim_key)
++
++
++@pytest.fixture
++def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
++    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
++    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
++    monkeypatch.setenv("HOME", str(tmp_path / "home"))
++    return World(tmp_path)
++
++
++def matched(key: str) -> tuple[str, str, None]:
++    return ("match_existing", key, None)
++
++
++def queued(reason: str) -> tuple[str, None, str]:
++    return ("queue", None, reason)
++
++
++NO_MATCH = (None, None, None)
++
++
++# --- cases 1, 1b and 2: one candidate, none, several --------------------------------------
++
++
++@pytest.mark.parametrize("offset", [-5, 0, 5])
++def test_one_hand_written_entry_in_the_window_is_matched_by_its_content_hash(
++    world: World, offset: int
++) -> None:
++    (line,) = world.stage((DAY, "-42.90"))
++    world.write(spent(on=day(offset)))
++    (result,) = world.existing(world.records(line)).candidates
++    (candidate,) = result.candidates
++
++    assert world.search(line) == {line: matched(candidate.content_hash)}
++
++
++@pytest.mark.parametrize("offset", [-6, 6])
++def test_a_line_with_no_candidate_gets_no_match(world: World, offset: int) -> None:
++    (line,) = world.stage((DAY, "-42.90"))
++    # One day outside the window, and the caller asked for a wider one.
++    world.write(spent(on=day(offset)))
++
++    assert world.search(line, days=(8, 8)) == {line: NO_MATCH}
++
++
++def test_two_such_entries_are_an_ambiguous_match(world: World) -> None:
++    (line,) = world.stage((DAY, "-42.90"))
++    world.write(spent(narration="one"), spent(on=day(1), narration="two"))
++
++    assert world.search(line) == {line: queued(AMBIGUOUS)}
++
++
++@pytest.mark.parametrize(("days", "offset"), [((5, 4), 5), ((4, 5), -5)])
++def test_a_contract_that_does_not_cover_a_lines_window_is_refused(
++    world: World, days: tuple[int, int], offset: int
++) -> None:
++    (line,) = world.stage((DAY, "-42.90"))
++    world.write(spent(on=day(offset)))
++    records = world.records(line)
++    narrow = world.existing(records, days=days)
++    (record,) = records
++    asked = correlator.Line(line, CHECKING, DAY, record.amount, "EUR", "pending")
++
++    # Not "no match": the entry five days off was never asked for.
++    with pytest.raises(ValueError, match="window"):
++        correlator.match_existing([asked], narrow, [], set(), set())
++
++
++# --- case 3: the second side of a transfer -------------------------------------------------
++
++
++def _transfer(world: World, status: str) -> tuple[str, str, str, str]:
++    """A's line created a transfer, B has two lines of its amount and A a second one."""
++    created, second_a = world.stage((DAY, "-100.00"), (day(1), "-100.00"))
++    first_b, second_b = world.stage((day(1), "100.00"), (day(2), "100.00"), source=SAVINGS)
++    world.set(created, status=status, disposition="create")
++    world.write(
++        entry(f"{CHECKING}  -100.00 EUR", f"{SAVINGS}  100.00 EUR", autobook_id=created)
++    )
++    return created, second_a, first_b, second_b
++
++
++def test_a_transfers_second_side_matches_the_created_entry_exactly_once(world: World) -> None:
++    created, second_a, first_b, second_b = _transfer(world, "applied")
++
++    # Passed latest first: the search has its own order.
++    assert world.search(second_b, first_b, second_a) == {
++        first_b: matched(created),
++        second_b: NO_MATCH,
++        second_a: NO_MATCH,  # the creator claims the entry for A
++    }
++
++
++def test_a_transfers_second_side_waits_for_an_unverified_first_side(world: World) -> None:
++    created, second_a, first_b, _ = _transfer(world, "unverified")
++
++    assert world.search(first_b, second_a, unverified=(created,)) == {
++        first_b: queued("the entry is claimed by an unverified row"),
++        second_a: NO_MATCH,
++    }
++
++
++# --- case 4: the currency -------------------------------------------------------------------
++
++
++def test_the_same_number_in_another_currency_is_not_a_candidate(world: World) -> None:
++    (line,) = world.stage((DAY, "-42.90"))
++    world.write(spent(currency="USD"))
++
++    assert world.search(line) == {line: NO_MATCH}
++
++
++# --- case 5: another row's claim ------------------------------------------------------------
++
++
++def _claimed(world: World, status: str, *, source: str = CHECKING) -> tuple[str, str]:
++    """A line of checking and, in ``source``, another row that matched its candidate."""
++    if source == CHECKING:
++        line, other = world.stage((DAY, "-42.90"), (day(20), "-42.90"))
++    else:
++        (line,) = world.stage((DAY, "-42.90"))
++        (other,) = world.stage((day(20), "-42.90"), source=source)
++    world.write(spent())
++    key = world.only_key(line)
++    world.set(other, status=status, matched_entry=key, match_source="search")
++    return line, key
++
++
++@pytest.mark.parametrize("status", HELD_STATUSES)
++def test_an_entry_another_row_of_the_account_claims_is_not_a_candidate(
++    world: World, status: str
++) -> None:
++    line, _ = _claimed(world, status)
++
++    assert world.search(line) == {line: NO_MATCH}
++
++
++@pytest.mark.parametrize("status", RELEASED_STATUSES)
++def test_a_skipped_or_rejected_row_claims_nothing(world: World, status: str) -> None:
++    line, key = _claimed(world, status)
++
++    assert world.search(line) == {line: matched(key)}
++
++
++def test_another_accounts_claim_does_not_take_the_entry(world: World) -> None:
++    line, key = _claimed(world, "pending", source=SAVINGS)
++
++    assert world.search(line) == {line: matched(key)}
++
++
++def test_a_claim_in_another_currency_does_not_take_the_entry(world: World) -> None:
++    line, key = _claimed(world, "pending")
++    world.sql("UPDATE proposals SET currency = 'USD' WHERE proposal_id != ?", line)
++
++    assert world.search(line) == {line: matched(key)}
++
++
++@pytest.mark.parametrize("status", HELD_STATUSES)
++def test_a_row_never_excludes_or_holds_its_own_candidate(world: World, status: str) -> None:
++    (line,) = world.stage((DAY, "-42.90"))
++    world.write(spent())
++    key = world.only_key(line)
++    world.set(line, status=status, matched_entry=key, match_source="search")
++    unverified = (line,) if status == "unverified" else ()
++
++    assert world.search(line, unverified=unverified) == {line: matched(key)}
++
++
++def test_an_unverified_creator_finds_the_entry_it_wrote(world: World) -> None:
++    (line,) = world.stage((DAY, "-42.90"))
++    world.set(line, status="unverified", disposition="create")
++    world.write(spent(autobook_id=line))
++    assert world.claims() == [(CHECKING, "EUR", line, line)]
++
++    assert world.search(line, unverified=(line,)) == {line: matched(line)}
++
++
++def test_an_identical_copy_of_a_claimed_entry_is_ambiguous_not_absent(world: World) -> None:
++    line, _ = _claimed(world, "pending")
++    # Two entries no field tells apart share one identity, and one row claims it.
++    world.write(spent(), spent())
++
++    assert world.search(line) == {line: queued(AMBIGUOUS)}
++
++
++def test_an_entry_matched_by_its_hash_stays_claimed_once_it_has_an_id(world: World) -> None:
++    line, key = _claimed(world, "pending")
++    gained = staging.new_proposal_id()
++    world.write(spent(autobook_id=gained))
++    assert world.only_key(line) == gained != key
++
++    assert world.search(line) == {line: NO_MATCH}
++
++
++def test_a_row_with_two_claims_on_one_entry_is_counted_once(world: World) -> None:
++    first, line, holder = world.stage((DAY, "-42.90"), (day(5), "-42.90"), (day(12), "-42.90"))
++    # `line` can see both entries, the other two rows only the one they match.
++    world.write(spent(on=day(1)), spent(on=day(9), narration="twice"))
++    world.set(
++        first, status="pending", matched_entry=world.only_key(first), match_source="search"
++    )
++    world.set(
++        holder, status="pending", matched_entry=world.only_key(holder), match_source="search"
++    )
++    # The first entry gains an ID and moves nowhere, so `first` matches it by that ID and
++    # then holds it twice. The other one is written a second time, beside a free one.
++    gained = staging.new_proposal_id()
++    world.write(
++        spent(on=day(1), autobook_id=gained),
++        spent(on=day(9), narration="twice"),
++        spent(on=day(9), narration="twice"),
++        spent(on=day(8), narration="free"),
++    )
++
++    assert world.search(line) == {line: queued(AMBIGUOUS)}
++    assert world.search(first, line) == {first: matched(gained), line: queued(AMBIGUOUS)}
++
++
++def test_a_row_with_two_claims_on_one_entry_takes_no_identical_one(world: World) -> None:
++    first, line = world.stage((DAY, "-42.90"), (day(1), "-42.90"))
++    world.write(spent())
++    world.set(
++        first, status="pending", matched_entry=world.only_key(first), match_source="search"
++    )
++    # The entry gains an ID, and `line` holds another that differs from it only in its ID.
++    gained, own = staging.new_proposal_id(), staging.new_proposal_id()
++    world.set(line, status="pending", matched_entry=own, match_source="search")
++    world.write(spent(autobook_id=gained), spent(autobook_id=own))
++
++    assert world.search(first, line) == {first: matched(gained), line: matched(own)}
++
++
++def test_a_second_claim_on_one_entry_does_not_hide_a_copy_of_another(world: World) -> None:
++    line, *others = world.stage(
++        (DAY, "-42.90"), (day(18), "-42.90"), (day(19), "-42.90"), (day(20), "-42.90")
++    )
++    one, two = spent(narration="one"), spent(narration="two")
++    keys = []
++    for written in (one, two):
++        world.write(written)
++        keys.append(world.only_key(line))
++    # Two rows on "one", one row on "two", which is written twice.
++    for other, key in zip(others, (keys[0], keys[0], keys[1]), strict=True):
++        world.set(other, status="pending", matched_entry=key, match_source="search")
++    world.write(one, two, two)
++
++    assert world.search(line) == {line: queued(AMBIGUOUS)}
++
++
++# --- case 6: two lines of one call ----------------------------------------------------------
++
++
++def test_the_earlier_post_date_wins_whatever_the_proposal_ids(world: World) -> None:
++    # The later-dated line comes first in the statement, so the two orders disagree.
++    later, earlier = world.stage((day(1), "-42.90"), (DAY, "-42.90"))
++    assert later < earlier
++    world.write(spent())
++    key = world.only_key(earlier)
++
++    for order in ((earlier, later), (later, earlier)):
++        assert world.search(*order) == {earlier: matched(key), later: NO_MATCH}
++
++
++def test_on_one_post_date_the_lower_proposal_id_wins(world: World) -> None:
++    lower, higher = sorted(world.stage((DAY, "-42.90"), (DAY, "-42.90")))
++    world.write(spent())
++    key = world.only_key(lower)
++
++    for order in ((lower, higher), (higher, lower)):
++        assert world.search(*order) == {lower: matched(key), higher: NO_MATCH}
++
++
++@pytest.mark.parametrize("status", RELEASED_STATUSES)
++def test_a_skipped_or_rejected_line_takes_nothing_from_a_later_one(
++    world: World, status: str
++) -> None:
++    first, second = world.stage((DAY, "-42.90"), (day(1), "-42.90"))
++    world.write(spent())
++    key = world.only_key(first)
++    world.set(first, status=status)
++
++    assert world.search(first, second)[second] == matched(key)
++
++
++# --- case 7: the fail-closed holds ----------------------------------------------------------
++
++
++def test_an_autobook_id_two_entries_carry_holds_the_match(world: World) -> None:
++    (line,) = world.stage((DAY, "-42.90"))
++    copied = staging.new_proposal_id()
++    # The second carries the ID far from the line: only `ids` counts it.
++    world.write(spent(autobook_id=copied), spent("7.00", on=day(19), autobook_id=copied))
++
++    assert world.search(line) == {
++        line: queued("the entry's autobook-id is on more than one entry")
++    }
++
++
++@pytest.mark.parametrize(
++    ("original", "copy_on"),
++    [
++        pytest.param(spent, 6, id="the original is outside the window"),
++        pytest.param(
++            lambda **kw: spent("10.00", **kw), 1, id="the original has another amount"
++        ),
++        pytest.param(spent, 1, id="both are candidates"),
++    ],
++)
++def test_a_copied_entry_does_not_hide_behind_the_originals_claim(
++    world: World, original: Callable[..., str], copy_on: int
++) -> None:
++    creator, line = world.stage((DAY, "-42.90"), (day(copy_on), "-42.90"))
++    world.set(creator, status="applied", disposition="create")
++    world.write(original(autobook_id=creator), spent(on=day(copy_on), autobook_id=creator))
++    assert world.claims() == [(CHECKING, "EUR", creator, creator)]
++
++    # Not "no match": the copy may well be this line, booked by hand.
++    assert world.search(line) == {
++        line: queued("the entry's autobook-id is on more than one entry")
++    }
++
++
++def test_an_entry_an_unverified_row_of_any_account_claims_holds_the_match(
++    world: World,
++) -> None:
++    line, key = _claimed(world, "unverified", source=SAVINGS)
++    ((other,),) = world.sql("SELECT proposal_id FROM proposals WHERE status = 'unverified'")
++
++    assert world.search(line, unverified=(other,)) == {
++        line: queued("the entry is claimed by an unverified row")
++    }
++    assert world.search(line) == {line: matched(key)}
++
++
++def test_the_hold_of_an_unverified_row_outlasts_a_new_id_on_its_entry(world: World) -> None:
++    line, _ = _claimed(world, "unverified", source=SAVINGS)
++    ((other,),) = world.sql("SELECT proposal_id FROM proposals WHERE status = 'unverified'")
++    world.write(spent(autobook_id=staging.new_proposal_id()))
++
++    assert world.search(line, unverified=(other,)) == {
++        line: queued("the entry is claimed by an unverified row")
++    }
++
++
++def test_an_entry_that_moves_two_currencies_is_not_matched_automatically(
++    world: World,
++) -> None:
++    (line,) = world.stage((DAY, "-42.90"))
++    world.write(
++        entry(f"{CHECKING}  -42.90 EUR", f"{FOOD}  46.00 USD @@ 42.90 EUR"),
++    )
++
++    assert world.search(line) == {line: queued("the entry moves more than one currency")}
++
++
++def test_a_currency_the_entry_nets_to_zero_is_not_moved(world: World) -> None:
++    (line,) = world.stage((DAY, "-42.90"))
++    world.write(
++        entry(
++            f"{CHECKING}  -42.90 EUR",
++            f"{FOOD}  42.90 EUR",
++            f"{FOOD}  5.00 USD",
++            f"{FOOD}  -5.00 USD",
++        )
++    )
++
++    assert world.search(line) == {line: matched(world.only_key(line))}
++
++
++def test_trade_evidence_is_not_matched_automatically(world: World) -> None:
++    (line,) = world.stage((DAY, "-42.90"))
++    world.write(entry(f"{CHECKING}  -42.90 EUR", f"{CLEARING}  42.90 EUR"))
++
++    assert world.search(line, clearing=(CLEARING,)) == {
++        line: queued("the entry is trade evidence")
++    }
++    assert world.search(line)[line][0] == "match_existing"
++
++
++def test_a_multi_currency_source_is_not_matched_automatically(world: World) -> None:
++    (line,) = world.stage((DAY, "-42.90"))
++    world.write(spent())
++
++    assert world.search(line, multi=(CHECKING,)) == {
++        line: queued("the source account has more than one currency")
++    }
++    assert world.search(line, multi=(SAVINGS,))[line][0] == "match_existing"
++
++
++# --- case 8: the claim lookup ---------------------------------------------------------------
++
++
++def _refuses_a_second_claim(world: World, holder: str, taker: str, key: str) -> None:
++    """``decide``'s record step refuses ``taker`` the entry ``holder`` claims."""
++    review_id = staging.new_ulid()
++    store = staging.open_store()
++    try:
++        with store.transaction():
++            shown = {
++                holder: {"row_id": "r1", "revision": 0},
++                taker: {"row_id": "r2", "revision": 0},
++            }
++            store.record_review(review_id, shown, {}, {})
++        taking = review_parser.Decision(
++            taker, "match", match=review_parser.MatchChoice(None, key, "0" * 64)
++        )
++        with store.transaction():
++            facts = decide.load_facts(store, review_id, world.reading().coa())
++            with pytest.raises(review_parser.ReviewFileError, match="already claims"):
++                decide.record(store, facts, [taking])
++    finally:
++        store.close()
++
++
++@pytest.mark.parametrize(
++    ("status", "disposition"),
++    [
++        ("applied", "create"),
++        ("unverified", "create"),
++        ("applied", "create_split"),
++        ("unverified", "create_split"),
++    ],
++)
++def test_the_claims_include_the_entry_a_row_created(
++    world: World, status: str, disposition: str
++) -> None:
++    creator, second = world.stage((DAY, "-42.90"), (day(1), "-42.90"))
++    world.set(creator, status=status, disposition=disposition)
++
++    assert world.claims() == [(CHECKING, "EUR", creator, creator)]
++    _refuses_a_second_claim(world, creator, second, creator)
++
++
++@pytest.mark.parametrize("disposition", ["queue", "match_existing"])
++@pytest.mark.parametrize(
++    "saved",
++    [
++        {"approved_account": FOOD},
++        {"approved_splits": staging.dump_splits([(("Expenses", "Food"), 4290)])},
++    ],
++    ids=["account", "splits"],
++)
++def test_a_row_the_user_made_a_create_claims_its_entry_too(
++    world: World, disposition: str, saved: dict[str, str]
++) -> None:
++    # `decide` saves the destination and leaves the disposition as it was.
++    creator, second = world.stage((DAY, "-42.90"), (day(1), "-42.90"))
++    world.set(creator, status="applied", disposition=disposition, **saved)
++
++    assert world.claims() == [(CHECKING, "EUR", creator, creator)]
++    _refuses_a_second_claim(world, creator, second, creator)
++
++
++def test_a_create_that_wrote_nothing_yet_claims_nothing(world: World) -> None:
++    ids = world.stage(*((day(n), "-42.90") for n in range(4)))
++    for proposal, status in zip(
++        ids, ("pending", "approved", "skipped", "rejected"), strict=True
++    ):
++        world.set(proposal, status=status, disposition="create", approved_account=FOOD)
++
++    assert world.claims() == []
++
++
++def test_a_matched_rows_claim_is_what_it_was(world: World) -> None:
++    statuses = (*HELD_STATUSES, *RELEASED_STATUSES)
++    ids = world.stage(*((day(n), "-42.90") for n in range(len(statuses) + 1)))
++    taker = ids.pop()
++    keys = {proposal: f"{n}" * 64 for n, proposal in enumerate(ids, 1)}
++    for proposal, status in zip(ids, statuses, strict=True):
++        # A create disposition and a saved destination must not add a second claim.
++        world.set(
++            proposal,
++            status=status,
++            disposition="create",
++            matched_entry=keys[proposal],
++            match_source="search",
++            approved_account=FOOD,
++        )
++
++    claims = world.claims()
++
++    assert sorted(claims) == sorted(
++        (CHECKING, "EUR", keys[proposal], proposal)
++        for proposal, status in zip(ids, statuses, strict=True)
++        if status in HELD_STATUSES
++    )
++    assert len({claim[3] for claim in claims}) == len(claims)
++    applied = ids[statuses.index("applied")]
++    _refuses_a_second_claim(world, applied, taker, keys[applied])
++
++
++# --- case 10: the bookmark ------------------------------------------------------------------
++
++
++def bookmark(through: datetime.date, currency: str = "EUR", *, account: str = CHECKING) -> str:
++    return (
++        f'{through} custom "autobook-reconciled" {account} 100.00 {currency}\n'
++        f"  autobook-ledger-balance: 100.00 {currency}\n"
++        f'  autobook-statement: "{"1" * 64}"\n'
++    )
++
++
++@pytest.mark.parametrize(("offset", "candidate"), [(-1, False), (0, False), (1, True)])
++def test_an_entry_on_or_before_the_bookmark_is_not_a_candidate(
++    world: World, offset: int, candidate: bool
++) -> None:
++    (line,) = world.stage((DAY, "-42.90"))
++    world.write(spent(on=day(offset)), bookmark(DAY))
++    existing = world.existing(world.records(line))
++    assert [mark.through_date for mark in existing.bookmarks] == [DAY]
++    (found,) = existing.candidates[0].candidates
++
++    expected = matched(found.claim_key) if candidate else NO_MATCH
++    assert world.search(line) == {line: expected}
++
++
++def test_a_bookmark_in_another_currency_filters_nothing(world: World) -> None:
++    (line,) = world.stage((DAY, "-42.90"))
++    world.write(spent(), bookmark(day(10), "USD"))
++    existing = world.existing(world.records(line))
++    assert [mark.currency for mark in existing.bookmarks] == ["USD"]
++
++    assert world.search(line) == {line: matched(world.only_key(line))}
++
++
++def test_another_accounts_bookmark_filters_nothing(world: World) -> None:
++    (line,) = world.stage((DAY, "-42.90"))
++    world.write(spent(), bookmark(day(10), account=SAVINGS))
++    existing = world.existing(world.records(line))
++    assert [mark.account for mark in existing.bookmarks] == [("Assets", "Savings")]
++
++    assert world.search(line) == {line: matched(world.only_key(line))}
+diff --git a/tests/test_skeleton.py b/tests/test_skeleton.py
+index db22843..7eebd04 100644
+--- a/tests/test_skeleton.py
++++ b/tests/test_skeleton.py
+@@ -24,6 +24,7 @@ IMPLEMENTED = {
+     "autobook.pipeline.admission",
+     "autobook.pipeline.bill_matcher",
+     "autobook.pipeline.classifier",
++    "autobook.pipeline.correlator",
+     "autobook.pipeline.decide",
+     "autobook.pipeline.handback",
+     "autobook.pipeline.mining",

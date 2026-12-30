@@ -1,0 +1,17 @@
+docs(entry-format): specify the bytes Autobook writes to the ledger
+
+Autobook will write entries into a plain-text ledger that the user,
+Beancount and Fava also read, and undo has to remove exactly what was
+written. Proposal 0005 shows an example entry and leaves the exact bytes to a
+specification, which did not exist.
+
+Add it as a v1 draft. It fixes the owned file's header and store line, how an
+entry is laid out and its texts escaped, which bytes belong to an entry and
+which are appended with it, and gives conformance vectors for them. Which
+text becomes payee or narration (#106) and whether there is one owned file
+or one per year (#107) stay open. How undo treats an entry the user has
+edited is left to #39.
+
+Documentation only; no code writes these bytes yet.
+
+Fixes #300

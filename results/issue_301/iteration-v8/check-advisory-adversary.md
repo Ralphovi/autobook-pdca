@@ -1,0 +1,23 @@
+# Adversarial review: apply-in / apply-out specification (iteration 8)
+
+One substantive gap found in this round's `moved_accounts` fix, and one low conformance nit. The rest of the attempts to refute the patch failed.
+
+## Findings
+
+- NEEDS-HUMAN [impl] — **Medium. For an `unverified` create, the evidence of what its entry booked is read from columns that 0005 lets change, so W23's hold can miss a transfer.** `docs/design/specs/apply-in/v1.md:295` takes `other_rows.postings` from `approved_account`/`approved_splits` "where the row has one, else" the proposed ones, and `:296` derives a create's `moved_accounts` from those postings. Only a match gets kept evidence. But an `unverified` create can lose its approval while its entry stays: `docs/design/proposals/draft/0005-beancount-ledger.md:3494` ("keeps its entry, but its old approval is invalidated"), and also under `resolve` (`:2371`). In the code, "no approval" clears both columns (`src/autobook/pipeline/decide.py:371`). The fallback is then what the engine proposed, not what was booked.
+  - Failing case: Checking line of 10 July, -200.00, proposed as `Expenses:Household`. The user typed `Savings`, and that transfer was written. The batch was interrupted and the row is `unverified`. Its approval is then invalidated, so `moved_accounts` is Checking and Household, without Savings. The user removes the `autobook-id` and moves the entry to 17 July. Savings' line of 11 July, +198.00, was approved as income.
+  - No part of *A lost entry* (`v1.md:773-805`) holds that row. It does not move Checking, `moved_accounts` does not name Savings, the exact amounts differ, and the entry as it now stands is outside the window. The transfer is booked a second time, as income. With Savings in `moved_accounts`, the second counterpart case (`:803`) would queue it.
+  - Fix: source both fields, for a create too, from the postings as step 4 rendered them, kept by `autobook resolve`, as `claims.hash` already is (`:451`). Add them to the #302 evidence list, which today asks only for a created entry's fingerprint (`:4988`).
+
+- NEEDS-HUMAN [impl] — **Low. The second `apply-in` of C15 has a value that its stated source does not give.** The July statement has `from` `2026-07-01` in the first run (`docs/design/specs/apply-in/v1.md:3463`) and `2026-07-16` in the next (`:3591`). The field's source is only `statements.coverage_start` (`:362`). The code sets that column at admission (`src/autobook/pipeline/admission.py:842`), and neither R4 nor R12 (`:1173`) says that it moves when an earlier statement completes. The new MUST at `:344` covers `line_keys` only. I found no check whose result changes, but a command built from the tables would not produce this conformance document. Say in the `range` table that `from` is never before the day after the bookmark, or keep `2026-07-01` in the example.
+
+## Attempted and not refuted
+
+- **Gate evidence.** The red `C4-ci` is a false broken link (`docs/design/specs/README.md:22`). With both files in a scratch git index, `docs_links.py` reports 230 links and 0 broken. `lint_docs.py` and `typos` pass on the tree too. In the frozen log every other session passed, with 3289 tests. I did not re-run the full `nox -s gate`. `C4-verify` is unverifiable for a docs-only patch, as the brief expects.
+- **Examples (criterion 6).** My own script read the field tables and checked every JSON document in *Conformance* for missing or extra keys, types, nulls and closed values: no error. It also found no error in these relations: every key in `line_keys` has an object in `lines`; rows, lines and claims agree; a matched row's `applied_hash` equals its match hash; the arrays are in the stated order; bookmarks agree with the stated balances. I checked the sums of C15, C18 and C19 by hand.
+- **Quotes and anchors (criterion 3).** Every quote in the check table is in the 0005 section it links, and every 0005 anchor resolves.
+- **Fix 1, `line_keys` (`docs/design/specs/apply-in/v1.md:340`).** I looked for a line that is not applied and still drops out, so that a statement completes without it. There is none: a balance is struck out while any line of the account and currency up to its date is outstanding (`:974`), so only applied lines leave staging.
+- **Fix 2, `moved_accounts` for a match.** The rule agrees with the reader's (`src/autobook/book/reader.py:1071`), and the sub-cent case in C16 is held as the text says. The gap above concerns creates only.
+- **Fix 3, the same-amount rule (`:783-795`).** I tried to make it hold entries that this batch wrote, which would roll the batch back in step 6. R5 makes those the account's own or another account's, never nobody's, so they are not caught. C17's copy case is held.
+
+<!-- pdca:leaf-complete -->

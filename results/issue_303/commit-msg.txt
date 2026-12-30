@@ -1,0 +1,21 @@
+fix(review-file): drop the `x` reject mark for bank lines
+
+A statement completes only when every line of it is in the ledger, so a
+line marked `x` kept its statement open unless you booked it by hand and
+Autobook found that entry, which is what `s` is for.
+
+`decide` now refuses a review file with `x` on a bank line (exit 5, nothing
+recorded): leave `?`, or mark `s` where the row takes it. `review-file` no
+longer offers or mentions the mark. `x` in a rule candidate file works as
+before.
+
+The staging store moves to schema version 7. When it is upgraded, rows that
+an earlier `x` left rejected become skipped, once, and the next `propose`
+returns them to the review.
+
+The specifications follow. The evidence-only review of rejected rows is
+withdrawn, so an unrelated entry of the same amount can keep a closing
+balance deferred until the ledger is changed. Only the planned `autobook
+resolve --reject`, which is not built yet, rejects a bank line.
+
+Fixes #303

@@ -1,0 +1,1055 @@
+diff --git a/.oss-scanner/threat_model.md b/.oss-scanner/threat_model.md
+index bb0be94..b5eeca0 100644
+--- a/.oss-scanner/threat_model.md
++++ b/.oss-scanner/threat_model.md
+@@ -85,8 +85,8 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+     (`statement_source`) and `admission`, which `autobook propose` runs (*Statement
+     admission*, below). Nothing runs the normaliser on admitted lines yet.
+   - `disposition`, `batch_gate` and `model_adapter` under `pipeline/` are stubs. Of
+-    `correlator`, the `match_existing` search and the transfer pairing are built
+-    (*Correlation pass*, below).
++    `correlator`, the `match_existing` search, the transfer pairing and the screen of
++    creates against booked entries are built (*Correlation pass*, below).
+ - **paperless-ngx client** (`pipeline/paperless`, built; its one caller is the linkage
+   backtest, below): reads
+   bill metadata, document history and a count of visible documents from the user's
+@@ -363,9 +363,10 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+   the user's own accounts so each transfer is booked once: a source-account
+   `match_existing` search runs before classification, and an unmatched second side queues
+   as "pending transfer".
+-  - Built: the search (`match_existing`) and the transfer pairing (`correlate_transfers`),
+-    neither of which anything calls yet. The search writes nothing. Its
+-    claims are the staging store's, those of created entries included, and those of the
++  - Built: the search (`match_existing`), the transfer pairing (`correlate_transfers`)
++    and the amount-independent screen of creates against booked entries
++    (`screen_creates`), none of which anything calls yet (#232). The search writes
++    nothing. Its claims are the staging store's, those of created entries included, and those of the
+     matches it has just made, whatever the row's status, so two lines of one account and
+     currency never get the same entry. It applies the account's bookmark itself: an entry
+     dated on or before it is a candidate only if the bookmark lists it as in transit, by
+@@ -396,14 +397,37 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+     account no longer mapped, is never kept, and its counterpart is queued. A kept row
+     reserves one line in each other account of the user's that it posts into, and a line
+     that matches is queued as "pending transfer". A queue reason is fixed text.
+-  - Designed only: the amount-independent screen of a line against booked entries (§7,
+-    #298), which at apply also covers what the batch's other rows would write (§18.1), and
+-    apply's second check (§10.3 step 3, #38). Until then a transfer whose first side was
+-    booked with another amount is not caught. Neither are two staged sides, unless each is
+-    proposed into the other's account or the postings of one there add up to the other's
+-    amount: both stay create-eligible. A queued row reserves nothing, so a second side
+-    proposed elsewhere also stays create-eligible while its first side is queued as
+-    "ambiguous transfer" or "transfer amounts disagree".
++  - Limits of the pairing: two staged sides are not caught unless each is proposed into
++    the other's account or the postings of one there add up to the other's amount: both
++    stay create-eligible. A queued row reserves nothing, so a second side proposed
++    elsewhere also stays create-eligible while its first side is queued as "ambiguous
++    transfer" or "transfer amounts disagree".
++  - The screen (§7, *A booked side whose amount differs*) takes the rows the pairing leaves
++    create-eligible and writes nothing. It looks in the row's source account and in each
++    other asset or liability account the row posts into, unimported ones included, for
++    entries with an `autobook-id` that move the account the same way, in the same currency,
++    within ±5 days, at any amount. One found queues the row. It leaves out only an entry
++    created from a line of the searched account itself, and one that a validated claim of
++    that account and currency accounts for: an `applied` row's claim on the entry's current
++    fingerprint, while no other entry carries its ID. An ID that staging does not hold
++    counts as another account's, so it queues the row. An entry that an `unverified` row
++    claims queues it with the hard hold, marked in the result, a validated claim beside it
++    or not. A window the ledger contract does not answer is an error, not an empty result.
++    A queue reason is fixed text. A result holds the windows searched (account, currency,
++    sign and dates) and each entry's ID, fingerprint, count and hold mark; no memo, name or
++    amount.
++  - Limits of the screen, which count once something acts on a result. It sees an entry
++    only in the window and by its `autobook-id`: an edit that moves the entry out of the
++    window, or takes its ID away, releases the finding and its hard hold (#302, #38). The
++    entry of an account's own line is no finding in that account, by design, not even
++    while its row is `unverified`. So where one side of a transfer was booked as something
++    else (as income, say), the screen does not find it for the other side.
++    It does not read the account's bookmark, so an entry that is already reconciled still
++    queues a row. Nothing writes the fingerprint a validated claim needs yet (#38), so until
++    then no claim hides an entry. The mark of a hard hold refuses nothing by itself:
++    refusing the approval is not built (#299, #38).
++  - Designed only: apply's second check (§10.3 step 3, #38), which runs the screen again
++    and there also covers what the batch's other rows would write (§18.1).
+ - **Bill matcher** (`pipeline/bill_matcher`, built; its one caller is the linkage
+   backtest, below, which writes no link): links a bank
+   row to a paperless bill only on an exact amount in cents, a date window and a
+diff --git a/docs/design/architecture/05-building-block-view.md b/docs/design/architecture/05-building-block-view.md
+index 34b91d5..5fe19ad 100644
+--- a/docs/design/architecture/05-building-block-view.md
++++ b/docs/design/architecture/05-building-block-view.md
+@@ -838,8 +838,9 @@ created rows in one batch that are the same transfer. Without it every transfer
+ is booked twice.
+ 
+ Built so far: the `match_existing` search (`correlator.match_existing`, proposal
+-0005 §8.2) and the transfer pairing pass (`correlator.correlate_transfers`, §7,
+-below). Nothing calls either yet. The search writes nothing. Per line it returns
++0005 §8.2), the transfer pairing pass (`correlator.correlate_transfers`, §7,
++below) and the screen of creates against booked entries (`correlator.screen_creates`,
++§7, below). Nothing calls any of them yet. The search writes nothing. Per line it returns
+ `match_existing` with the entry's claim key, `queue` with a reason, or no match,
+ which leaves the line to classification.
+ 
+@@ -923,9 +924,20 @@ reason, or does not decide it:
+ A `match_existing` row is never paired or queued. Two staged sides of one transfer
+ are caught only if each is proposed into the other's account, or if a kept row's
+ postings there add up to the other's amount. Otherwise both can stay create-eligible,
+-or the second side alone where the first is queued. The amount-independent screen
+-against booked entries (proposal 0005 §7, *A booked side whose amount differs*) is not
+-built (#298).
++or the second side alone where the first is queued.
++
++The amount-independent screen (proposal 0005 §7, *A booked side whose amount differs*)
++then takes every row the pairing left create-eligible and writes nothing. It looks, in
++the row's source account and in each other account of the user's that the row posts into,
++for entries Autobook created from another account's line that move it the same way, in the
++same currency, within ±5 days, at any amount. An entry whose `autobook-id` names no
++row in staging counts too, as its origin is unknown. Until #217 settles it, that includes
++the account's own entries whose rows left staging with a completed statement. Only a
++validated claim of that account and currency hides an entry (§8.2). One found queues the
++row ("transfer amounts disagree"), or, where an `unverified` row claims it, with that hard
++hold, which the result marks. Every screened row carries what was found per account,
++nothing included. The pairing's decisions and reservations stay as they are. Refusing an
++approval over a held entry is not built (#299, #38).
+ 
+ A **payment provider** (a wallet that pays merchants and is funded from a bank
+ account) is configured per provider, with the memo pattern that marks a bank line
+diff --git a/docs/design/architecture/09-build-order-and-roadmap.md b/docs/design/architecture/09-build-order-and-roadmap.md
+index 09c4288..2faa0ca 100644
+--- a/docs/design/architecture/09-build-order-and-roadmap.md
++++ b/docs/design/architecture/09-build-order-and-roadmap.md
+@@ -46,7 +46,7 @@ are the contracts between the ledger package and the rest (section 5.1).
+ | 4 | D0 + D2 | Paperless spikes for bills, then the linkage backtest | **The second premise**: linked bills resolve a meaningful share of the residual. Read-only. **Decision point** for D3 and D4; **proposal 0002 is accepted or revised on this report.** | done. Built, with tests on synthetic data: the read-only paperless client, the bill matcher and the linkage report (`python -m autobook.pipeline.trial linkage`), whose residual is the kNN's abstentions, not yet the full cascade's. The D0 checks and the report on real data are recorded in [proposal 0002, *D2 result*](../proposals/draft/0002-document-driven-booking-via-paperless.md#d2-result) (#182): 163 of the 13,438 rows the kNN abstains on gain a linked bill (1.2 %; 3.2 % from 2024, where bills are densest), a share bounded by how many payments in a private book have a bill. The share is small, so proposal 0002 is revised on it: **Decision: keep D3; defer D4** until there is meaningful demand for document-keyed rules. Accepting proposal 0002 is a separate step |
+ | 5 | 3 | OFX input, admission, staging, dedup | Statements become staged lines with stable keys; a bad statement is rejected whole | built, with tests on synthetic statements: the OFX parser and admission with the full balance chain (#30: #160, #161), and the staging store with dedup and the overlap rule (#31), run as `autobook propose`. Not yet built: the check of an account's first statement against the ledger's balance (proposal 0005 §5), so a first statement that disagrees with the ledger is not rejected for it; completing a statement, and admission against the bookmark that completion leaves in the ledger. The last two come with the writer (#274). Open follow-up: #173 (a changed memo format can be refused with the wrong reason) |
+ | 6 | 6 + R2 | Review file with its strict parser; rules file, rule engine and the candidate file for accepting mined rules. S1 waits for step 4 (order 7) | **The loop closes here**: real statements in, accepted rules first, proposals shown, decisions recorded. Until the writer exists, `autobook decide` records the saved review file's decisions to staging and nothing is written, so shadow mode is the default state | partly built. Built, with tests on synthetic data: the renderer and `autobook review-file` (#32); the strict parser and `autobook decide`, which refuses a file that is not private and records its decisions to staging (#33: #194, #195); the rules file, its engine and the precedence order (#42); and R2: `autobook trial mine` with the candidate file, `autobook rules accept`, and the count `decide` keeps of the corrections to rows a rule proposed, from which `trial mine` offers a corrected mined rule again (#179). Not yet built: `propose` does not run the rules and writes no classification to staging, so every row is shown as `?` without an account, and a corrected mined rule's loss of its `auto` does not take effect yet (#232). The review-file specification is still a draft (#126, made stable by #197) |
+-| 7 | 4 | Correlation pass: transfers within and across batches, `match_existing`. S1: broker settlement lines to the clearing account (proposal 0005 §18.1) | No transfer booked twice, within a batch or across batches | partly built. Built, with tests on synthetic data: the `match_existing` search and its claims (#36), and the transfer pairing pass with its `transfers_pending` reservations (#297). Not yet built: the amount-independent screen against booked entries (#298), running any of it from `propose` (#232), and S1 (#127) |
++| 7 | 4 | Correlation pass: transfers within and across batches, `match_existing`. S1: broker settlement lines to the clearing account (proposal 0005 §18.1) | No transfer booked twice, within a batch or across batches | partly built. Built, with tests on synthetic data: the `match_existing` search and its claims (#36), the transfer pairing pass with its `transfers_pending` reservations (#297), and the amount-independent screen of creates against booked entries (#298). Not yet built: running any of it from `propose` (#232), and S1 (#127) |
+ | 8 | 5 | Ledger writer: `init`, apply, read-back, assertions, undo; the entry-format, `apply-in` and recovery specifications | Writes are exact, whole or nothing, confirmed by read-back, idempotent and reversible | planned |
+ | 9 | D3 | Bill linking; `autobook-doc` on created entries | Links are right and change nothing else; on a match nothing is written and the link is in staging only; order-independent matching | planned |
+ | 10 | S2 | Its own proposal first, bound by proposal 0005 §18; then investment statements: OFX `INVSTMTRS` input and admission, the `positions` contract, purchases and sales at cost, lots named through the ledger's booking, the positions assertion | Units are booked exactly, lots are reduced as the ledger's booking method reduces them, and a wrong investment statement is rejected whole | planned ([ADR-0006](../adr/0006-securities-and-foreign-currency-in-scope.md) is Proposed) |
+diff --git a/src/autobook/pipeline/correlator.py b/src/autobook/pipeline/correlator.py
+index 86a8e58..b651da8 100644
+--- a/src/autobook/pipeline/correlator.py
++++ b/src/autobook/pipeline/correlator.py
+@@ -4,10 +4,11 @@ Design: `docs/design/architecture/05-building-block-view.md` and proposal 0005
+ sections 7 (transfers and multi-currency sources), 8.2 (the search) and 11.3 (bookmarks).
+ 
+ What is built: the ``match_existing`` search (:func:`match_existing`), which tells for
+-each staged line whether the ledger already holds it and writes nothing; and the pairing
++each staged line whether the ledger already holds it and writes nothing; the pairing
+ of the transfers that have neither side booked (:func:`correlate_transfers`), whose one
+-write is staging's ``transfers_pending``. Nothing calls either yet. The
+-amount-independent screen against booked entries is not built (#298).
++write is staging's ``transfers_pending``; and the amount-independent screen of the creates
++against the entries Autobook has booked (:func:`screen_creates`, with the windows it needs
++from :func:`screen_windows`), which writes nothing. Nothing calls any of them yet.
+ 
+ Pipeline module: must never import `beancount`.
+ """
+@@ -15,21 +16,32 @@ Pipeline module: must never import `beancount`.
+ from __future__ import annotations
+ 
+ import datetime
+-from collections.abc import Collection, Iterable, Mapping, Sequence
++from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+ from dataclasses import dataclass
+ from decimal import Decimal
+ from typing import Final, Literal
+ 
+-from autobook.contracts import Bookmark, Candidate, ExistingContract
++from autobook.contracts import (
++    Bookmark,
++    Candidate,
++    ExistingContract,
++    Occurrence,
++    ScreenWindow,
++)
+ from autobook.staging import Reservation, Store
+ 
+ __all__ = [
+     "Line",
+     "MatchResult",
+     "PairResult",
++    "ScreenFinding",
++    "ScreenedAccount",
++    "ScreenedRow",
+     "TransferRow",
+     "correlate_transfers",
+     "match_existing",
++    "screen_creates",
++    "screen_windows",
+ ]
+ 
+ _WINDOW: Final = datetime.timedelta(days=5)  # either side of a line's post date
+@@ -456,3 +468,152 @@ def _settle(waiting: set[str], expects: Mapping[str, set[str]]) -> set[str]:
+         kept |= free
+         waiting = waiting.difference(free, *(expects[pid] for pid in free))
+     return kept
++
++
++@dataclass(frozen=True)
++class ScreenFinding:
++    """An entry that may be the first side of a transfer. ``held``: an ``unverified`` row
++    claims it, which no approval over it may override (proposal 0005 section 8.2)."""
++
++    occurrence: Occurrence
++    held: bool
++
++
++@dataclass(frozen=True)
++class ScreenedAccount:
++    """What the screen found in one account and currency, those of ``window``: one finding
++    for each copy of an entry."""
++
++    window: ScreenWindow
++    findings: tuple[ScreenFinding, ...]
++
++
++@dataclass(frozen=True)
++class ScreenedRow:
++    """One create's result: every account searched, also where nothing was found there,
++    which a review binds as its baseline too (proposal 0005 section 7)."""
++
++    accounts: tuple[ScreenedAccount, ...]
++
++    @property
++    def queue_reason(self) -> str | None:
++        """Why the screen queues the row, or None where it stays create-eligible."""
++        findings = [found for searched in self.accounts for found in searched.findings]
++        if any(found.held for found in findings):
++            return _UNVERIFIED
++        return _AMOUNTS_DISAGREE if findings else None
++
++
++def screen_windows(
++    rows: Iterable[TransferRow],
++    paired: Mapping[str, PairResult],
++    own_accounts: Collection[tuple[str, ...]],
++) -> tuple[ScreenWindow, ...]:
++    """The screen windows that :func:`screen_creates` needs ``existing`` to answer for
++    these arguments, each once."""
++    own = {":".join(account) for account in own_accounts}
++    return tuple(
++        dict.fromkeys(
++            window for row in _creates(rows, paired) for window in _screened(row, own)
++        )
++    )
++
++
++def screen_creates(
++    rows: Iterable[TransferRow],
++    paired: Mapping[str, PairResult],
++    existing: ExistingContract,
++    validated: Iterable[tuple[str, str, str, str]],
++    origins: Mapping[str, str],
++    claims: Iterable[_Claim],
++    unverified: Collection[str],
++    own_accounts: Collection[tuple[str, ...]],
++) -> dict[str, ScreenedRow]:
++    """Screen every create for a transfer that Autobook has already booked at another
++    amount (proposal 0005 section 7, *A booked side whose amount differs*); the results by
++    proposal ID, one for each row that ``paired`` leaves create-eligible. No other row is
++    screened, and nothing is written.
++
++    A create is searched in its source account, and in each other account of
++    ``own_accounts`` (the ledger's asset and liability accounts, unimported ones included)
++    that it posts into: for entries with an ``autobook-id`` that move the account the way
++    the row does, within five days, at any amount. An entry found there is a finding,
++    which queues the row, unless
++
++    * it was created from a line of the searched account itself, which cannot be the first
++      side of this one; or
++    * a validated claim of that account and currency accounts for it: an ``applied`` row's
++      claim on the entry as it is now, whose ID no other entry carries, while no
++      ``unverified`` row claims the entry.
++
++    ``existing`` must answer each window of :func:`screen_windows`; ``validated`` is what
++    :meth:`~autobook.staging.Store.validated_claims` returns; ``origins`` gives the source
++    account, colon-form, of each of the contract's IDs that staging holds
++    (:meth:`~autobook.staging.Store.proposals`); ``claims`` and ``unverified`` are as for
++    :func:`match_existing`.
++
++    :raises ValueError: ``existing`` answers no window that a create needs.
++    """
++    own = {":".join(account) for account in own_accounts}
++    answered = {result.window: result.occurrences for result in existing.screen}
++    accounted = set(validated)
++    # deferred: #302, #38 - the hold is on what the screen finds: an edit that takes the
++    # entry out of the window, or a removed ID, releases it. No row can be `unverified`
++    # before #38.
++    waiting = {entry for _, _, entry, proposal in claims if proposal in unverified}
++    results: dict[str, ScreenedRow] = {}
++    for row in _creates(rows, paired):
++        searched: list[ScreenedAccount] = []
++        for window in _screened(row, own):
++            if window not in answered:
++                # An empty result for a search nobody made would let the row be booked.
++                raise ValueError("`existing` answers no screen window that a create needs")
++            findings = _findings(window, answered[window], origins, accounted, waiting)
++            searched.append(ScreenedAccount(window, tuple(findings)))
++        results[row.proposal_id] = ScreenedRow(tuple(searched))
++    return results
++
++
++def _creates(
++    rows: Iterable[TransferRow], paired: Mapping[str, PairResult]
++) -> list[TransferRow]:
++    return [row for row in rows if paired[row.proposal_id].outcome == "create"]
++
++
++def _screened(row: TransferRow, own: Collection[str]) -> list[ScreenWindow]:
++    """The windows of one create: its source account, and each other account of ``own``
++    that it posts into, with the sign of the row's net movement there. An account that the
++    row does not move has no sign and needs none."""
++    moved = {row.source_account: row.amount_cents, **_movements(row, own)}
++    first, last = _window(row.post_date)
++    return [
++        ScreenWindow(
++            tuple(account.split(":")),
++            row.currency,
++            "debit" if cents < 0 else "credit",
++            first,
++            last,
++        )
++        for account, cents in moved.items()
++        if cents != 0
++    ]
++
++
++def _findings(
++    window: ScreenWindow,
++    occurrences: Iterable[Occurrence],
++    origins: Mapping[str, str],
++    accounted: Collection[tuple[str, str, str, str]],
++    waiting: set[str],
++) -> Iterator[ScreenFinding]:
++    """Those of the window's ``occurrences`` that may be a first side."""
++    account = ":".join(window.account)
++    for found in occurrences:
++        # Compared with the searched account, not the create's source. An ID that staging
++        # does not hold has an unknown origin, which may be any account.
++        if origins.get(found.autobook_id) == account:
++            continue
++        held = not waiting.isdisjoint((found.autobook_id, found.review_fingerprint))
++        claim = (account, window.currency, found.autobook_id, found.review_fingerprint)
++        if held or found.count > 1 or claim not in accounted:
++            yield ScreenFinding(found, held)
+diff --git a/src/autobook/staging.py b/src/autobook/staging.py
+index 860d28f..e17fb0f 100644
+--- a/src/autobook/staging.py
++++ b/src/autobook/staging.py
+@@ -865,6 +865,21 @@ class Store:
+         )
+         return [(r[0], r[1], r[2], r[3]) for r in rows]
+ 
++    def validated_claims(self) -> list[tuple[str, str, str, str]]:
++        """The claims that can hide an entry from a screen: source account, currency,
++        ``applied_entry`` and ``applied_hash`` of each ``applied`` row that has both
++        (proposal 0005 section 8.2).
++
++        Such a claim is validated only while the entry is unchanged and alone under its
++        ID. The ledger is not read here, so the caller compares ``applied_hash`` with the
++        entry's review fingerprint and counts the entries."""
++        rows = self._db.execute(
++            "SELECT source_account, currency, applied_entry, applied_hash FROM proposals"
++            " WHERE status = 'applied' AND applied_entry IS NOT NULL"
++            " AND applied_hash IS NOT NULL"
++        )
++        return [(r[0], r[1], r[2], r[3]) for r in rows]
++
+     def reservations(self) -> list[Reservation]:
+         """The reservations of ``transfers_pending``, by proposal ID and account."""
+         rows = self._db.execute(
+diff --git a/tests/test_transfer_screen.py b/tests/test_transfer_screen.py
+new file mode 100644
+index 0000000..1978d93
+--- /dev/null
++++ b/tests/test_transfer_screen.py
+@@ -0,0 +1,688 @@
++"""The correlator's amount-independent screen of creates against the entries Autobook has
++already booked, and the claims it takes from staging.
++
++Design: proposal 0005 sections 7 (*A booked side whose amount differs*) and 8.2 (only
++validated claims hide evidence); AGENTS.md, *A transfer is booked once*. The ``existing``
++contract is built by the reader from a synthetic ledger, the staging store is real, and
++both are in ``tmp_path``. ``applied_hash`` is set with SQL, as no code writes it yet.
++
++Only modules that exist without the screen are imported, and its names are reached inside
++the test bodies, so each case fails in its own body where the screen is missing.
++"""
++
++from __future__ import annotations
++
++import dataclasses
++import datetime
++import sqlite3
++from collections.abc import Iterator
++from pathlib import Path
++from typing import Any
++
++import pytest
++
++from autobook import staging
++from autobook.book import reader
++from autobook.contracts import ExistingContract, ExistingRequest, SettlementWindow
++from autobook.pipeline import correlator
++
++A = "Assets:Checking"
++B = "Assets:Savings"
++C = "Assets:Card"
++WALLET = "Assets:Wallet"  # the user's, but no configured source
++LOAN = "Liabilities:Loan"  # likewise
++FEES = "Expenses:Fees"
++PAY = "Income:Salary"
++OPENING = "Equity:Opening"
++SOURCES = (A, B, C)
++
++DAY = datetime.date(2026, 3, 10)
++
++DISAGREE = "transfer amounts disagree"
++UNVERIFIED = "the entry is claimed by an unverified row"
++NOBODY = "AB-" + "0" * 26  # an `autobook-id` of no staged row
++
++HEADER = """\
++option "operating_currency" "EUR"
++2020-01-01 open Assets:Checking EUR,USD
++2020-01-01 open Assets:Savings EUR,USD
++2020-01-01 open Assets:Card EUR,USD
++2020-01-01 open Assets:Wallet EUR
++2020-01-01 open Liabilities:Loan EUR
++2020-01-01 open Expenses:Fees
++2020-01-01 open Income:Salary
++2020-01-01 open Equity:Opening
++"""
++
++
++def day(offset: int = 0) -> datetime.date:
++    return DAY + datetime.timedelta(days=offset)
++
++
++def amount(cents: int) -> str:
++    return f"{'-' if cents < 0 else ''}{abs(cents) // 100}.{abs(cents) % 100:02d}"
++
++
++def entry(
++    *postings: tuple[str, int],
++    autobook_id: str | None,
++    offset: int = 0,
++    currency: str = "EUR",
++    narration: str = "synthetic entry",
++) -> str:
++    meta = "" if autobook_id is None else f'  autobook-id: "{autobook_id}"\n'
++    lines = "".join(f"  {account}  {amount(cents)} {currency}\n" for account, cents in postings)
++    return f'{day(offset)} * "{narration}"\n{meta}{lines}'
++
++
++class World:
++    """A ledger and a staging store in ``tmp_path``."""
++
++    def __init__(self, root: Path, store: staging.Store) -> None:
++        self.ledger = root / "ledger.beancount"
++        self.database = root / "staging.sqlite3"
++        self.store = store
++        self.lines = 0
++        self.entries: list[str] = []
++        self.write()
++
++    # --- the ledger ---------------------------------------------------------------------
++
++    def write(self) -> None:
++        self.ledger.write_text(HEADER + "".join(self.entries), encoding="utf-8")
++
++    def add(self, text: str) -> None:
++        self.entries.append(text)
++        self.write()
++
++    def read(self) -> reader.Reading:
++        reading = reader.read(self.ledger, tuple(tuple(a.split(":")) for a in SOURCES))
++        assert reading.errors == ()
++        return reading
++
++    def existing(
++        self, windows: tuple[Any, ...] = (), settlement: tuple[SettlementWindow, ...] = ()
++    ) -> ExistingContract:
++        return self.read().existing(
++            ExistingRequest(
++                searches=(),
++                screen_windows=windows,
++                clearing_accounts=(),
++                settlement_accounts=(),
++                known_currencies=("EUR", "USD"),
++                settlement_windows=settlement,
++            )
++        )
++
++    def own(self) -> set[tuple[str, ...]]:
++        accounts = self.read().coa().accounts
++        return {a.path for a in accounts if a.root in ("assets", "liabilities")}
++
++    def fingerprint(self, autobook_id: str) -> str:
++        """The review fingerprint the reader gives the entry as it is now."""
++        windows = tuple(
++            SettlementWindow(account, day(-30), day(30)) for account in sorted(self.own())
++        )
++        (found,) = {
++            candidate.review_fingerprint
++            for result in self.existing(settlement=windows).settlement
++            for candidate in result.entries
++            if candidate.claim_key == autobook_id
++        }
++        return found
++
++    # --- staging ------------------------------------------------------------------------
++
++    def sql(self, query: str, *values: Any) -> list[tuple[Any, ...]]:
++        db = sqlite3.connect(self.database)
++        try:
++            with db:
++                return list(db.execute(query, values))
++        finally:
++            db.close()
++
++    def stage(self, account: str, cents: int, offset: int = 0, currency: str = "EUR") -> str:
++        """Admit a statement of ``account`` with one line; its proposal ID."""
++        self.lines += 1
++        key = f"synthetic-{self.lines}"
++        statement = staging.AdmittedStatement(
++            checksum=f"{self.lines:064x}",
++            source=account,
++            producer=None,
++            original=None,
++            period_start=day(-30),
++            period_end=day(30),
++            periodless=False,
++            coverage_start=day(-30),
++            closing_balance=None,
++            balance_currency=None,
++            closing_balance_date=None,
++            identity=f"synthetic {account}",
++            currency=currency,
++            recorded=staging.BalanceCheck("not_possible", "synthetic"),
++        )
++        line = staging.StagedLine(key, day(offset), cents, currency, "synthetic", "synthetic")
++        with self.store.transaction():
++            self.store.admit(statement, [line])
++        ((proposal_id,),) = self.sql(
++            "SELECT proposal_id FROM proposals WHERE line_key = ?", key
++        )
++        return str(proposal_id)
++
++    def set(self, proposal_id: str, **columns: Any) -> None:
++        for column, value in columns.items():
++            # The column names are the test's own.
++            query = f"UPDATE proposals SET {column} = ? WHERE proposal_id = ?"  # noqa: S608
++            self.sql(query, value, proposal_id)
++
++    def created(
++        self, source: str, *postings: tuple[str, int], offset: int = 0, currency: str = "EUR"
++    ) -> str:
++        """An entry Autobook created from a line of ``source``, its row ``applied`` and
++        validated; its ``autobook-id``."""
++        cents = sum(c for account, c in postings if account == source)
++        proposal_id = self.stage(source, cents, offset, currency)
++        self.add(entry(*postings, autobook_id=proposal_id, offset=offset, currency=currency))
++        self.set(
++            proposal_id,
++            status="applied",
++            disposition="create",
++            applied_entry=proposal_id,
++            applied_hash=self.fingerprint(proposal_id),
++        )
++        return proposal_id
++
++    def claim(self, account: str, key: str, *, of: str, status: str = "applied") -> str:
++        """A row of ``account`` that matched the entry ``of`` by ``key``, validated if
++        ``applied``; its proposal ID."""
++        proposal_id = self.stage(account, 10500)
++        self.set(
++            proposal_id,
++            status=status,
++            disposition="match_existing",
++            matched_entry=key,
++            applied_entry=key,
++            applied_hash=self.fingerprint(of),
++        )
++        return proposal_id
++
++    # --- the passes ---------------------------------------------------------------------
++
++    def row(
++        self,
++        account: str,
++        cents: int,
++        *postings: tuple[str, int],
++        offset: int = 0,
++        currency: str = "EUR",
++    ) -> Any:
++        """A staged line with its proposed destinations, as a ``TransferRow``."""
++        return correlator.TransferRow(
++            self.stage(account, cents, offset, currency),
++            account,
++            day(offset),
++            cents,
++            currency,
++            "pending",
++            tuple((tuple(to.split(":")), c) for to, c in postings),
++        )
++
++    def pair(self, *rows: Any) -> dict[str, Any]:
++        with self.store.transaction():
++            return correlator.correlate_transfers(rows, SOURCES, (), self.store)
++
++    def screen_with(
++        self, rows: tuple[Any, ...], paired: dict[str, Any], existing: ExistingContract
++    ) -> dict[str, Any]:
++        ids = [found.autobook_id for found in existing.ids]
++        origins = {
++            proposal: record.source_account
++            for proposal, record in self.store.proposals(ids).items()
++        }
++        unverified = self.sql("SELECT proposal_id FROM proposals WHERE status = 'unverified'")
++        return correlator.screen_creates(
++            rows,
++            paired,
++            existing,
++            self.store.validated_claims(),
++            origins,
++            self.store.claims(),
++            {proposal for (proposal,) in unverified},
++            self.own(),
++        )
++
++    def screen(self, *rows: Any) -> dict[str, Any]:
++        """The pairing pass over ``rows``, then the screen over what it leaves."""
++        paired = self.pair(*rows)
++        windows = correlator.screen_windows(rows, paired, self.own())
++        return self.screen_with(rows, paired, self.existing(windows))
++
++
++@pytest.fixture
++def world(tmp_path: Path) -> Iterator[World]:
++    store = staging.open_store(tmp_path / "staging.sqlite3")
++    yield World(tmp_path, store)
++    store.close()
++
++
++def seen(result: Any) -> dict[tuple[str, str, str], list[tuple[str, str, int, bool]]]:
++    """A row's result: per searched account, currency and sign, each finding as its ID,
++    fingerprint, count and hold."""
++    found = {
++        (":".join(s.window.account), s.window.currency, s.window.sign): [
++            (
++                f.occurrence.autobook_id,
++                f.occurrence.review_fingerprint,
++                f.occurrence.count,
++                f.held,
++            )
++            for f in s.findings
++        ]
++        for s in result.accounts
++    }
++    assert len(found) == len(result.accounts), "an account is searched twice"
++    return found
++
++
++# --- what is found ------------------------------------------------------------------------
++
++
++@pytest.mark.parametrize("destination", [PAY, A])
++def test_a_side_booked_at_another_amount_queues_the_second_side(
++    world: World, destination: str
++) -> None:
++    first = world.created(A, (A, -10500), (B, 10500))
++    second = world.row(B, 9800, (destination, -9800))
++
++    result = world.screen(second)[second.proposal_id]
++
++    assert result.queue_reason == DISAGREE
++    # In the leg into A, the entry was created from a line of A itself.
++    leg: dict[tuple[str, str, str], list[Any]] = {}
++    if destination == A:
++        leg = {(A, "EUR", "debit"): []}
++    assert seen(result) == {
++        (B, "EUR", "credit"): [(first, world.fingerprint(first), 1, False)],
++        **leg,
++    }
++    assert {(s.window.date_from, s.window.date_to) for s in result.accounts} == {
++        (day(-5), day(5))
++    }
++
++
++def test_a_debit_is_screened_for_debits_of_its_source_account(world: World) -> None:
++    first = world.created(B, (B, 10500), (A, -10500))
++    second = world.row(A, -9800, (FEES, 9800))
++
++    result = world.screen(second)[second.proposal_id]
++
++    assert result.queue_reason == DISAGREE
++    assert seen(result) == {(A, "EUR", "debit"): [(first, world.fingerprint(first), 1, False)]}
++
++
++@pytest.mark.parametrize("origin", [A, C])
++def test_a_create_into_an_account_another_lines_entry_moved_is_queued(
++    world: World, origin: str
++) -> None:
++    first = world.created(origin, (origin, -10500), (B, 10500))
++    create = world.row(A, -9800, (B, 9800))
++
++    result = world.screen(create)[create.proposal_id]
++
++    assert result.queue_reason == DISAGREE
++    assert seen(result) == {
++        (A, "EUR", "debit"): [],
++        (B, "EUR", "credit"): [(first, world.fingerprint(first), 1, False)],
++    }
++
++
++@pytest.mark.parametrize("own", [WALLET, LOAN])
++@pytest.mark.parametrize("origin", [A, C])
++def test_a_leg_into_an_account_that_is_no_source_is_screened(
++    world: World, own: str, origin: str
++) -> None:
++    first = world.created(origin, (origin, -10500), (own, 10500))
++    create = world.row(A, -9800, (own, 9800))
++
++    result = world.screen(create)[create.proposal_id]
++
++    assert result.queue_reason == DISAGREE
++    assert seen(result)[(own, "EUR", "credit")] == [(first, world.fingerprint(first), 1, False)]
++
++
++def test_two_legs_into_one_account_are_summed_first(world: World) -> None:
++    credit = world.created(C, (C, -500), (B, 500))
++    world.created(C, (C, 700), (B, -700))  # what an unsummed second leg would find
++    create = world.row(A, -10000, (B, 12000), (B, -2000))
++
++    result = world.screen(create)[create.proposal_id]
++
++    assert seen(result) == {
++        (A, "EUR", "debit"): [],
++        (B, "EUR", "credit"): [(credit, world.fingerprint(credit), 1, False)],
++    }
++
++
++def test_legs_that_net_to_zero_need_no_window(world: World) -> None:
++    world.created(C, (C, -500), (B, 500))
++    world.created(C, (C, 700), (B, -700))
++    create = world.row(A, -10000, (B, 500), (B, -500), (FEES, 10000))
++
++    result = world.screen(create)[create.proposal_id]
++
++    assert result.queue_reason is None
++    assert seen(result) == {(A, "EUR", "debit"): []}
++
++
++@pytest.mark.parametrize("offset", [-5, 5])
++def test_an_entry_five_days_away_is_in_the_window(world: World, offset: int) -> None:
++    world.created(A, (A, -10500), (B, 10500), offset=offset)
++    second = world.row(B, 9800, (PAY, -9800))
++
++    assert world.screen(second)[second.proposal_id].queue_reason == DISAGREE
++
++
++def test_an_id_that_names_no_row_has_an_unknown_origin(world: World) -> None:
++    world.add(entry((A, -10500), (B, 10500), autobook_id=NOBODY))
++    second = world.row(B, 9800, (PAY, -9800))
++
++    result = world.screen(second)[second.proposal_id]
++
++    assert result.queue_reason == DISAGREE
++    assert seen(result) == {
++        (B, "EUR", "credit"): [(NOBODY, world.fingerprint(NOBODY), 1, False)]
++    }
++
++
++# --- what is not --------------------------------------------------------------------------
++
++
++@pytest.mark.parametrize(
++    "variant",
++    [
++        "opposite sign",
++        "another currency",
++        "six days before",
++        "six days after",
++        "from a line of the searched account",
++        "no autobook-id",
++    ],
++)
++def test_no_finding_in_the_source_account(world: World, variant: str) -> None:
++    plain = ((C, -10500), (B, 10500))
++    if variant == "opposite sign":
++        world.created(C, (C, 10500), (B, -10500))
++    elif variant == "another currency":
++        world.created(C, *plain, currency="USD")
++    elif variant == "six days before":
++        world.created(C, *plain, offset=-6)
++    elif variant == "six days after":
++        world.created(C, *plain, offset=6)
++    elif variant == "from a line of the searched account":
++        world.created(B, (B, 10500), (PAY, -10500))
++    else:
++        world.add(entry(*plain, autobook_id=None))
++    create = world.row(B, 9800, (PAY, -9800))
++
++    result = world.screen(create)[create.proposal_id]
++
++    assert result.queue_reason is None
++    assert seen(result) == {(B, "EUR", "credit"): []}
++
++
++def test_no_finding_in_a_leg_from_an_entry_of_that_accounts_own_line(world: World) -> None:
++    world.created(B, (B, 10500), (PAY, -10500))
++    create = world.row(A, -9800, (B, 9800))
++
++    result = world.screen(create)[create.proposal_id]
++
++    assert result.queue_reason is None
++    assert seen(result) == {(A, "EUR", "debit"): [], (B, "EUR", "credit"): []}
++
++
++@pytest.mark.parametrize("claim", ["edited since", "no hash", "unverified"])
++def test_the_origin_alone_leaves_out_an_entry_of_the_searched_accounts_line(
++    world: World, claim: str
++) -> None:
++    # The creating row's own claim would hide the entry too, so it is made unvalidated.
++    first = world.created(B, (B, 10500), (PAY, -10500))
++    if claim == "no hash":
++        world.set(first, applied_hash=None)
++    elif claim == "unverified":
++        world.set(first, status="unverified")
++    else:
++        world.entries[-1] = entry(
++            (B, 10500), (PAY, -10500), autobook_id=first, narration="edited since"
++        )
++        world.write()
++    in_source = world.row(B, 9800, (FEES, -9800))
++    in_leg = world.row(A, -700, (B, 700))
++
++    results = world.screen(in_source, in_leg)
++
++    assert seen(results[in_source.proposal_id]) == {(B, "EUR", "credit"): []}
++    assert seen(results[in_leg.proposal_id]) == {
++        (A, "EUR", "debit"): [],
++        (B, "EUR", "credit"): [],
++    }
++
++
++def test_income_expense_and_equity_accounts_are_not_searched(world: World) -> None:
++    # The same accounts and signs as the row's legs, moved by another account's entry.
++    world.created(C, (C, -14800), (FEES, 500), (PAY, 4300), (OPENING, 10000))
++    create = world.row(A, -14800, (FEES, 500), (PAY, 4300), (OPENING, 10000))
++
++    result = world.screen(create)[create.proposal_id]
++
++    assert result.queue_reason is None
++    assert seen(result) == {(A, "EUR", "debit"): []}
++
++
++# --- claims -------------------------------------------------------------------------------
++
++
++def test_a_validated_claim_of_the_account_and_currency_hides_the_entry(world: World) -> None:
++    first = world.created(A, (A, -10500), (B, 10500))
++    world.claim(B, first, of=first)
++    create = world.row(B, 9800, (PAY, -9800))
++
++    result = world.screen(create)[create.proposal_id]
++
++    assert result.queue_reason is None
++    assert seen(result) == {(B, "EUR", "credit"): []}
++
++
++@pytest.mark.parametrize(
++    "variant",
++    [
++        "pending",
++        "approved",
++        "another currency",
++        "another account",
++        "edited since",
++        "no hash",
++        "copied",
++    ],
++)
++def test_a_claim_that_is_not_validated_there_does_not_hide_it(
++    world: World, variant: str
++) -> None:
++    first = world.created(A, (A, -10500), (B, 10500))
++    status = variant if variant in ("pending", "approved") else "applied"
++    claimer = world.claim(
++        C if variant == "another account" else B, first, of=first, status=status
++    )
++    count = 1
++    if variant == "another currency":
++        world.set(claimer, currency="USD")
++    elif variant == "edited since":
++        world.entries[-1] = entry(
++            (A, -10500), (B, 10500), autobook_id=first, narration="edited since"
++        )
++        world.write()
++    elif variant == "no hash":
++        world.set(claimer, applied_hash=None)
++    elif variant == "copied":
++        world.add(world.entries[-1])
++        count = 2
++    create = world.row(B, 9800, (PAY, -9800))
++
++    result = world.screen(create)[create.proposal_id]
++
++    assert result.queue_reason == DISAGREE
++    expected = (first, world.fingerprint(first), count, False)
++    assert seen(result) == {(B, "EUR", "credit"): [expected] * count}
++
++
++def test_the_validated_claims_are_those_of_applied_rows_with_entry_and_hash(
++    world: World,
++) -> None:
++    first = world.created(A, (A, -10500), (B, 10500))
++    for status in ("pending", "approved", "unverified", "skipped", "rejected"):
++        world.claim(B, first, of=first, status=status)
++    world.set(world.claim(B, first, of=first), applied_hash=None)
++    world.set(world.claim(B, first, of=first), applied_entry=None)
++
++    assert world.store.validated_claims() == [(A, "EUR", first, world.fingerprint(first))]
++
++
++# --- the hard hold ------------------------------------------------------------------------
++
++
++@pytest.mark.parametrize(
++    "variant", ["matched by ID", "matched by hash", "created", "beside a validated claim"]
++)
++def test_an_entry_an_unverified_row_claims_is_a_hard_hold(world: World, variant: str) -> None:
++    first = world.created(A, (A, -10500), (B, 10500))
++    if variant == "matched by ID":
++        world.claim(C, first, of=first, status="unverified")
++    elif variant == "matched by hash":
++        world.claim(C, world.fingerprint(first), of=first, status="unverified")
++    elif variant == "created":
++        world.set(first, status="unverified")
++    else:
++        world.claim(B, first, of=first)  # would hide the entry
++        world.claim(C, first, of=first, status="unverified")
++    create = world.row(B, 9800, (PAY, -9800))
++
++    result = world.screen(create)[create.proposal_id]
++
++    assert result.queue_reason == UNVERIFIED
++    assert seen(result) == {(B, "EUR", "credit"): [(first, world.fingerprint(first), 1, True)]}
++
++
++def test_only_the_claimed_entry_is_held_and_the_hold_names_the_reason(world: World) -> None:
++    free = world.created(A, (A, -10500), (B, 10500))
++    held = world.created(C, (C, -700), (B, 700))
++    other = world.created(C, (C, -900), (A, 900))  # not in the create's screen
++    world.claim(C, held, of=held, status="unverified")
++    world.claim(C, other, of=other, status="unverified")
++    create = world.row(B, 9800, (PAY, -9800))
++
++    result = world.screen(create)[create.proposal_id]
++
++    assert result.queue_reason == UNVERIFIED
++    assert seen(result) == {
++        (B, "EUR", "credit"): [
++            (free, world.fingerprint(free), 1, False),
++            (held, world.fingerprint(held), 1, True),
++        ]
++    }
++
++
++def test_an_unverified_claim_on_another_entry_holds_nothing(world: World) -> None:
++    world.created(A, (A, -10500), (B, 10500))
++    other = world.created(C, (C, -900), (A, 900))
++    world.claim(C, other, of=other, status="unverified")
++    create = world.row(B, 9800, (PAY, -9800))
++
++    result = world.screen(create)[create.proposal_id]
++
++    assert result.queue_reason == DISAGREE
++    assert [f.held for s in result.accounts for f in s.findings] == [False]
++
++
++# --- the windows --------------------------------------------------------------------------
++
++
++def test_each_window_is_asked_once_and_only_for_creates(world: World) -> None:
++    rows = (
++        world.row(A, -9800, (B, 9800)),
++        world.row(A, -500, (B, 500)),
++        world.row(C, -500, (FEES, 500), currency="USD"),
++        world.row(C, -700),  # no destination: the pairing does not decide it
++    )
++
++    windows = correlator.screen_windows(rows, world.pair(*rows), world.own())
++
++    assert [(":".join(w.account), w.currency, w.sign) for w in windows] == [
++        (A, "EUR", "debit"),
++        (B, "EUR", "credit"),
++        (C, "USD", "debit"),
++    ]
++
++
++@pytest.mark.parametrize("variant", ["none", "a leg", "dates", "sign", "currency"])
++def test_a_window_the_contract_does_not_answer_is_an_error(world: World, variant: str) -> None:
++    create = world.row(A, -9800, (B, 9800))
++    paired = world.pair(create)
++    source, leg = correlator.screen_windows((create,), paired, world.own())
++    asked = {
++        "none": (),
++        "a leg": (source,),
++        "dates": (source, dataclasses.replace(leg, date_to=day(4))),
++        "sign": (source, dataclasses.replace(leg, sign="debit")),
++        "currency": (source, dataclasses.replace(leg, currency="USD")),
++    }[variant]
++    existing = world.existing(asked)
++
++    with pytest.raises(ValueError, match="screen window"):
++        world.screen_with((create,), paired, existing)
++
++
++# --- the pairing stays as it was ----------------------------------------------------------
++
++
++def test_rows_the_pairing_queued_are_not_screened(world: World) -> None:
++    world.created(C, (C, -10500), (B, 10500))
++    rows = (world.row(A, -10500, (B, 10500)), world.row(B, 9800, (A, -9800)))
++
++    assert world.screen(*rows) == {}
++    assert {r.queue_reason for r in world.pair(*rows).values()} == {DISAGREE}
++
++
++def test_a_kept_side_that_the_screen_queues_releases_nothing(world: World) -> None:
++    world.created(C, (C, -10000), (B, 10000))
++    fee = world.row(A, -10500, (B, 10000), (FEES, 500))
++    plain = world.row(B, 10000, (A, -10000))
++    paired = world.pair(fee, plain)
++    before = dict(paired)
++    reserved = world.store.reservations()
++    assert [r.proposal_id for r in reserved] == [fee.proposal_id]
++    windows = correlator.screen_windows((fee, plain), paired, world.own())
++    existing = world.existing(windows)
++    ledger, staged = world.ledger.read_bytes(), world.database.read_bytes()
++
++    results = world.screen_with((fee, plain), paired, existing)
++
++    assert {p: r.queue_reason for p, r in results.items()} == {fee.proposal_id: DISAGREE}
++    assert paired == before
++    assert paired[plain.proposal_id].queue_reason == "pending transfer"
++    assert world.store.reservations() == reserved
++    assert (world.ledger.read_bytes(), world.database.read_bytes()) == (ledger, staged)
++
++
++def test_an_empty_ledger_changes_no_decision(world: World) -> None:
++    rows = (
++        world.row(A, -10500, (B, 10000), (FEES, 500)),
++        world.row(B, 10000, (A, -10000)),
++        world.row(C, -700, (FEES, 700)),
++    )
++
++    results = world.screen(*rows)
++
++    creates = {p for p, r in world.pair(*rows).items() if r.outcome == "create"}
++    assert creates == {rows[0].proposal_id, rows[2].proposal_id}
++    assert set(results) == creates
++    assert {r.queue_reason for r in results.values()} == {None}
++    assert all(s.findings == () for r in results.values() for s in r.accounts)

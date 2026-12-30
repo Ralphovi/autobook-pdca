@@ -1,0 +1,13 @@
+{
+  "mode": "stacked-pr",
+  "branch": "enhancement/279-propose-searches-again-for-skipped-rows",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/334",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-26",
+  "id_pending": false,
+  "patch_digest": "8157c734ef88351debcd0769fea0be09191ad77864ed49e7d17ffa18a701bba1",
+  "cut_from": "f048deaac894b5a437b2b57556c65ef2f2bfc305",
+  "stacks_on": []
+}

@@ -1,0 +1,17 @@
+**Attacker-reachable inputs this diff touches: none directly.** The new code reads only `custom "autobook-reconciled"` directives from the user's ledger. The threat model trusts the ledger once the load guards have passed. The nearest untrusted surface is item 4, the ledger's other writers and plugins: a hand edit, a bad save, or a directive a plugin adds. No memo, OFX field, FITID, paperless value, model output or rule pack reaches the changed lines.
+
+**No finding.** I reviewed the item 4 case because a wrong bookmark would later remove match candidates and could lead to a double booking (High on the threat model's scale). Nothing in `src/` uses the bookmarks yet.
+
+What I checked (`src/autobook/book/reader.py`, `src/autobook/contracts.py`). "Run" means executed with synthetic ledgers against Beancount 3.2 or later; "read" means by source inspection only.
+
+- **A malformed directive counting as valid** (`reader.py:1285-1319`), run: a newline inside the checksum string or between two in-transit IDs is refused, and so is a balance that is not whole cents after Beancount's arithmetic (`(1/3)*3 EUR`). Each is listed with its reason. The checks use `fullmatch`, so a trailing newline does not pass.
+- **Fallback direction** (`reader.py:1179-1209`), read, plus the bundle's tests: an invalid or tied directive falls back to an older bookmark or to none, so more is checked, never less. Every directive that does not count is listed, except a tie older than the bookmark, which chapter 5 documents as superseded.
+- **A bookmark that is well formed but wrong**, run: one dated 2206, and one whose two balances differ with no in-transit identity, are both accepted. This is the design, not a defect: proposal 0005 §11.3 says a bookmark moved forward by hand "is believed", and the balance check on every run reports a disagreement. That check is out of this brief's scope and belongs with the code that first uses the bookmarks.
+- **Money**, read and run: balances go from `Decimal` to signed integer cents by integer arithmetic, with no float and no context rounding. Both amounts must be in the directive's currency. A 100-digit amount survives the wire round trip.
+- **Crash or resource exhaustion**, run: a 5,000-digit amount is a load error, so no contract is built. 3,000 different directives on one date are all listed as ties without trouble. Read only: an extreme exponent could make `_whole_cents` (`reader.py:884`) build a very large integer. That needs a plugin the user's main file names, which is trusted configuration, and the helper is not new in this diff.
+- **Privacy**, read: an invalid entry carries only file, line and a fixed reason string, never the directive's own text. Nothing here is logged, sent to a model adapter or emitted by the CLI. Fixtures are synthetic.
+- **Writes, imports and programs**, read: the diff adds no ledger write, subprocess or network call, and `beancount` stays inside the ledger package.
+- **Test coverage**: `tests/ledger/test_existing_bookmarks.py` covers the hostile path as well as the friendly one: malformed values and metadata, account and date faults, ties, a directive added by a plugin, and refused wire documents. I ran it: 93 passed. C4-verify records 93 of 93 failing without the fix.
+- **Flaky C4-ci**: the first attempt failed because a `pip` download was cut off in the `types` session, not because of this patch.
+
+<!-- pdca:leaf-complete -->

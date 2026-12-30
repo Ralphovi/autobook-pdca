@@ -1,0 +1,21 @@
+docs(review-file): refuse approvals over a lost match
+
+A review file could replace a match whose ledger entry the user had since
+edited or deleted, or create an entry over it, and so approve a row that
+should first be searched again. Proposal 0005 and AGENTS.md require a reset
+and a new search; the review-file specification did not.
+
+The new file-level rule G4 closes this. While the recorded match of a
+pending or approved row resolves to no ledger entry, a file that would
+approve the row is refused (exit 5). The match can still be given up with a
+mark that books nothing. Where that clears the match or releases its claim,
+and always for skip and reject, the row gets a new revision, so the old
+review cannot approve it afterwards (exit 3).
+
+Where the user gives up a chosen match with `?`, by omitting the row or by
+typing over the account, the next review stands in for the search that 0005
+asks of the next propose. A search match kept on the row still needs propose.
+
+Specification only. No code changes.
+
+Fixes #292

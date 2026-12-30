@@ -1,0 +1,21 @@
+feat(correlator): find the ledger entry a statement line already has
+
+Importing a statement must not book a payment the ledger already holds, least
+of all the second side of a transfer. The new match_existing search looks in a
+line's own account and answers with a match, a queue reason, or no match,
+which leaves the line to classification. No command calls it yet.
+
+An entry on or before the account's bookmark stays a candidate if the bookmark
+lists it as in transit, so a transfer the bank credits late still finds it.
+Every line of an account with more than one currency is queued, also one with
+no candidate.
+
+The staging claims now include the entries that applied or unverified rows
+created, so `autobook decide` refuses a second match of one in that account.
+
+A transfer across a bookmark is safe only once the writer of the in-transit
+list also names counterparts that no line has matched yet (#274).
+
+Refs #229
+
+Fixes #36

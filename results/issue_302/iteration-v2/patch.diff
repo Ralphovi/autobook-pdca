@@ -1,0 +1,1202 @@
+diff --git a/docs/design/specs/README.md b/docs/design/specs/README.md
+index 12bf947..c9c77d1 100644
+--- a/docs/design/specs/README.md
++++ b/docs/design/specs/README.md
+@@ -20,3 +20,4 @@ See [ADR-0004](../adr/0004-proposal-and-spec-process.md) for the process and
+ | Review file | v1 | draft | [Review file](review-file/v1.md) |
+ | Entry format | v1 | draft | [Entry format](entry-format/v1.md) |
+ | apply-in and apply-out | v1 | draft | [apply-in and apply-out](apply-in/v1.md) |
++| Recovery | v1 | draft | [Recovery](recovery/v1.md) |
+diff --git a/docs/design/specs/recovery/v1.md b/docs/design/specs/recovery/v1.md
+new file mode 100644
+index 0000000..32ff971
+--- /dev/null
++++ b/docs/design/specs/recovery/v1.md
+@@ -0,0 +1,1187 @@
++---
++created: 25.12.2026 18:17
++type: spec
++status: draft
++version: v1
++stability: unstable
++tracking-issue: "#302"
++supersedes:
++tags:
++  - spec
++---
++# Spec: Recovery -- v1
++
++> Normative specification. **Status: DRAFT (unstable -- will change).** This
++> document uses [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119) keywords:
++> MUST, SHOULD, MAY.
++
++## Motivation
++
++The ledger and staging are two stores with no shared transaction. A batch that
++stops between "file replaced" and "marked applied" leaves them disagreeing.
++[Proposal 0005 §10.4][s104] settles this with a batch journal, automatic
++recovery and `autobook resolve`, and lists what "the recovery specification
++must settle": the fields of the journal and of the evidence on `unverified`
++rows, how a retry leaves out the batch's own writes, which rows a joint
++resolution commits, how a reapproval replaces evidence, and what a hard hold
++covers once an entry is edited or lost. [#38][i38] builds the writer and
++[#39][i39] undo. Without these answers they would have to invent which rows a
++crash or an edit may release.
++
++## Scope
++
++v1 covers recovery, `autobook resolve` and what they read, for v1 cash rows and
++S1 trade creates.
++
++R1 to R6 settle what 0005 leaves open. R7 and R8 restate the rules 0005 has for
++automatic recovery and for `resolve` as a decision table and as requirements.
++**For those, 0005 governs: where R7 or R8 differs from it, this document is
++wrong.** What R7 and R8 add where 0005 is silent is listed under *Open
++questions*.
++
++It builds on the following and does **not** define them:
++
++| Not defined here | Defined in |
++|---|---|
++| The fields of `first-call`, `apply-in` and `apply-out`, what each check of apply decides, and how apply queues a row | [apply-in][ai] |
++| The review file, `decide`, and the rules for `u` (R5 and L4 there) | [Review file][rf]; R6 here only says which entries a hold covers |
++| The bytes of a created entry and its span | [Entry format][ef] |
++| How `undo` finds an entry, which bytes it removes from an edited one, and what it asks before it writes | [0005 §10.5][s105]; [#39][i39] |
++| S2 trade groups, positions and their `resolve` rules | [0005 §18.2][s182] |
++| The write of a bookmark, which uses the same journal mechanism ([0005 §11.2][s112]) | [#274][i274]; *Open questions* |
++| Staging columns | [#38][i38] |
++
++## Conventions
++
++The conventions of [apply-in][ai-conv] apply: documents, money, accounts,
++dates, proposal IDs, SHA-256, canonical identity, review fingerprint, match
++window and the user's own accounts. In addition:
++
++- **Command**, **writer**, **step N** and **ledger 1** are as in apply-in.
++  **W-numbers** are the checks of [apply-in R6][ai-r6].
++- **Operation**: one apply or undo attempt, named by its `operation_id`.
++- **Previous content**: the owned file as step 1 read it. **New content**: what
++  the operation exchanges in, which is the previous content with the batch's
++  entries appended (apply) or with the removed spans taken out (undo). The
++  **before hash** and the **after hash** are their SHA-256. The two always
++  differ: an operation that writes nothing has no journal.
++- **Pre-image path**: the path the journal names for the file that holds the
++  new content before the exchange and the swapped-out content after it
++  ([0005 §10.6][s106]).
++- **The writer's metadata**: the mode, owner and group the journal records, no
++  ACL and no extended attribute.
++- **Evidence**: what R2 keeps on an `unverified` row.
++- An entry is **located** while at least one entry of the loaded ledger has the
++  canonical identity that a row's claim names, and **lost** while none has
++  ([apply-in, *A lost entry*][ai-lost]).
++- **R1** to **R8** are this document's requirements. A requirement of another
++  specification is named with it, as in "review-file R4".
++
++## Requirements
++
++### R1. The batch journal
++
++**Which operations have one.** `apply` with at least one created row left after
++step 3, and `undo` that removes at least one entry, MUST write a journal before
++the exchange. A batch of matches alone writes no journal
++([0005 §10.3][s103]: "steps 4 and 5 are skipped, no journal or pre-image is
++made"), and neither does an undo of matched rows alone.
++
++**Where.** It is a file in the store's state directory ([0005 §11.1][s111]),
++mode `0600` in a `0700` directory. Its final name is `journal.json`, so there
++is at most one.
++
++**Shape.** One UTF-8 JSON object. No field may be absent and none added.
++
++```json
++{
++  "contract": "batch-journal",
++  "version": 1,
++  "operation_id": "01JZC2A2B3C4D5E6F7G8H9J0KM",
++  "operation": "apply",
++  "batch": "01JZC1A2B3C4D5E6F7G8H9J0KM",
++  "state": "published",
++  "files": [
++    {"path": "/books/autobook.bean",
++     "sha256": "52f1c83ae90b476d1c5f28e7a36b04d99e1758c2fa604bd3870e25c96b1da74f"}
++  ],
++  "errors": [],
++  "balances": [
++    {"account": ["Assets", "Bank", "Checking"], "currency": "EUR", "amount": "1042.90"}
++  ],
++  "owned": {"mode": 384, "uid": 1000, "gid": 1000},
++  "previous_content": "OyBhdXRvYm9vay1zdG9yZTogLi4uCg==",
++  "after_sha256": "c97a40e6d2185bf3907e6cd41ab8253f6e0d79b4125ca83fd64b0e9718f2a35c",
++  "scratch_path": "/books/.autobook-tmp-01JZC2A2B3C4D5E6F7G8H9J0KM",
++  "preimage_path": "/books/.autobook-preimage-01JZC1A2B3C4D5E6F7G8H9J0KM-01JZC2A2B3C4D5E6F7G8H9J0KM",
++  "first_call": {"main_file": "/books/main.bean", "owned_file": "/books/autobook.bean",
++    "store_id": "5b0c3a52-6c1e-4f55-9d0a-2f6f1f1d7a10", "source_accounts": [], "preimages": []},
++  "apply_in": {},
++  "entries": [
++    {"proposal_id": "AB-01JZ8M3Q6T5W9X2C4V7B1N0PKD", "kind": "create",
++     "hash": "b81d4e07a2c95f63e01b7a48d2f6c930754ea1d86b3f20c97e5d18a46f0b32c7",
++     "postings": [
++       {"account": ["Assets", "Bank", "Checking"], "amount_cents": -1000, "currency": "EUR"},
++       {"account": ["Expenses", "Groceries"], "amount_cents": 1000, "currency": "EUR"}],
++     "moved_accounts": [["Assets", "Bank", "Checking"], ["Expenses", "Groceries"]]}
++  ],
++  "left_out": [],
++  "removed": null,
++  "released": null
++}
++```
++
++The example abbreviates `apply_in`, which is a whole document (below).
++
++| Field | JSON type | Null | Content |
++|---|---|---|---|
++| `contract` | string, `batch-journal` | never | |
++| `version` | integer, `1` | never | |
++| `operation_id` | string, ULID | never | this attempt, never reused ([0005 §10.4][s104]) |
++| `operation` | string: `apply` or `undo` | never | |
++| `batch` | string, ULID | never | |
++| `state` | string: `written` or `published` | never | below |
++| `files` | array of `{path, sha256}` | never | every file step 1 loaded, the owned file included; together the include set. The owned file's `sha256` is the before hash |
++| `errors` | array of `{file, line, message}`; `file` and `line` may be `null` | never | the errors of the first load, under the live paths |
++| `balances` | array of `{account, currency, amount}`; `amount` a decimal string | never | the first load's balance of every account, per currency; one not listed is zero |
++| `owned` | `{mode, uid, gid}`, integers; `mode` the permission bits | never | the owned file's metadata as last checked before the exchange (W48) |
++| `previous_content` | string, base64 | never | the owned file's previous content |
++| `after_sha256` | string, SHA-256 | never | the after hash |
++| `scratch_path` | string, absolute path | never | where the new content is prepared |
++| `preimage_path` | string, absolute path | never | 0005's "temporary file" under its final name |
++| `first_call` | [`first-call`][ai-r3] object | never | as the writer received it, for an undo too |
++| `apply_in` | [`apply-in`][ai-r4] document | `null`: an undo | as the writer received it |
++| `entries` | array of `entry` | `null`: an undo | one per row left in the batch after step 3 |
++| `left_out` | array of [`out_row`][ai-r8] | `null`: an undo | every row step 2 or 3 left out or queued |
++| `removed` | array of `removed` | `null`: an apply | one per created row whose entry the undo removes |
++| `released` | array of proposal IDs | `null`: an apply | the matched rows of the undo |
++
++`entry`:
++
++| Field | JSON type | Null | Content |
++|---|---|---|---|
++| `proposal_id` | string, proposal ID | never | |
++| `kind` | string: `create` or `match` | never | |
++| `hash` | string, SHA-256 | never | a create: the review fingerprint of the entry as step 4 rendered it; a match: `rows.match.hash` |
++| `postings` | array of [`posting`][ai-r4] | never | what the entry books, as [apply-in, *The `other_row` object*][ai-r4] says: a create, its `rows.postings`; a match, the sums taken from ledger 1 |
++| `moved_accounts` | array of accounts | never | every account the entry moves, in the sense of the same section |
++
++`removed`:
++
++| Field | JSON type | Null | Content |
++|---|---|---|---|
++| `proposal_id` | string, proposal ID | never | |
++| `offset`, `length` | integers, bytes | never | the removed span within the previous content |
++| `rendered_hash` | string, SHA-256 | never | the fingerprint of the entry as Autobook wrote it: `proposals.applied_hash`, or the evidence's `hash` for an `unverified` row |
++| `removed_hash` | string, SHA-256 | never | the fingerprint of the entry as it stood when the undo read it |
++| `postings` | array of `{account, currency, amount}`; `amount` a decimal string | never | what the removed entry posted |
++| `clearing_account` | account | `null`: not an S1 trade create | for the dependency check of [0005 §18.1][s181] |
++
++**Who fills it.** The writer, in step 5 of an apply, from its two calls and
++from what steps 1 to 4 found. It reads no staging ([apply-in R1][ai-r1]), so
++every field above comes from what it was given or read in the ledger. For an
++undo the command gives it `batch`, `first_call`, `released` and, of each
++`removed` object, `proposal_id`, `rendered_hash` and `clearing_account`. The
++writer reads `offset`, `length`, `removed_hash` and `postings` from the owned
++file as it stands. The shape of that request is open (*Open questions*).
++
++**Check inputs.** The journal holds a copy of every check input the apply-in
++specification defines ([0005 §10.4][s104]): the `first_call` object ([apply-in
++R3][ai-r3]) and the `apply_in` document with all its fields ([apply-in
++R4][ai-r4]): `rows`, `other_rows`, `lines`, `statements`, `coverage`,
++`closing_balances`, `bookmarks`, `accounts`, `clearing_accounts`,
++`known_currencies`, `holds`, `claims` and `unrelated`. 0005's "the batch and its
++proposal IDs" are `batch` and the IDs in these arrays.
++
++**The approved candidate set** ([0005 §18.1][s181]: "referenced by the batch
++journal for recovery"). **The reference is the row's `proposal_id`.** The set is
++`baselines[proposal_id].shown` of the one review record whose `approved` for
++that ID is not `null`, and "at most one review record holds a non-null
++`approved` for a row" ([review-file R3][rf-r3]). It names the same record as
++long as the journal exists, since `propose` and `decide` refuse meanwhile (R7).
++The journal holds no review ID: `apply-in` gives the writer none.
++`apply_in.rows.shown` is the journal's copy of the set. Recovery MUST compare
++against the copy, also where no such record is found.
++
++**Two states.** `written` until the new content is complete at the pre-image
++path, `published` from then on: "so recovery knows the pre-image must exist
++from here on" ([0005 §10.4][s104]). Publication is the only rewrite.
++**Committed is not a state of the journal.** It is `operations.committed_ts`,
++set in the staging transaction that updates the rows, and the journal MUST NOT
++be rewritten for it.
++
++**Order of durability**, for `apply` and for `undo` alike:
++
++1. Write the journal, `written`, to `.journal-tmp-<ULID>` in the state
++   directory and `fsync` it.
++2. Rename it to `journal.json` and `fsync` the state directory.
++3. Write the new content to `scratch_path`, create it, set its metadata and
++   check it as [0005 §10.4][s104] (*File modes*) says, and `fsync` it.
++4. Rename it to `preimage_path` and `fsync` the owned file's directory.
++5. Publish: write the journal, `published`, under a new `.journal-tmp-<ULID>`,
++   `fsync` it, rename it over `journal.json` and `fsync` the state directory.
++6. Compare every file and kept pre-image again, then exchange `preimage_path`
++   with the owned file ([0005 §10.6][s106]).
++7. Check what was swapped out, as R7 reads a file (*How a path is read*), then
++   `fsync` the owned file's directory.
++
++Where step 6 finds a change, nothing is exchanged: the file at `preimage_path`
++is checked to hold exactly the new content and recorded as `rejected`, the
++journal is removed and its directory `fsync`ed, exit 4. Where that file holds
++something else, the journal and the file are kept, exit 4.
++
++After the checks of step 7 of apply, or of the undo, pass: one staging
++transaction updates the rows, sets `committed_ts` and records the pre-image
++(`before`). Only after it commits is the journal removed and its directory
++`fsync`ed. A rollback exchanges back, `fsync`s the owned file's directory,
++records the pre-image (`rejected`) and only then removes the journal
++([0005 §10.3][s103] step 8).
++
++*Source:* [0005 §10.4][s104] (field list, *Durability*, *File modes*),
++[§10.5][s105] ("for an undo the entries it removes"), [§10.6][s106].
++
++*Observable:* a journal under its final name is always complete and parses;
++killed after any step, the owned file holds the previous or the new content and
++never a part.
++
++### R2. Evidence on an `unverified` row
++
++A row becomes `unverified` only through `autobook resolve` (R8). The staging
++transaction that sets that status MUST also store these fields, taken from the
++journal, `approved_in` alone from staging. It MUST NOT read them from the ledger
++as `resolve` finds it: the user may have changed the entry since.
++
++| Field | Content | From the journal |
++|---|---|---|
++| `batch`, `operation_id` | the operation that wrote or matched | the same |
++| `kind` | `create` or `match` | `entries.kind` |
++| `entry` | canonical identity: a create, its proposal ID; a match, the matched entry's | `proposal_id`, or `apply_in.rows.match.identity` |
++| `hash` | the claim's fingerprint | `entries.hash` |
++| `postings` | what the entry booked | `entries.postings` |
++| `moved_accounts` | **every account the entry posted to when the row wrote or matched it** | `entries.moved_accounts` |
++| `row` | the row's own check inputs: date, amount, currency, postings, proposed postings, trade line, clearing account | the row's `apply_in.rows` object |
++| `approval` | the decision and, for a match, identity and fingerprint | `apply_in.rows` |
++| `match_mode` | `search`, `chosen`, or `null` for a create | `apply_in.rows.match.mode` |
++| `approved_in` | the `review_id` of the record that R1's reference finds, or `null` where there is none | none: `resolve` reads it from `reviews` in the same transaction |
++| `shown` | the baselines the approval was made over, "no set" kept apart from an empty set | `apply_in.rows.shown` |
++| `gate` | the gate results shown | `apply_in.rows.gate` |
++| `bound_to_shown` | as apply-in | `apply_in.rows.bound_to_shown` |
++| `approval_valid` | `false` once the approval is invalidated (R5) | `true` at first |
++| `errors` | the first load's errors, the baseline of R8's batch assertion | `errors` |
++| `files` | the step-1 files and hashes (R6, *What rules an entry out*) | `files` |
++
++The claim is derived from these and the row: account and currency the row's,
++`entry`, `hash`, status `unverified`.
++
++**Where.** In the staging store, with the row. v1 fixes these logical fields and
++not the columns (*Open questions*).
++
++**Until when.** Staging keeps the evidence "with the row until it is applied or
++rejected" ([0005 §10.4][s104]), and the row keeps its claim until a later
++`resolve` validates it or `--reject` records it `rejected`. Neither an edit of
++the ledger nor a reapproval drops the claim or `moved_accounts`. An undo whose
++removal of the row's entry is verified returns the row to `pending` (R8), which
++ends the `unverified` state and the evidence with it.
++
++Where `postings` and `moved_accounts` are missing, the rule of [apply-in,
++*A lost entry*][ai-lost] applies: the entry counts as having moved every one of
++the user's own accounts. A v1 journal always has both.
++
++*Source:* [0005 §10.4][s104] ("with the approval evidence and check inputs the
++journal held, which staging keeps with the row"), [§18.1][s181] (baselines
++"retained on `unverified` rows"), [§11.1][s111] (`reviews.baselines`).
++
++*Observable:* after `resolve` leaves a row `unverified` and the user then
++deletes its entry, staging still names every account that the entry posted to.
++
++### R3. Leaving out the batch's own and sibling writes
++
++This governs what a **check** counts: the searches and screens of step 6, of
++recovery and of every `resolve`, the first and every retry. It does **not**
++govern which rows hold each other: R4 finds the holds with nothing left out. It
++uses [apply-in, *What the batch
++wrote*][ai-wrote], with these meanings.
++
++- **Unique resolution.** An entry is left out as a write only while exactly one
++  entry of the whole ledger has its proposal ID. A copy, a verbatim one too,
++  makes both count ([0005 §18.1][s181]: "a verbatim copy counts, on the first
++  `resolve` as on a retry").
++- **The row's own write** is the uniquely resolved entry with its proposal ID
++  that passes the row's create read-back (W54, W55). It is left out of every
++  account and every search and screen for that row. An edit of its narration,
++  say, therefore does not end that, unlike for a sibling.
++- **A sibling's write** is the entry of another created row of the same batch,
++  one this run is validating or one whose status is `unverified` or `applied`,
++  while it resolves uniquely and has the recorded fingerprint: `applied_hash`
++  once the row is `applied`, before that `entries.hash` of the journal or the
++  evidence's `hash`. It is left out **only in the sibling's source account and
++  currency**, except from settlement evidence, where only the S1 trade
++  exemption of [0005 §18.1][s181] applies. In every other account it counts. An
++  edited one counts everywhere, like any entry.
++- **Both sides of a comparison.** What is left out MUST be left out of the set
++  found **and** of the set the approval in force was made over, one occurrence
++  of (identity, fingerprint) each. A review written for an `unverified` row
++  shows the sibling's entry, so a reapproval records it; left out of one side
++  only, that row could never pass.
++- **The fingerprint after a reapproval.** A reapproval writes nothing. A
++  create's records no fingerprint, so `hash` stays the one step 4 rendered. A
++  match's replaces `hash` with the one the new review showed (R5). A matched
++  row writes nothing, so its entry is never left out as a write.
++- **Rejected siblings count again.** From the transaction that records a row
++  `rejected`, its entry is no write of the batch: it counts in every search and
++  screen of every other row, in its own account too. The same holds for the
++  entry of a row an undo returned to `pending`, if one is still there.
++
++Leaving out concerns searches, screens and candidate counts. It never changes a
++balance.
++
++*Source:* [0005 §18.1][s181] ("leaves out of the **exact-match candidate
++counts** the entries this batch created that are still exactly as written ...
++and a row's own uniquely verified **created** entry is left out of every
++account and **every screen** searched for that row"), [§10.3][s103] step 6.
++
++*Observable:* two creates of −10.00 EUR on one account in one batch are both
++`applied` by a `resolve`: its search of the source account (R8.1, W29) finds
++the other row's entry and leaves it out. Once the user changes the narration of
++one of the two entries, neither row is `applied`, since that entry is now a
++candidate of the other row.
++
++### R4. Rows decided together
++
++**Holds.** An `unverified` row R **holds** another `unverified` row S where R's
++claim is a hard hold on S: an entry that R6 makes R's hold cover is in a search
++or screen of S's create, or is S's match; or S is a possible counterpart of R
++while R's entry is lost. **Holds are found on the ledger as it stands, before R3
++leaves anything out**: a sibling's entry as written is in the search, so two
++creates of one batch, account and amount within each other's match window hold
++each other. `resolve`, `--reject` and `decide` compute this on the ledger they
++loaded, under the writer lock. The rows of an `apply` journal that
++`resolve` is checking count as `unverified` for this.
++
++**Commit set.** Two rows are in one commit set where each holds the other,
++directly or through a chain of holds. Every `unverified` row is in exactly one
++set, possibly alone. The batch a row came from plays no part.
++
++1. The rows of a set MUST be decided in one staging transaction. The holds
++   between them are lifted for that check, and only then does R3 say what the
++   check counts: their entries count in every search and screen unless R3 leaves
++   them out. None is marked `applied` unless
++   all pass.
++2. `resolve --reject` and an `x` on an `unverified` row reject the whole set of
++   the row, never one alone.
++3. A hold from a row **outside** the set is not lifted. A run takes a holding
++   set before the set it holds. A row validated earlier in the run holds no
++   longer, since its claim is validated. A row still held by an `unverified`
++   row fails, and the listing names that row.
++
++**The three cases 0005 leaves open:**
++
++| Link between two `unverified` rows | Decided together | Rejecting one |
++|---|---|---|
++| A hard hold in one direction only: R holds S | No. R is decided on its own, then S | Rejecting R releases the link: its claim is gone, and its entry counts for S like any entry. S stays `unverified` and is checked on its own. Rejecting S leaves R as it was |
++| Through an entry that was edited or can no longer be located | As R6's footprint says. An edit never shrinks a footprint, so rows that held each other still do: together. A link in one direction is the case above | Together: rejecting one rejects both. One direction: as above |
++| Rows that hold each other from **different batches** | Yes, although `resolve` takes one batch's journal. `resolve --keep-current` of a journal decides only that journal's rows, so a row held from another batch fails there and becomes `unverified`. A later `resolve` of either batch then takes the whole set from staging | Rejecting one rejects both, whichever batch is named |
++
++"A trade with its settlement rows" ([0005 §10.4][s104]) has no case of its own
++in v1: the groups of S2 are out of scope, and settlement rows of S1 are
++governed by the holds above.
++
++*Source:* [0005 §10.4][s104] ("Rows that hold each other, and a trade with its
++settlement rows, are resolved together, never one alone: the holds between them
++are lifted for that check ... and none is committed unless all pass"),
++[§10.3][s103] (an `x` "is the same staging-only rejection as `resolve
++--reject`, **group-aware**"), [§8.2][s82].
++
++### R5. A reapproval of an `unverified` row
++
++`decide` records an `a` or `m` on an `unverified` row as a staging-only
++reapproval ([review-file R4][rf-r4]). It writes no entry, the row stays
++`unverified` until `resolve` passes, and it gives no new revision. It replaces
++evidence as follows.
++
++| Field of R2 | Reapproval of a create | Reapproval of a match |
++|---|---|---|
++| `batch`, `operation_id` | kept | kept |
++| `kind` | kept | kept |
++| `entry` | kept | kept |
++| `hash` | kept | **replaced** by the fingerprint the new review showed |
++| `postings` | kept | kept |
++| `moved_accounts` | kept | kept |
++| `row` | kept | kept |
++| `approval` | replaced: `create` | replaced: `match`, the same identity, the new fingerprint |
++| `match_mode` | kept, `null` | replaced: `search` for a confirmed `search` match, `chosen` for an `m` |
++| `approved_in` | replaced | replaced |
++| `shown` | replaced by the new record's | replaced by the new record's |
++| `gate` | replaced by the new review's results | replaced by the new review's results |
++| `bound_to_shown` | replaced, by [apply-in's rule][ai-r4] applied to the new review | kept, `null` |
++| `approval_valid` | replaced: `true` | replaced: `true` |
++| `errors`, `files` | kept | kept |
++
++**The claim and the accounts the entry posted to are kept** until `resolve`
++validates the row or it is `rejected`.
++
++**Which destination governs.** For a create, the destination is that of the
++evidence's `postings`: what the entry booked. A later proposal of the row, an
++invalidated or cleared `approved_account`, and a changed rule do not change it,
++and `decide` takes no edited account on an `unverified` row (review-file R4).
++`resolve` compares the entry with these postings. Where the current rules allow
++only another destination, the row cannot pass; the user ends it with
++`--reject`.
++
++**An invalidated approval without a reapproval.** A changed memo
++([0005 §18.1][s181]), or at `resolve` a changed trade recognition, a correction
++hold or a changed gate result ([0005 §10.4][s104]), sets `approval_valid` to
++`false`. `resolve` MUST NOT validate such a row, whatever the ledger holds. It
++leaves the row `unverified` with its evidence and claim, and lists "approval
++invalidated: review it again". The row passes only after a reapproval, or ends
++with `--reject`. v1 has no way to clear a correction hold, so a row under one
++cannot pass.
++
++*Source:* [0005 §18.1][s181] ("it needs a fresh, **staging-only** reapproval
++that writes no entry, after which `resolve` validates the existing entry
++against the new approval (§10.4; the details are the recovery
++specification's)").
++
++### R6. The footprint of a hard hold
++
++A hold "follows the write or the matched entry, not just its ID: an edit, a
++removed `autobook-id` or a lost identity never releases it"
++([0005 §8.2][s82]). The footprint below adds to W23, which states what apply
++queues while the entry is located and the least it queues while the entry is
++lost.
++
++**What a footprint is made of.**
++
++- **Booked**: every create that would have the entry in its searches or screens
++  as it was booked (identity `entry`, the evidence's `postings`, on the row's
++  date, or for a match on every day of the line's match window), as
++  [apply-in, *A lost entry*][ai-lost] says.
++- **Current**: every create that has an entry of identity `entry`, as it now
++  stands, in a search or screen; and every match to that identity.
++- **Possible**: every match to a possible entry, and every create that has a
++  possible entry in a search or screen (below).
++- **Counterpart**: every possible counterpart of the claiming row, as
++  [apply-in, *A lost entry*][ai-lost] says.
++
++**The four states of the row's own entry:**
++
++| State | How it is reached | Located | The footprint |
++|---|---|---|---|
++| Edited, still found by its identity | a create, or a match named by its `autobook-id`, edited with the ID left on it | yes | booked and current. Where the entry found has another fingerprint than `hash`, also every match to, and create screening, an entry that has `hash` and is not ruled out |
++| Not locatable | its `autobook-id` was removed or changed, a hand-written match was edited, or the entry was deleted | no | booked, possible and counterpart |
++| Locatable again | the user put the ID, the old text or the entry back | yes | as for a located entry: booked and current. Possible and counterpart end. No command is needed |
++| Never in the kept file | a create only: no loaded file holds the entry, because the owned file the user kept does not come from the new content (below) | no | as not locatable |
++
++An identity that is on more than one entry is located, and every copy is in the
++footprint.
++
++**Never in the kept file** is defined by this condition and by no row of R7: the
++version now at the owned path was never the new content, nor a later save of it.
++That is so where
++
++- the exchange never ran, whatever became of the pre-image or of the owned file
++  meanwhile: M02 to M08, and M17 to M19 and M21 to M24 after a crash before the
++  exchange, for example; or
++- the previous content or a foreign version was exchanged back: M12d and M16a,
++  for example.
++
++The same rows are also reached otherwise. Where a program wrote the previous
++content over the exchanged file (M04 after the exchange), the entry **was** in
++the file and was overwritten: that is "not locatable".
++
++The evidence of R2 cannot in general tell this state from a deleted entry or a
++removed ID: it records what the operation rendered, not which version of the
++owned file the user kept. v1 therefore treats it exactly like them. The row is
++`unverified`, not because "its entry is present" ([0005 §10.4][s104] says so,
++and here it is not) but because it did not pass. The listing says that no entry
++was found. The row keeps its claim and `hash` until `resolve` finds a passing
++entry or the user rejects it, and the user books the line by hand.
++
++**What rules an entry out.** Autobook never says which entry the edited one is:
++"Autobook cannot tell which entry the edited one is, and it does not try"
++([0005 §8.2][s82]). It says only which entries **cannot** be it. While the
++entry is lost, every entry of the ledger is a **possible entry** unless one of
++these rules it out:
++
++| Rules the entry out | Applies to |
++|---|---|
++| It was read from the text of a file that the evidence's `files` lists, at that path, and the file still has that SHA-256 | **a create only** |
++| A validated claim of the row's account and currency names it | a create and a match |
++| It is not nobody's for the claiming row's account, in the sense of [apply-in R5][ai-r5] | a create and a match |
++
++- A file that is unchanged since step 1 did not hold the entry that the
++  operation had yet to write. So none of its entries is it.
++- For a match the file rule does **not** apply. A change in another file, a
++  plugin or a booking option say, can change what an unchanged text loads as,
++  and so the content hash of the very entry that was matched.
++- **Nothing else rules an entry out**: not its amount, currency, account, date,
++  payee, narration, flag, tags, links or postings, since an edit can change any
++  of them. Neither does its fingerprint, equal to `hash` or not. So in a
++  changed file, nothing but a validated claim or ownership can be ruled out
++  safely.
++- A check that does not hold the evidence's `files` MUST NOT apply the file
++  rule. It counts more entries as possible, never fewer.
++
++This widens W23's "by its fingerprint or by its amount" to every possible
++entry: an edit that changed the amount would otherwise escape the hold.
++
++**What releases a hold.** No state does. An edit, a removed ID, an "unrelated"
++judgement (`u`) and an approval over shown candidates leave it in place
++([0005 §8.2][s82]: "no approval over shown candidates — however exactly the
++baseline matches — overrides it"; [§18.1][s181]: "The entry stays evidence for
++duplicate screening either way"). It ends when its row is `applied`, is
++`rejected`, or returns to `pending` after an undo verified that its write is
++gone. Within a commit set it is lifted for that check alone (R4).
++
++*Source:* [0005 §8.2][s82] ("while it cannot be located, every possible
++counterpart waits for an attended resolution (the footprints it covers: the
++recovery specification, §10.4)").
++
++*Observable:* after the user removes the `autobook-id` from the entry of an
++`unverified` create and raises its amount, a match to it for that new amount is
++still queued.
++
++### R7. Automatic recovery
++
++`apply` and `undo` MUST recover a journal under the writer lock before they do
++anything with the ledger. `propose`, and a `decide` that would record a
++decision, refuse with exit 4 while a journal exists ([0005 §10.4][s104]).
++
++**Before the table.** A `.journal-tmp-<ULID>` is removed: no exchange follows
++one. A journal of an unknown `contract` or `version`, or one that does not
++parse, is left alone: exit 4. A journal whose `store_id` is not the store's is
++refused: exit 2. Recovery removes `scratch_path` where it exists, since it
++never reached the ledger.
++
++**How a path is read.** The owned path and `preimage_path` are looked at with
++`lstat`, and opened with `O_NOFOLLOW` and `O_NONBLOCK`, so a symbolic link is
++not followed and a FIFO does not hang the run. The content and the metadata are
++those of the open file (`fstat`), which MUST be a regular file. *Missing* means
++that `lstat` finds nothing. An owned path that is not a regular file counts as
++*neither*. A `preimage_path` that is not a regular file counts as *other*,
++whatever a link there points to, and is never exchanged in (M16d).
++
++**Before any exchange back** ([apply-in, *The owned path*][ai-path]), both paths
++MUST be looked at once more, immediately before it: each is still a regular
++file, and the file at `preimage_path` is the one recovery checked (the same
++device and inode). Otherwise nothing is exchanged, every file and the journal
++are kept, exit 4. After an exchange back, the file at the owned path MUST be
++that same file. Where it is not, Autobook resolves nothing further, as in M12h.
++
++**The row for a committed operation** comes first and ends the matter.
++
++| Row | Condition | What recovery does | Exit |
++|---|---|---|---|
++| M00 | staging records `operation_id` as committed, whatever the files hold | removes the journal and `fsync`s its directory; validates and restores nothing | continue |
++
++*continue*: the run goes on, and its exit code is its own.
++
++**The other 24 combinations**, for an operation that is not committed:
++
++- **Owned**: the owned file has the *before* hash, the *after* hash, or
++  *neither*.
++- **Pre-image**: the file at `preimage_path` is *missing*, holds the *previous*
++  content, holds the *new* content (*rendered*), or is anything else (*other*),
++  a path that is not a regular file included.
++- **Journal**: *written* or *published*.
++
++**Owned file has the *before* hash.** The exchange never happened, or was
++undone. The owned file's directory is `fsync`ed first.
++
++| Row | Pre-image | Journal | What recovery does | Exit |
++|---|---|---|---|---|
++| M01 | missing | written | nothing to keep: removes the journal | continue |
++| M02 | missing | published | keeps the journal: a version Autobook was keeping is gone | 4 |
++| M03 | previous | written | keeps the journal and the file, records nothing | 4 |
++| M04 | previous | published | keeps the journal and the file, records nothing | 4 |
++| M05 | rendered | written | **a**, the pre-image has the writer's metadata: records it `rejected`, removes the journal. **b**, it has not: keeps both, records nothing | a: continue; b: 4 |
++| M06 | rendered | published | **a** and **b** as M05 | a: continue; b: 4 |
++| M07 | other | written | keeps the journal and the file, records nothing | 4 |
++| M08 | other | published | keeps the journal and the file, records nothing | 4 |
++
++After *continue* no proposal row has changed, and the batch is applied, or
++undone, from the start.
++
++**Owned file has the *after* hash.** The operation wrote and was never
++validated. The **live metadata** is the owned file's, the **pre-image
++metadata** that of the file at `preimage_path`; each is *right* where it is the
++writer's metadata.
++
++"Cannot occur" below: the exchange runs only after the published journal is
++durable, so with a *written* journal the owned file has the *after* hash only
++if a person copied Autobook's own new content over it. A run that finds it
++anyway MUST treat it as the row with the *published* journal named there.
++
++| Row | Pre-image | Journal | What recovery does | Exit |
++|---|---|---|---|---|
++| M09 | missing | written | cannot occur; as M10 | 4 |
++| M10 | missing | published | keeps the journal, marks nothing: it can neither hash nor exchange back, and names the missing path | 4 |
++| M11 | previous | written | cannot occur; as M12 | as M12 |
++| M12 | previous | published | branches M12a to M12h | below |
++| M13 | rendered | written | cannot occur; as M14 | 4 |
++| M14 | rendered | published | not the previous content: **a**, live metadata right: exchanges back and keeps the journal. **b**, live metadata not right: exchanges nothing, keeps every file and the journal. **c**, the exchange back swaps out something other than it checks for: keeps every version | 4 |
++| M15 | other | written | cannot occur; as M16 | 4 |
++| M16 | other | published | a regular file: **a**, **b** and **c** as M14. **d**, not a regular file: exchanges nothing, keeps what is there and the journal, and names the path | 4 |
++
++The branches of M12. Where the pre-image metadata is right and so is the live
++metadata, steps 6 and 7 run (R7.1).
++
++| Branch | Condition | What recovery does | Rows after an `apply` | Rows after an `undo` | Exit |
++|---|---|---|---|---|---|
++| M12a | metadata right, checks pass | `fsync`s the owned file's directory, commits, removes the journal | `applied`; the others as [apply-in R12][ai-r12] | `pending` | continue |
++| M12b | metadata right, a check fails, another ledger file changed included | restores the previous content, records the pre-image `rejected`, removes the journal | unchanged; none `applied` | each keeps its pre-undo status and claim | 6 |
++| M12c | pre-image metadata right, live metadata not | leaves the file, keeps the journal | unchanged | unchanged | 4 |
++| M12d | pre-image metadata not right, live metadata right | exchanges back, so what was swapped out is at the owned path again; keeps the journal | unchanged | unchanged | 4 |
++| M12e | neither right | exchanges nothing, keeps every file and the journal | unchanged | unchanged | 4 |
++| M12f | the checks run, and the owned file or its metadata changes meanwhile | leaves the file, keeps the journal | unchanged | unchanged | 4 |
++| M12g | a check fails, and at the restore the owned file no longer has the new content and the writer's metadata | exchanges nothing, keeps the journal | unchanged | unchanged | 4 |
++| M12h | an exchange back, of M12b or M12d, swaps out something other than it checks for | keeps every version as a file beside the journal | unchanged | unchanged | 4 |
++| M12i | immediately before an exchange back, of M12b or M12d, a path is no longer the regular file it was | exchanges nothing, keeps every file and the journal | unchanged | unchanged | 4 |
++
++M12i applies to the exchange back of M14a and M16a too. In M14 and M16, *apply*
++and *undo* rows both stay unchanged.
++
++**Owned file has *neither* hash.** Someone changed it. Recovery touches
++nothing, marks nothing and keeps the journal. `autobook status` shows the
++interrupted batch.
++
++| Row | Pre-image | Journal | What recovery does | Exit |
++|---|---|---|---|---|
++| M17 | missing | written | touches nothing | 4 |
++| M18 | missing | published | touches nothing | 4 |
++| M19 | previous | written | touches nothing | 4 |
++| M20 | previous | published | touches nothing | 4 |
++| M21 | rendered | written | touches nothing | 4 |
++| M22 | rendered | published | touches nothing | 4 |
++| M23 | other | written | touches nothing | 4 |
++| M24 | other | published | touches nothing | 4 |
++
++#### R7.1 The checks of M12, the restore and the commit
++
++The checks run against the journal's baseline, not against the ledger as it
++stands: the other files' hashes, the errors and the balances are the journal's.
++Ledger 6 is a fresh load.
++
++- **For an apply**: every check of [apply-in R6][ai-r6] whose *Steps* name 6 or
++  7, on `apply_in` and the rows of `entries`, with what step 1 found taken from
++  the journal.
++- **For an undo**, its own checks and never apply's
++  ([0005 §10.5][s105]): no removed proposal ID is in the ledger; no error that
++  `errors` does not have; the owned file is the previous content with exactly
++  the removed spans taken out, and no other file changed; every account the
++  removed entries posted to moved by exactly minus those postings, and no other
++  moved; every kept pre-image has its hash; and last, immediately before
++  staging is updated, the live files and the include set equal the read-back
++  snapshot.
++
++The **kept pre-images** are those staging records when recovery runs; where the
++store is lost ([0005 §11.1][s111]), those of `first_call.preimages`.
++
++The **restore** is the checked exchange back of [0005 §10.6][s106]. It runs only
++while the owned file still has the new content and the writer's metadata, and
++after the look at both paths above.
++
++The searches that apply runs in step 3 alone (W29, W30, W32 to W34) are not
++repeated here. Recovery fails the batch when any other ledger file changed, so
++they would find what they found before the write. `resolve` accepts a changed
++ledger and repeats them (R8.1).
++
++The **commit** is one staging transaction. For an apply it records what
++[apply-in R12][ai-r12] records for an `applied` outcome, from `entries`,
++`left_out` and the checks' results. For an undo it returns the removed and the
++released rows to `pending`, clears `applied_entry`, gives each a new revision
++and releases the claim of each released row ([0005 §10.5][s105]); a
++relinquished `rejected` row keeps its status and revision. Both set
++`committed_ts` and record the pre-image as `before`. **Recovery of an undo
++never marks a row applied.**
++
++*Source:* [0005 §10.4][s104] (the three hash cases and staging first),
++[§10.3][s103] steps 7 and 8, [§10.5][s105], [§10.6][s106].
++
++### R8. `autobook resolve`
++
++`resolve` is attended and runs under the writer lock. It **never writes a ledger
++file**, never treats a row as validated because its proposal ID is present, and
++never creates an entry. With `--dry-run` it lists what it would do and changes
++nothing: no file, no staging, no journal, no cleanup.
++
++It has two forms, and the state decides what the first does:
++
++| Command | State | What it does |
++|---|---|---|
++| `resolve BATCH --keep-current` | the journal is BATCH's, `apply` | R8.1 |
++| | the journal is BATCH's, `undo` | R8.2 |
++| | no journal; BATCH has `unverified` rows | R8.3, the later resolve |
++| | the journal is another operation's | refused, exit 4 |
++| | none of these | nothing to do, exit 1 |
++| `resolve --reject ID` | no journal; ID names an `unverified` row | R8.4 |
++| | a journal exists | refused, exit 4 |
++| | ID names no `unverified` row | usage error, exit 2 |
++
++A journal whose operation is committed is only cleaned up (M00), exit 0.
++
++`resolve` loads the ledger as step 1 does, with its checks. A load it cannot
++use refuses the run (exit 4). A changed or missing kept pre-image does not
++refuse it: that is a batch assertion below.
++
++**The last comparison.** The writer lock does not bind an editor, so a file can
++change while `resolve` checks or waits for an answer. Immediately before its
++staging transaction, and after every confirmation, `resolve` MUST compare again,
++as W76 does: every live ledger file and the include set with the snapshot that
++**this run** loaded, and every kept pre-image with the hash this run saw. Where
++anything differs, no staging changes, a journal stays, and the run exits 4; the
++next run checks the ledger as it then stands. An edit made before the run loaded
++the ledger is no difference: accepting it is what `resolve` is for. This holds
++for R8.1 to R8.4, since holds and commit sets are read from the ledger too.
++
++**Versions held** (R8.1, R8.2). Every version of the owned file that Autobook
++holds is recorded as a pre-image with `kind` `conflict`: the file at
++`preimage_path`; every file kept beside the journal by a failed exchange back;
++every `.autobook-preimage-<batch>-*` file of the batch that is not yet recorded;
++and the journal's `previous_content`, written first to such a file where neither
++the owned file nor one of these holds it (prepared at `scratch_path`, `fsync`ed
++and renamed, so a crash leaves no half version). A missing file is reported and
++not recorded. Files are read as R7 says (*How a path is read*): a path that is
++not a regular file is reported, never followed, not recorded and left there, and
++holds no version. The owned file is left as it is.
++
++#### R8.1 `--keep-current` for an apply
++
++**Per row** of `entries`, against the ledger as it stands, "as the read-back
++would" ([0005 §10.4][s104]): the checks of [apply-in R6][ai-r6] whose *Steps*
++name 6, and of step 3 alone these:
++
++- **W14 and W19**, for the current rules;
++- **W29, W30, W32, W33 and W34**, the duplicate searches of a create. The user
++  may have booked the payment by hand while the batch was stuck, and a
++  transfer's other side too. "Every other entry counts, also one the user added
++  after the batch (`autobook resolve` checks the ledger as it stands)"
++  ([0005 §18.1][s181]).
++
++They run on the row's check inputs and approval, with R3 and R4, and under the
++current rules: the holds in force (W14), trade recognition (W19) and the gate
++are taken as they are now, as are claims, lines, accounts, clearing accounts and
++bookmarks. A changed one of the first three invalidates the approval (R5). A
++create that was never in the kept file fails W54. A create that fails a
++duplicate search stays `unverified`, and the listing names each entry found. The
++user deletes the second entry, or approves the row over it in a new review: the
++create is then bound to the set shown (R5): W31 holds it to exactly that set,
++W33 and W34 count only what is outside it, and W29, W30 and W32 do not apply.
++
++W17, W18 and W37 to W43 are not repeated. They decide whether an entry may be
++written, and this one is there: W54 compares it with the approved postings, W33
++and W34 find another side that is booked, and R4's holds make an unbooked other
++side wait.
++
++**For the batch**: no load error that `errors` does not have, and every kept
++pre-image unchanged (from S2, also the position assertions). No balance
++movement, closing balance or file hash is checked, and no statement completes.
++
++| A row of `entries` | Status it gets |
++|---|---|
++| passes, its whole commit set passes, and the batch assertions hold | `applied`, with `applied_entry`, `applied_hash` (the fingerprint of the entry as validated) and `batch` |
++| fails a check, is in a set with a row that fails, or a batch assertion fails | `unverified`, with the evidence of R2 and a new revision; the difference is listed |
++
++Where a batch assertion fails, **every** row of the batch becomes `unverified`.
++A row of `left_out` is not touched, and is listed. A row staging no longer
++holds, as after a lost store, is listed and skipped. One staging transaction
++records the rows, the evidence, the pre-images and `committed_ts`; then the
++journal is removed and its directory `fsync`ed. Exit 0, also where rows are
++left `unverified`.
++
++#### R8.2 `--keep-current` for an undo
++
++Only the created rows, those of `removed`, are checked.
++
++| A created row | Status it gets |
++|---|---|
++| its removal is verified | `pending`, as a successful undo: `applied_entry` cleared, claim released, new revision, evidence dropped |
++| its entry is still present: the proposal ID, `rendered_hash` or `removed_hash` is in the ledger | keeps its pre-undo status and claim, and is listed |
++| an edited copy cannot be ruled out, and the user does not confirm the removal | keeps its pre-undo status and claim, and is listed |
++| an S1 trade create whose dependency check of [0005 §18.1][s181], repeated on the current ledger, the user does not confirm | keeps its pre-undo status and claim |
++
++A removal is **verified** where none of the three is in the ledger: the ID, the
++fingerprint of the entry as Autobook wrote it (`rendered_hash`), and that of the
++entry as the undo removed it (`removed_hash`). The two fingerprints differ where
++the user had edited the entry before the undo. Put back without its
++`autobook-id`, that text is still the row's entry, and the user is not asked. A
++fingerprint counts only on an entry that does not carry another staged row's
++proposal ID: two rows can have written entries that read the same.
++
++**An edited copy cannot be ruled out**, and the user is asked, unless the owned
++file has the *after* hash and every other file and the include set are as
++`files` has them. The question MUST show the row and the text that was removed
++(from `previous_content`, by `offset` and `length`). It MUST also list the
++entries most likely to be the copy: those that are nobody's for the row's
++account ([apply-in R5][ai-r5]) and move that account within the row's match
++window, at any amount, in a file that differs from `files` or in the owned file.
++It says that this list proves nothing, also when it is empty: an edit can have
++changed any field, the date and the account included (R6).
++
++A matched row (`released`) goes through the staging-only undo, to `pending`
++with its claim released and a new revision, whenever the operation is
++committed. A `rejected` row is not touched.
++
++A result that would split a commit set, one row to `pending` and another left
++`unverified`, "leaves the operation uncommitted, with its journal intact"
++([0005 §10.4][s104]): no staging change, exit 4. Otherwise one transaction
++records the rows, the pre-images and `committed_ts`, the journal is removed,
++exit 0.
++
++#### R8.3 A later `resolve`
++
++The journal is gone and the evidence is in staging. The rows are BATCH's
++`unverified` rows and every row of another batch that is in a commit set with
++one of them. Each is checked as in R8.1, on its evidence and on the ledger as it
++stands, with its own `errors` as the baseline. A row whose `approval_valid` is
++`false` fails.
++
++A set becomes `applied`, and its evidence is dropped, where every row of it
++passes, every error of the load is in the `errors` of **each** of its rows, and
++every kept pre-image is unchanged. Its rows are updated together, whichever
++batch each came from. A row that does not pass stays `unverified` as it is,
++with no new revision; one whose approval this run invalidates gets one. One
++staging transaction records the run. Exit 0.
++
++#### R8.4 `--reject ID`
++
++It takes the whole commit set of ID (R4), lists the rows and asks for
++confirmation. In one staging transaction each row becomes `rejected`, with a
++new revision, no approval in any review record, no evidence and no claim. Its
++entry is left as the user's: no later undo removes it, and Autobook never
++creates a second entry for the line. Nothing is written to the ledger. An `x`
++on an `unverified` row in a review file does the same ([0005 §10.3][s103]).
++Exit 0.
++
++#### R8.5 Exit codes
++
++| Code | When | Written |
++|---|---|---|
++| 0 | done, rows that stay or become `unverified` included; a `--dry-run` that found work | as above; nothing under `--dry-run` |
++| 1 | no journal of BATCH and no `unverified` row of it | nothing |
++| 2 | usage or configuration error, an ID that names no `unverified` row, a store mismatch | nothing |
++| 4 | the writer lock is held; the ledger cannot be loaded as step 1 requires, or a file changed during the run (*The last comparison*); a journal of another operation; an undo result that would split a commit set; the user declines the confirmation of R8.4 | no staging change; the journal stays |
++
++#### R8.6 Crash points
++
++`resolve` is crash-safe like a write ([0005 §10.4][s104]).
++
++| Stops | State left | The next run |
++|---|---|---|
++| before the staging transaction, version files written or not | journal intact, staging unchanged | `resolve` repeats and records the files already there; `apply` or `undo` recovers by R7 |
++| after the transaction, journal still there | the operation is committed | removes the journal (M00) |
++
++R8.3 and R8.4 have no journal: their one transaction happens or does not.
++
++*Source:* [0005 §10.4][s104] (*Resolving a conflict by hand*), [§4.2][s42],
++[§4.3][s43], [§10.3][s103] (`x` on an `unverified` row).
++
++## Versioning and compatibility
++
++While v1 is a draft it may change in place, and promises no compatibility
++([ADR-0004][adr4]). Once stable, a field of the journal or of the evidence that
++is added, removed or given another meaning, and a changed row of R7, need a new
++`version`. A journal outlives the process that wrote it, and may outlive the
++installed Autobook: a later version MUST either recover a v1 journal by this
++specification or refuse it without touching anything (exit 4). The same holds
++for the evidence on rows that are still `unverified` after an upgrade.
++
++## Conformance
++
++An implementation conforms when it passes the tests below. All use synthetic
++ledgers and statements and kill the process at a named point.
++
++**Common setup J.** A main file that includes `accounts.bean`, the user's
++`hand.bean` and the owned file. Batch B: create `c1` (Checking −10.00 EUR to
++Groceries), create `c2` (Checking −20.00 to Leisure) and the `search` match `m1`
++(Checking −30.00, the entry H of `hand.bean`), all of one date and all marked
++`a` in review file F.
++**Setup U**: J applied, then `autobook undo B`, confirmed. **Setup V**: J killed
++at K4, a program then adds to the owned file a hand entry that does not balance,
++`autobook resolve B --keep-current` runs (all three rows `unverified`), and the
++user removes that entry.
++
++**Kill points**: K1, the journal durable, the new content not yet at
++`preimage_path`; K2, it is there, the journal not published; K3, published, not
++exchanged; K4, exchanged, not committed; K5, committed, the journal not removed;
++K6, exchanged back by a rollback, the journal not removed. A "save" is another
++program's write of a comment line, in place.
++
++**meta-edit** is a change of metadata that leaves the content alone. The ledger
++of such a test has mode `0640`, and the test runs **four times**, each run with
++the same required result:
++
++1. the mode is set to `0600`;
++2. a named-user ACL entry is added that leaves the mode at `0640`;
++3. a `user.*` extended attribute is set;
++4. the group is changed to another group of the user's.
++
++An implementation that compares the mode alone passes only the first. Where the
++test host has no second group or no ACLs, that run is reported as skipped, never
++as passed.
++
++"Unchanged" means byte-identical to the state at the edit point, and for staging
++equal to the state before the run.
++
++### Requirements to tests
++
++| Requirement | Tests |
++|---|---|
++| R1 | JT1 to JT4 |
++| R2 | EV1, EV2 |
++| R3 | RT1 to RT6 |
++| R4 | CS1 to CS9 |
++| R5 | RA1 to RA3 |
++| R6 | FP1 to FP6 |
++| R7 | T00 to T24, mapped in their table; BT1 to BT7, what comes before the table |
++| R8 | RS1 to RS18, KP1 to KP5 |
++
++### Journal, evidence, retries, commit sets, reapproval, footprint
++
++| Test | Setup | Crash or edit point | Command | Required staging | Required ledger | Exit |
++|---|---|---|---|---|---|---|
++| JT1 | J | K3 | read the journal | unchanged. The journal has every field of R1's tables with its type, none more, and `null` only where they allow it; `files`, `errors`, `balances`, `owned`, `previous_content` and `after_sha256` are those of the files; `entries` has `c1`, `c2` and `m1`, `m1`'s `moved_accounts` being H's accounts; `apply_in` and `first_call` equal what the writer was given; `removed` and `released` are `null` | unchanged | — |
++| JT2 | J applied; edit the narration of `c1`'s entry; then `undo B`, confirmed | K3 | read the journal | unchanged. The same check of every field; `removed` has `c1` and `c2`, each span being exactly its entry's lines, `c1`'s `removed_hash` differing from its `rendered_hash` and `c2`'s equal to it; `released` has `m1`; `apply_in`, `entries` and `left_out` are `null` | unchanged | — |
++| JT3 | J, and again U | kill after each of R1's steps 1 to 7 | `apply --from F`, or `undo B` | as the row of R7 that the state matches | never a part of either content | as that row |
++| JT4 the reference | CS1's batch | K3 | read the journal and `reviews` | exactly one record has a non-null `approved` for `c3`, and its `shown` equals `apply_in.rows.shown` of `c3`. `propose` and `decide` then exit 4 and leave it so | unchanged | 4 |
++| EV1 | J | as setup V | `resolve B --keep-current` | each row has every field of R2; `m1`'s `moved_accounts` are H's accounts | unchanged | 0 |
++| EV2 | V | delete H | `resolve B --keep-current` | `m1` `unverified`, `moved_accounts` as in EV1 | unchanged | 0 |
++| RT1 siblings | V with `c1` and `c2` both −10.00, neither approved over a shown candidate | none | `resolve B --keep-current` | both `applied`: W29 finds the other's entry for each and leaves it out | unchanged | 0 |
++| RT2 | as RT1 | a review written in V, saved with `a` on both, `decide` | `resolve B --keep-current` | both `applied`: the sibling is left out of the shown set too | unchanged | 0 |
++| RT3 a copy | as RT1 | copy `c2`'s entry verbatim | `resolve B --keep-current` | `c1` and `c2` stay `unverified`. The listing gives `c2` as found twice **and**, for `c1`, both of `c2`'s entries as candidates: neither is left out | unchanged | 0 |
++| RT4 | as CS1 | `resolve --reject` of `c3`, whose set is `c3` alone | `resolve B --keep-current` | `m1` stays `unverified`: the entry of `c3` is a second candidate | unchanged | 0 |
++| RT5 an edited sibling | as RT1 | change the narration of `c2`'s entry | `resolve B --keep-current` | both stay `unverified`: `c2` passes its own checks, and its entry, no longer as written, is a candidate of `c1` | unchanged | 0 |
++| RT6 reapproval over it | after RT5 | a new review, `a` on both, `decide` | `resolve B --keep-current` | before the `resolve`, `c2`'s `hash` is still the rendered one; after it both are `applied`, `c2` with the edited entry's fingerprint as `applied_hash` | unchanged | 0 |
++| CS1 | V with a further create `c3` of −30.00 in the batch, approved over H, so that `m1` holds `c3` and not the reverse | none | `resolve B --keep-current` | `m1` decided first and `applied`, then `c3` `applied` | unchanged | 0 |
++| CS2 | as CS1 | none | `resolve --reject` of `m1` | `m1` `rejected`; `c3` `unverified` with its claim | unchanged | 0 |
++| CS3 | V with `c1` and `c2` both −10.00 | remove the `autobook-id` of `c1`'s entry | `resolve --reject` of `c2` | both `rejected`: the lost entry keeps the set | unchanged | 0 |
++| CS4 | V with `c1` and `c2` both −10.00 | change `c1`'s amount to −11.00 | `resolve B --keep-current` | both stay `unverified` | unchanged | 0 |
++| CS5 two batches, reject | batch B holds `c1` alone, `unverified` as in V; then batch B2 with one create `d1` of −12.00 goes the same way | change `c1`'s entry to −12.00 and `d1`'s to −10.00 | `resolve --reject` of `d1` | `c1` and `d1` `rejected`, in one transaction | unchanged | 0 |
++| CS6 | V with three creates of −10.00 dated the 1st, 5th and 9th | none | `resolve --reject` of the first | all three `rejected`, in one transaction | unchanged | 0 |
++| CS7 two batches, one fails | as CS5 without the edit. Then a clearing account is configured for Checking's source, its `open` added, and `propose` run: every entry of Checking is now settlement evidence for its rows, so `c1` and `d1` hold each other with both entries as written. A new review, `a` on both, `decide` | a later statement repeats `d1`'s line with another memo; `propose` invalidates `d1` alone | `resolve B --keep-current`; and, instead, `resolve B2 --keep-current` | both stay `unverified`: `c1` passes its checks and is not `applied` alone | unchanged | 0 |
++| CS8 two batches, both pass | after CS7, a new review, `a` on `d1`, `decide` | kill before the commit; run again | `resolve B --keep-current`; and, instead, `resolve B2 --keep-current` | both `unverified` after the kill; then both `applied`, in one transaction, whichever batch is named | unchanged | 0 |
++| CS9 holds before exclusions | RT1's rows | none | `resolve --reject` of `c1` | both `rejected`, although each entry is one that R3 leaves out | unchanged | 0 |
++| RA1 | V with `m1` a `chosen` match and H carrying an `autobook-id` | change H's narration; a new review, `m` on H, `decide` | `resolve B --keep-current` | fields replaced and kept as R5's table, `hash` the new fingerprint; `m1` `applied` | unchanged | 0 |
++| RA2 | V | a later statement repeats `c1`'s line with another memo; `propose` | `resolve B --keep-current` | `c1` `unverified`, `approval_valid` `false`, listed | unchanged | 0 |
++| RA3 | after RA2 | a new review, `a` on `c1`, `decide` | `resolve B --keep-current` | `c1` `applied`, with the booked destination, also where the new proposal names another | unchanged | 0 |
++| FP1 edited | V | change the narration of `c1`'s entry; approve a create of −10.00 over it | `apply --from` | the new row `pending`, queued | unchanged | 0 |
++| FP2 removed ID | V | remove `c1`'s `autobook-id`, set its amount to −13.00; approve a match of a −13.00 line to it | `apply --from` | the match queued | unchanged | 0 |
++| FP3 edited hand match | V | edit H's amount to −31.00; approve a match of a −31.00 line to it | `apply --from` | the match queued | unchanged | 0 |
++| FP4 locatable again | after FP2 | put the ID and the amount back | `resolve B --keep-current` | `c1` `applied` | unchanged | 0 |
++| FP5a never exchanged | J killed at K3, a save into the file at `preimage_path`, `apply --from F` (exit 4, M08) | none | `resolve B --keep-current` | `c1`, `c2` `unverified`, listed as not found, with their claims; `m1` `applied` | the previous content | 0 |
++| FP5b exchanged back | J killed at K4, meta-edit the pre-image, `apply --from F` (exit 4, M12d) | none | `resolve B --keep-current` | as FP5a | the previous content | 0 |
++| FP6a ruled out | V, `hand.bean` unchanged | remove `c1`'s `autobook-id` | `resolve B --keep-current` | `m1` `applied`: H is ruled out; `c2` `applied`; `c1` `unverified` | unchanged | 0 |
++| FP6b not ruled out | as FP6a | also add a comment to `hand.bean` | `resolve B --keep-current` | `m1` stays `unverified`, held by `c1` | unchanged | 0 |
++
++### Automatic recovery
++
++**Before the table.** Each on setup J, killed as stated, with `apply --from F`.
++
++| Test | Kill point, then edit | Required staging | Required ledger and journal | Exit |
++|---|---|---|---|---|
++| BT1 | K4, the journal's `version` set to 2 | unchanged | unchanged, the journal kept | 4 |
++| BT2 | K4, the journal's `contract` changed; and again with the journal cut in half | unchanged | unchanged, the journal kept | 4 |
++| BT3 | K4, the journal's `store_id` changed | unchanged | unchanged, the journal kept | 2 |
++| BT4 | killed in step 1 of R1's order: only `.journal-tmp-<ULID>` is there | `applied` | two entries appended; the scratch journal removed | 0 |
++| BT5 | killed in step 3: `scratch_path` holds half the content | `applied` | two entries appended; the scratch file removed | 0 |
++| BT6 | K4, move the owned file away and link to it from the owned path | unchanged | the link and its target unchanged, the journal kept (*neither*, M20) | 4 |
++| BT7 | K3, and again K4: replace the pre-image by a FIFO | unchanged | the run ends without waiting for a writer; the owned file unchanged, the FIFO and the journal kept (M08, M16d) | 4 |
++
++Each test below names its row or branch. The command is `apply --from F` where
++the journal is an apply's (setup J), and `undo B` again where it is an undo's.
++After *continue*, a test of J expects `c1`, `c2` and `m1` `applied` and two
++entries appended, exit 0.
++
++| Test | Row, branch | Setup | Kill point, then edit | Required staging | Required ledger | Exit |
++|---|---|---|---|---|---|---|
++| T00 | M00 | J | K5, then a save | rows as committed; journal removed | unchanged | 0 |
++| T01 | M01 | J | K1 | `applied` | two entries appended | 0 |
++| T02 | M02 | J | K3, delete the pre-image | unchanged | unchanged | 4 |
++| T03 | M03 | J | K2, write the previous content over the pre-image | unchanged | unchanged | 4 |
++| T04 | M04 | J | K4, write the previous content over the owned file | unchanged | unchanged | 4 |
++| T05a | M05a | J | K2 | the pre-image `rejected`; rows `applied` | two entries appended | 0 |
++| T05b | M05b | J | K2, meta-edit the pre-image | unchanged | unchanged | 4 |
++| T06a | M06a | J | K3; and again K6, the rollback's cause removed | as T05a | two entries appended | 0 |
++| T06b | M06b | J | K3, meta-edit the pre-image | unchanged | unchanged | 4 |
++| T07 | M07 | J | K2, a save into the pre-image | unchanged | unchanged | 4 |
++| T08 | M08 | J | K3, a save into the pre-image | unchanged | unchanged | 4 |
++| T08-link | M08 | J | K3, move the pre-image away and link to it from its path | unchanged | unchanged, the link not followed | 4 |
++| T10 | M10 | J | K4, delete the pre-image | unchanged | unchanged | 4 |
++| T12a-apply | M12a | J | K4 | rows `applied`, `committed_ts` set, pre-image `before` | unchanged | 0 |
++| T12a-undo | M12a | U | K4 | rows `pending`, new revisions, `m1`'s claim released | unchanged | 1 |
++| T12a-kept | M12a | V, `resolve --reject` of `c1`, then `undo B`; its journal's `removed` has `c2` alone | K4 | `c1` still `rejected`, with the same revision; `c2` and `m1` `pending`, new revisions | `c1`'s entry still in the owned file, `c2`'s gone | 1 |
++| T12b-apply | M12b | J | K4, add a load error to `hand.bean` | rows `approved`, pre-image `rejected` | the previous content; `hand.bean` unchanged | 6 |
++| T12b-undo | M12b | U | K4, add a load error to `hand.bean` | rows `applied`, claims kept, pre-image `rejected` | the previous content, the entries back | 6 |
++| T12c | M12c | J | K4, meta-edit the owned file | unchanged | unchanged | 4 |
++| T12d | M12d | J | K4, meta-edit the pre-image | unchanged | the previous content at the owned path | 4 |
++| T12e | M12e | J | K4, meta-edit both | unchanged | unchanged | 4 |
++| T12f | M12f | J | K4; a save while the checks run | unchanged | the save stays | 4 |
++| T12g | M12g | J | K4, a load error in `hand.bean`; a save before the restore | unchanged | the save stays | 4 |
++| T12h | M12h | J | K4, meta-edit the pre-image; a save between the check and the exchange back | unchanged | every version kept in a file | 4 |
++| T12i | M12i | J | K4, a load error in `hand.bean`; between the checks and the restore, move the owned file away and link to it from the owned path; and again with the pre-image | unchanged | nothing exchanged, the link and every version kept | 4 |
++| T14a | M14a | J | K4, copy the owned file over the pre-image | unchanged | exchanged back, same content | 4 |
++| T14b | M14b | J | as T14a, then meta-edit the owned file | unchanged | unchanged | 4 |
++| T14c | M14c | J | as T14a; a save between the check and the exchange back | unchanged | every version kept | 4 |
++| T16a | M16a | J | K4, a save into the pre-image | unchanged | the saved version at the owned path | 4 |
++| T16b | M16b | J | as T16a, then meta-edit the owned file | unchanged | unchanged | 4 |
++| T16c | M16c | J | as T16a; a save between the check and the exchange back | unchanged | every version kept | 4 |
++| T16d | M16d | J | K4, a load error in `hand.bean`; move the pre-image away and link to it from its path, so that through the link the previous content and the right metadata are read | unchanged | nothing exchanged: the owned path is still a regular file with the new content; the link, its target and the journal kept | 4 |
++| T17 | M17 | J | K1, a save into the owned file | unchanged | unchanged | 4 |
++| T18 | M18 | J | K3, delete the pre-image, a save | unchanged | unchanged | 4 |
++| T19 | M19 | J | K2, previous content into the pre-image, a save | unchanged | unchanged | 4 |
++| T20 | M20 | J | K4, a save | unchanged | unchanged | 4 |
++| T21 | M21 | J | K2, a save | unchanged | unchanged | 4 |
++| T22 | M22 | J | K3, a save | unchanged | unchanged | 4 |
++| T23 | M23 | J | K2, a save into both | unchanged | unchanged | 4 |
++| T24 | M24 | J | K4, a save into both | unchanged | unchanged | 4 |
++
++M09, M11, M13 and M15 cannot occur through Autobook and have no test.
++
++### `resolve` and its crash points
++
++| Test | Kind or point | Setup | Crash or edit point | Command | Required staging | Required ledger | Exit |
++|---|---|---|---|---|---|---|---|
++| RS1 | apply, all pass | J | K4, a save | `resolve B --keep-current` | rows `applied`; versions `conflict`; committed | unchanged | 0 |
++| RS2 | apply, batch assertion fails | J | K4, an unbalanced entry saved | `resolve B --keep-current` | all `unverified`, new revisions | unchanged | 0 |
++| RS3 | apply, one row fails | J | K4, change both amounts of `c2`'s entry | `resolve B --keep-current` | `c1`, `m1` `applied`; `c2` `unverified` | unchanged | 0 |
++| RS4 | apply, never written | J | K3, a save into the pre-image | `resolve B --keep-current` | `c1`, `c2` `unverified`; `m1` `applied` | unchanged | 0 |
++| RS5 | undo | U | K4, a save; put `c2`'s entry back | `resolve B --keep-current`, confirm `c1` | `c1`, `m1` `pending`; `c2` `applied` | unchanged | 0 |
++| RS6 | undo, split set | V with `c1` and `c2` both −10.00, then `undo B` | K4, put `c2`'s entry back | `resolve B --keep-current`, confirm `c1` | unchanged; journal intact | unchanged | 4 |
++| RS7 | later resolve | V | none | `resolve B --keep-current` | rows `applied`, evidence dropped | unchanged | 0 |
++| RS8 | `--reject`, one row | V | none | `resolve --reject` of `c1` | `c1` `rejected`; the others unchanged | unchanged | 0 |
++| RS9 | `--dry-run` | J | K4, a save | `resolve B --keep-current --dry-run` | unchanged; journal intact; no new file | unchanged | 0 |
++| RS10 | refusals | J applied; and J killed at K4 | none | in turn: `resolve B --keep-current` on the applied batch; `--reject` of an `applied` row; `--reject` while a journal exists | unchanged | unchanged | 1, 2, 4 |
++| RS11 | apply, booked by hand meanwhile | J | K4; the user books `c1`'s −10.00 again in `hand.bean` | `resolve B --keep-current` | `c1` `unverified`, the hand entry listed (W29); `c2`, `m1` `applied` | unchanged | 0 |
++| RS12 | the same, a transfer | J with `c1` a transfer from Checking to Savings | K4; the user books the +10.00 into Savings from an income account | `resolve B --keep-current` | `c1` `unverified`, the hand entry listed (W33); `c2`, `m1` `applied` | unchanged | 0 |
++| RS13 | after a duplicate | after RS11 | in turn: delete the hand entry; or, instead, a new review, `a` on `c1` over it, `decide` | `resolve B --keep-current` | `c1` `applied` each time | unchanged | 0 |
++| RS14 | the ledger changes during the run | J | K4, a save; after `resolve` has checked its rows and before it commits, delete `c1`'s entry; then run it again | `resolve B --keep-current` | unchanged, the journal intact; the second run: `c1` `unverified`, `c2` `applied` | the deletion stays | 4, then 0 |
++| RS15 | the same, later resolve and `--reject` | V | the same edit, made before the commit, and for `--reject` while it waits for the answer | `resolve B --keep-current`; and, instead, `resolve --reject` of `c1` | unchanged | the deletion stays | 4 |
++| RS16 | undo, the edited entry put back | J applied; change both amounts of `c1`'s entry to 11.00; `undo B`, confirmed | K4; put that entry back without its `autobook-id` | `resolve B --keep-current`, every question confirmed | `c1` `applied` with its claim, listed as still present (`removed_hash`) and not asked about; `c2`, `m1` `pending` | unchanged | 0 |
++| RS17 | undo, a possible copy | J applied, then `undo B` | K4; put `c1`'s entry back without its `autobook-id` and with 11.00 for both amounts | `resolve B --keep-current`, the question for `c1` declined | the question names that entry; `c1` `applied` with its claim; `c2`, confirmed, and `m1` `pending` | unchanged | 0 |
++| RS18 | undo, a relinquished entry | as T12a-kept | K4, a save | `resolve B --keep-current`, confirm `c2` | `c1` `rejected`, the same revision; `c2`, `m1` `pending` | `c1`'s entry still there | 0 |
++| KP1 | before the transaction | J | K4, a save; kill `resolve` before it commits; run it again | `resolve B --keep-current` | as RS1, each version recorded once | unchanged | 0 |
++| KP2 | after the transaction | J | K4, a save; kill `resolve` before it removes the journal | `apply --from F` | as RS1; journal removed | unchanged | 0 |
++| KP3a | later resolve, before | V | kill before the commit; run again | `resolve B --keep-current` | unchanged, then as RS7 | unchanged | 0 |
++| KP3b | later resolve, after | V | kill after the commit; run again | `resolve B --keep-current` | as RS7 | unchanged | 1 |
++| KP4a | `--reject`, before | V | kill before the commit; run again | `resolve --reject` of `c1` | unchanged, then as RS8 | unchanged | 0 |
++| KP4b | `--reject`, after | V | kill after the commit; run again | `resolve --reject` of `c1` | as RS8 | unchanged | 2 |
++| KP5 | a version file | J | K4, delete the pre-image; kill `resolve` after it has written `previous_content` to a file and before it commits; run it again | `resolve B --keep-current` | as RS1, that file recorded once and no second one written | unchanged | 0 |
++
++## Open questions
++
++**Chosen for v1, to confirm.** 0005 leaves these open:
++
++1. The journal's JSON shape, its file name, and that it holds `left_out`, so
++   that a recovered batch records what `apply` would have recorded (R1).
++2. The evidence keeps the check inputs of **its own row**. What describes other
++   rows, the configuration or the ledger is read as it is when `resolve` runs
++   ("under the current rules"). A copy of the other lines would outlive their
++   statements, which staging does not keep (R2).
++3. An undo that verifies the removal ends the evidence, although 0005 names only
++   `applied` and `rejected` (R2).
++4. What a retry leaves out is left out of the shown set too (R3).
++5. A commit set is every row linked by holds in both directions, through chains
++   and across batches (R4). Rows of another batch are not siblings in R3, so
++   such a set passes only once a reapproval has shown each the other's entry
++   (CS7, CS8). Holds are found before R3 leaves anything out.
++6. Only the file rule, validated claims and ownership rule an entry out (R6).
++   So a lost **match** holds widely until the user decides its row.
++7. An entry that a copy alone still finds by its `autobook-id` counts as
++   located: the identity is all Autobook has to tell them apart (R6).
++8. A later `resolve` that fails a row gives it no new revision (R8.3).
++9. The exit codes of `resolve`, and that a row left `unverified` is exit 0
++   (R8.5).
++10. When an edited copy cannot be ruled out in an undo, and that matched rows
++    follow whenever the operation is committed (R8.2). That releases the hold of
++    an `unverified` match whose entry was edited or lost, although
++    [§8.2][s82] has a hold last until its conflict is resolved:
++    [§10.4][s104] and [§10.5][s105] name no exception for it.
++11. A row's own write is recognised by its read-back, as 0005's "uniquely
++    verified", and not by its fingerprint (R3). [apply-in][ai-wrote] says "as
++    written". The two agree at apply and in recovery, where W59 holds the file
++    to its rendered bytes, and differ only at `resolve`.
++12. `resolve` repeats the duplicate searches of step 3 (R8.1). 0005 has it check
++    "as the read-back would" ([§10.4][s104]), and also has an entry count that
++    the user added after the batch ([§18.1][s181]). Without them, a payment
++    booked by hand while the batch was stuck would be in the ledger twice beside
++    an `applied` row.
++13. The booked destination governs a reapproved create, also where the new
++    proposal names another account (R5, RA3). The alternative is that such a row
++    fails until it is rejected. What the review shows for it is the review-file
++    specification's.
++14. `resolve` compares every file again before it commits (R8). 0005 says so of
++    `apply` and `undo` only.
++15. A file at the pre-image path that is not a regular file is never exchanged
++    in (R7). 0005 has the check for the owned path only ([§10.6][s106]).
++16. An entry with the fingerprint that the undo itself removed counts as still
++    present (R8.2). 0005 names the ID and the rendered fingerprint, and does not
++    say what holds for a fingerprint on another row's entry.
++
++**Gaps in what exists.**
++
++- **Staging columns.** `reviews.baselines` holds the approval baselines
++  ([0005 §11.1][s111]), and no column of `proposals` holds the other fields of
++  R2 ([`staging.py`][staging]). [#38][i38] adds them.
++- **`preimages.kind`.** 0005 has `resolve` record pre-images with `kind =
++  conflict`, and this specification uses that value. 0005's own table and the
++  CHECK in [`staging.py`][staging] allow only `before` and `rejected`.
++  [#38][i38] changes the column.
++- **What the command gives the writer for an undo.** `apply-in` covers an apply.
++  R1 names the fields an undo needs, and [#39][i39] fixes the shape.
++- **The file rule at apply.** `apply-in` carries no step-1 files for a claim, so
++  apply cannot use the file rule of R6 and counts more entries as possible.
++  [apply-in][ai] needs that field, and W23 the widened footprint.
++- **The review-file specification.** Its G1 and L4 were written before this
++  one. G1 refuses files whose rows R4 decides, and L4 refuses `u` on entries
++  that R6 rules out. Both are to be revised.
++- **Completion after `resolve`.** `resolve` asserts no closing balance. A
++  statement whose last rows it marks `applied` stays open until a later batch
++  evaluates a balance of its account, and no requirement says one will.
++- **A line never written.** 0005 leaves it `unverified` (R6), so the user books
++  it by hand even where the ledger is byte-identical to step 1.
++
++**Not decided.**
++
++- **[#107][i107]**, one owned file per year: R1 and R7 assume the one owned
++  file of [0005 §10.1][s101].
++- **The bookmark write** ([0005 §11.2][s112]) goes through "the same journal",
++  and 0005 has only `apply` and `undo` as operations. [#274][i274] has to say
++  what its journal holds.
++- **S2 trade groups**, the reach through an `applied` row of one included
++  ([review-file, *Open questions*][rf-open], 55), wait for [§18.2][s182].
++
++[adr4]: ../../adr/0004-proposal-and-spec-process.md
++[ai]: ../apply-in/v1.md
++[ai-conv]: ../apply-in/v1.md#conventions
++[ai-r1]: ../apply-in/v1.md#r1-two-calls
++[ai-r3]: ../apply-in/v1.md#r3-the-first-call
++[ai-r4]: ../apply-in/v1.md#r4-apply-in
++[ai-r5]: ../apply-in/v1.md#r5-what-the-arrays-hold
++[ai-r6]: ../apply-in/v1.md#r6-checks-at-apply
++[ai-r8]: ../apply-in/v1.md#r8-apply-out
++[ai-r12]: ../apply-in/v1.md#r12-what-staging-records
++[ai-lost]: ../apply-in/v1.md#r6-checks-at-apply
++[ai-path]: ../apply-in/v1.md#r6-checks-at-apply
++[ai-wrote]: ../apply-in/v1.md#r6-checks-at-apply
++[ef]: ../entry-format/v1.md
++[rf]: ../review-file/v1.md
++[rf-r3]: ../review-file/v1.md#r3-the-approved-candidate-set
++[rf-r4]: ../review-file/v1.md#r4-replacement-and-withdrawal
++[rf-open]: ../review-file/v1.md#open-questions
++[staging]: ../../../../src/autobook/staging.py
++[s42]: ../../proposals/draft/0005-beancount-ledger.md#42-commands
++[s43]: ../../proposals/draft/0005-beancount-ledger.md#43-exit-codes
++[s82]: ../../proposals/draft/0005-beancount-ledger.md#82-match_existing
++[s101]: ../../proposals/draft/0005-beancount-ledger.md#101-what-autobook-may-write
++[s103]: ../../proposals/draft/0005-beancount-ledger.md#103-apply
++[s104]: ../../proposals/draft/0005-beancount-ledger.md#104-idempotency
++[s105]: ../../proposals/draft/0005-beancount-ledger.md#105-undo
++[s106]: ../../proposals/draft/0005-beancount-ledger.md#106-no-ledger-lock-one-writer-lock
++[s111]: ../../proposals/draft/0005-beancount-ledger.md#111-the-store
++[s112]: ../../proposals/draft/0005-beancount-ledger.md#112-a-statements-life-cycle
++[s181]: ../../proposals/draft/0005-beancount-ledger.md#181-s1-the-cash-side-v1
++[s182]: ../../proposals/draft/0005-beancount-ledger.md#182-s2-the-units-side
++[i38]: https://github.com/Ralphovi/autobook/issues/38
++[i39]: https://github.com/Ralphovi/autobook/issues/39
++[i107]: https://github.com/Ralphovi/autobook/issues/107
++[i274]: https://github.com/Ralphovi/autobook/issues/274

@@ -1,0 +1,12 @@
+{
+  "mode": "new-pr",
+  "branch": "fix/224-build-order-status-orders-5-6",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/295",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-24",
+  "id_pending": false,
+  "patch_digest": "e021f4de49742ce9fc4aee11b0d8117297f3697cab2250c948d02d9586e9113b",
+  "cut_from": "41f1e19050cceef5d4d0a2e211ca1311f5a6d389"
+}

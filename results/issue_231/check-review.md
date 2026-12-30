@@ -1,0 +1,21 @@
+Issue #231 restores compatibility between `review-file` and `decide` when long review lines have no description to truncate.
+
+| Item | Verdict | Basis |
+|------|---------|-------|
+| C1 Spec | PASS | R7 distinguishes the 4096-byte truncation target from the hard line limit, and C347 distinguishes the CLI round trip from renderer-only candidate coverage (`docs/design/specs/review-file/v1.md:1365`, `docs/design/specs/review-file/v1.md:2565`). |
+| C2 Reproduction (red pre-fix) | PASS | With the production hunk stashed, the CLI wrote a 4243-byte posting with six fields, and `decide` refused the unchanged file with exit 5 at that line (`src/autobook/pipeline/review_parser.py:321`, `tests/test_decide.py:1658`). |
+| C3 Change | PASS | The renderer and its tests cover the reported format defect. The spec retires question 37 and the architecture's remaining range starts at 38 (`src/autobook/pipeline/review_file.py:654`, `docs/design/specs/review-file/v1.md:2857`, `docs/design/architecture/05-building-block-view.md:1830`). |
+| C4 Verification (red→green) | PASS | Independent pytest rerun gave 5 expected failures and 107 passes before the fix, then 112 passes after restoration. The command probe observed five fields, exit 0 and successful split approval (`tests/test_decide.py:1658`, `tests/test_decide.py:1664`, `gate-logs/C4-verify.log:178`). |
+| C5 Causal adequacy | PASS | The renderer no longer inserts a sixth posting field, so the strict five-field grammar accepts the output it was designed to read (`src/autobook/pipeline/review_file.py:663`, `src/autobook/pipeline/review_parser.py:317`). |
+| T1 Structure | PASS | The CLI and renderer-only cases exercise the same layout for row, candidate and posting lines, so the framing rule holds across both callers (`src/autobook/pipeline/review_file.py:629`, `tests/test_decide.py:1690`). |
+| T2 Shape | PASS | The threat model records the posting-field invariant alongside echoed-text escaping and hard size limits, and the changed-file check confirmed the model update (`.oss-scanner/threat_model.md:714`, `.oss-scanner/threat_model.md:722`, `gate-logs/T2-threat-model.log:10`). |
+| T3 Runtime | PASS | An over-limit line gave exit 2 with no output or staging change on both legs. Real descriptions still truncate, including when only the ellipsis can fit (`src/autobook/pipeline/review_file.py:769`, `tests/test_decide.py:1617`, `tests/test_decide.py:1661`). |
+| T4 Contribution | N/A | The contribution artifacts are drafted after Check. The contribution gate deferred its substantive audit to publish (`gate-logs/T4-contribution.log:10`). |
+| T5 Judgment | PASS | The history check covered all five affected paths. PR #225 introduced the formatter and the later merge touching that path left it alone. All 106 closed PRs were merged, and the two tracker-text matches concerned trial mining and rule auto-approval (`src/autobook/pipeline/review_file.py:654`). |
+| Validation — fitness-to-purpose | NEEDS-HUMAN | Confirm that keeping long-account splits decidable on the saved review and preserving refusal of lines over 8192 bytes meets the operator's need for #231 (`docs/design/specs/review-file/v1.md:2565`). |
+
+The local Nox documentation and spelling sessions passed. The full local Nox run stopped because the sandbox package source could not supply pinned Ruff, and Docker socket access was denied. The frozen CI log records 4179 tests passed and all eight sessions successful. The frozen container log records 4191 tests collected, which the Python 3.13 host collection also reached with the documented optional Fava skip (`gate-logs/C4-ci.log:137`, `gate-logs/C4-ci.log:167`, `gate-logs/C4-testenv-collect.log:10`, `gate-logs/C4-testenv-collect.log:41`, `AGENTS.md:85`).
+
+Prior-art sources for the path and closed-work checks. [PR #225](https://github.com/Ralphovi/autobook/pull/225), [later merge](https://github.com/Ralphovi/autobook/commit/dc8b2e44d6e2c6e218e16b5953ba7fbb5b9cec79), [PR #248](https://github.com/Ralphovi/autobook/pull/248), [PR #251](https://github.com/Ralphovi/autobook/pull/251), [closed unmerged PR search](https://github.com/Ralphovi/autobook/pulls?q=is%3Apr+is%3Aclosed+is%3Aunmerged).
+
+<!-- pdca:leaf-complete -->

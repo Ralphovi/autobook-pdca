@@ -1,0 +1,13 @@
+{
+  "mode": "stacked-pr",
+  "branch": "enhancement/298-correlator-booked-transfer-screen",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/314",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-26",
+  "id_pending": false,
+  "patch_digest": "c942950345c74817f446a2fecf4e4250a4604e448a841032f348e34e36e77b4e",
+  "cut_from": "f1ee57c788ca0cb3d4a8545abad1d1dac2894596",
+  "stacks_on": []
+}

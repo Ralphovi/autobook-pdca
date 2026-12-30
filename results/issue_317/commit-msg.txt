@@ -1,0 +1,18 @@
+feat(propose): propose a row again with the account you typed
+
+An account or split typed over a proposal, which `decide` kept but could
+not approve yet, was never read again. Every later review showed the old
+proposal, and you had to type the same account each time.
+
+The next `propose` now proposes such a row with what you typed, after the
+same ledger search, FX-leg gate and transfer checks as any proposal. You
+can approve it unchanged with `a` unless its account cannot be booked or a
+matching entry still has to be confirmed. A changed or removed rule does
+not end the edit; typing the old account back, or a trade rule, does.
+
+Because such a row can be approved, its queue reason names everything known
+that could make `a` a second booking, and no reason hides another. A single
+ledger entry that fits the line but does not move the typed account is no
+longer taken as its match.
+
+Fixes #317

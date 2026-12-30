@@ -1,0 +1,1941 @@
+diff --git a/.oss-scanner/threat_model.md b/.oss-scanner/threat_model.md
+index be50132..5d18f44 100644
+--- a/.oss-scanner/threat_model.md
++++ b/.oss-scanner/threat_model.md
+@@ -763,8 +763,11 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+   error names no memo, name, account or amount; the file carries no document content.
+   A description that would make a line longer than half the parser's line limit is cut
+   short with an ellipsis, and `review-file` refuses (exit 2, nothing recorded) a review
+-  whose file would be over the parser's limits, so it writes no file its own parser
+-  refuses.
++  whose file would be over the parser's limits, or one with a row or candidate line of
++  more than 10,000 posting lines, so it writes no file its own parser refuses. An account
++  whose own name reads as a placeholder is shown as `(none)`, so the column is never taken
++  for the placeholder it spells. `decide` still takes the name itself, as a review written
++  before that rule shows it, for left as written; `a` on it aborts either way.
+   Only a description is cut or marked as cut: a line without one, every posting line
+   included, ends with its account, since the parser would read the ellipsis as one more
+   column.
+@@ -780,7 +783,10 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+   account), a date, amount or currency that differs from staging, a split that does not
+   sum to zero, or a decision the specification's decide table refuses aborts the whole
+   file (exit 5) with a line number. A column left as written is the staged account, never
+-  the shown text read back. A file with no header, a header that names no recorded review,
++  the shown text read back, also on an untouched part of a split the user writes. The one
++  exception is a part shown like another part of the proposal that has another account:
++  the file does not say which one is meant, so it is read as typed.
++  A file with no header, a header that names no recorded review,
+   or a row not in that review or re-proposed since exits 3. An `x` on a row line exits 5
+   with one fixed text, whatever the row's offer and status: a bank line ends in the
+   ledger, so the review rejects none (#303; `x` in the rule candidate file is another
+@@ -812,7 +818,12 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+   `autobook-id`. These checks run against the ledger loaded for that call, and while a row's
+   match resolves to no entry, no file approves the row. Otherwise the file is refused
+   (exit 5), naming no entry. A create over entries edited or deleted since the review is
+-  accepted: the second search before writing is apply's (#38). Where a row's match cannot be
++  accepted: the second search before writing is apply's (#38). But every `a` that would
++  record a create is refused where an entry the review showed as one section 7 only offers
++  is still in the ledger as shown and section 7 no longer only offers it, for example after
++  an `open` directive changed: the line would be booked beside it. The refusal says how to
++  get a new review that lists the row. This is judged when `decide` runs, so a change after
++  it is not seen until apply searches again (#38). Where a row's match cannot be
+   confirmed as things stand, since the ledger holds a copy of its entry or another row
+   claims it, `a` with an account typed over is still approved as a create, which books the
+   payment again. A comment above the row says that `a` does not confirm the entry and names
+diff --git a/docs/design/architecture/05-building-block-view.md b/docs/design/architecture/05-building-block-view.md
+index 0df6ad1..6fcaa41 100644
+--- a/docs/design/architecture/05-building-block-view.md
++++ b/docs/design/architecture/05-building-block-view.md
+@@ -1993,13 +1993,17 @@ hold one currency, and the row is `pending` or `approved`. The account `a` appro
+ one the file shows, so a row is `?` where escaping (R11) would show the destination, a
+ split posting's account, the source account, a kNN candidate or the currency other than as
+ proposed, or where an account reads as one of the account column's placeholders
+-(`(none)`, `(split)`, `(orphaned match)`). It never does for a split the rules tier did
+-not propose (kNN and the LLM name one account),
+-a no-create, orphaned or paused row, a §7 FX confirmation, a trade line, a row with
+-settlement evidence, or a create over an entry shown under the row; the only candidate
+-line `a` stands beside is the `search` match it confirms. A `search` match on a line §7
+-offers (`fx_offered`) is provisional: it is never named in `held_match`, so the row is `?`
+-and `a` on it is a create, and only `m` confirms that entry.
++(`(none)`, `(split)`, `(orphaned match)`). A staged account named like one of them, which
++Beancount cannot open, is shown as `(none)`, on the row and on a part of a proposed split,
++so that the file saved unchanged is accepted, and a comment on what `a` needs asks for "an
++account" there, not for "another account". `decide` also takes the name as an older review
++shows it, as spelled, for left as written. `may_premark` never writes `a` for a split the
++rules tier did not propose (kNN and the LLM name one account), a no-create, orphaned or
++paused row, a §7 FX confirmation, a trade line, a row with settlement evidence, or a
++create over an entry shown under the row; the only candidate line `a` stands beside is the
++`search` match it confirms. A `search` match on a line §7 offers (`fx_offered`) is
++provisional: it is never named in `held_match`, so the row is `?` and `a` on it is a
++create, and only `m` confirms that entry.
+ 
+ Under R5, `u` is written again on a line the judgement in force covers wherever the
+ specification allows it. A line of settlement evidence is one whose entries the review
+@@ -2014,11 +2018,14 @@ The format is proposal 0005 §12's; every rule of its bytes and lines is the
+ [review-file specification](../specs/review-file/v1.md)'s: framing and encoding (R7), the
+ header (R8), row IDs (R9), columns and layout (R10), echoed text (R11), the comment lines
+ (R12) and errors (R13). The limits are `MAX_FILE_BYTES` and `MAX_LINE_BYTES` in
+-`pipeline/review_file.py`, which the parser reads. Where the code differs from it, or does
+-what it leaves undecided, its *Open questions* say so (38 to 43, 58, 62 to 65), but for two
+-things. The renderer takes numbers only for the document hint, and D3 (#41) brings it to the
+-form that the document coming with it gives (R12). And the comments about an entry that the
+-specification does not list (*Entries under a row*) are written after the `queued:` line's
++`pipeline/review_file.py`, which the parser reads. `review-file` also refuses the review
++(exit 2) where a row or candidate line would need more than 10,000 posting lines (R9), so
++it writes no line number its own parser cannot read. Where the code differs from the
++specification, or does what it leaves undecided, its *Open questions* say so (41 to 43,
++58, 62 to 65), but for two things. The renderer takes numbers only for the document hint,
++and D3 (#41) brings it to the form that the document coming with it gives (R12). And the
++comments about an entry that the specification does not list (*Entries under a row*) are
++written after the `queued:` line's
+ place, but for those of a matched entry that an `m` line shows, which take the place of an
+ offered match's.
+ 
+@@ -2070,8 +2077,10 @@ which holds no review (exit 3). So a refusal and `--check` leave the store byte-
+   for a rebind `applied_entry`, and `approved` in `reviews.baselines`. A row the file omits,
+   or no longer marks, is withdrawn only where it is `approved`.
+ - An account column left as `review-file` wrote it is the staged account, never the shown
+-  text read back, which escaping may have changed; the parts of a split the user writes are
+-  read as text (the specification, R11). `a` with the row's account typed over is a create
++  text read back, which escaping may have changed. That holds for an untouched part of a
++  split the user writes too, the one with the proposed part's number, but where two parts of
++  the proposal are shown alike with different accounts: such a column is read as text (the
++  specification, R11). `a` with the row's account typed over is a create
+   to the typed account, never a confirm of the match the review proposed (the
+   specification, C129), and that account must be open on the row's date and allow its
+   currency (L1). An `a` that names no account and confirms nothing is refused; on a row that
+@@ -2157,8 +2166,9 @@ which holds no review (exit 3). So a refusal and `--check` leave the store byte-
+ 
+ **What `decide` asks the ledger** (#299). An approval is bound to the entries the review
+ showed: `decide` takes them from the review record and computes none again. It judges the
+-entry a row matches, or holds as its match, against the ledger as loaded now, and refuses
+-the file (exit 5) otherwise:
++entry a row matches, or holds as its match, and each entry the review showed as one
++section 7 only offers, against the ledger as loaded now, and refuses the file (exit 5)
++otherwise:
+ 
+ - `m`, or an `a` that confirms, needs the entry of that identity to be there once (a held
+   match: no more often than the review counted), with the review fingerprint shown, passing
+@@ -2170,8 +2180,12 @@ the file (exit 5) otherwise:
+   row (G4). A file that books nothing is accepted, and where it clears the match or
+   releases the claim the row gets a new revision, so no older review can approve it.
+ - A create over a `search` match the review did not show as proposed is refused (G3),
+-  except where every `m` line holding the entry had `fx_offered` and the entry is still one
+-  section 7 only offers.
++  except where every `m` line holding the entry had `fx_offered`.
++- Every `a` that would record a create is refused (G5) where an entry on an `m` line with
++  `fx_offered` is still in the ledger as shown and section 7 no longer only offers it,
++  whatever the row's status and match by then, and also where the account was typed over.
++  An edit that changes a search is kept instead. The message says how to get a new review
++  that lists the row, by the row's status.
+ - A create over candidate lines records what was shown (R3), edited or deleted since or
+   not; the second search before writing is apply's (#38).
+ 
+diff --git a/docs/design/specs/review-file/v1.md b/docs/design/specs/review-file/v1.md
+index d9ca9cc..b956b7a 100644
+--- a/docs/design/specs/review-file/v1.md
++++ b/docs/design/specs/review-file/v1.md
+@@ -393,7 +393,7 @@ decoded as a confirm, unless an account is typed over (R4, stage 1; C116, C117,
+ C129). Where no line stands for that entry alone,
+ where more than one line shows an entry with its identity, or where the one
+ line that does has `fx_offered` `true`, `held_match` is `null` (R3), and `a` on
+-the row is decoded as a create, which R4 decides (G3, G4; C127, C128, C225,
++the row is decoded as a create, which R4 decides (G3 to G5; C127, C128, C225,
+ C230).
+ A `search`
+ match on a line [§7][s7] offers is provisional: §7 never matches that entry
+@@ -451,7 +451,7 @@ on its own resolves to exactly one entry. To match one of them, the user
+ first makes them differ, or removes the surplus one, in the ledger and takes
+ a new review. The decisions the row's offer allows otherwise stay available
+ and cover all of them: `a` creates over all where the offer is `full`,
+-`fx_confirmation` or `no_chosen_match` and R4 accepts it (G3, G4; C127, C228,
++`fx_confirmation` or `no_chosen_match` and R4 accepts it (G3 to G5; C127, C228,
+ C233),
+ and `u` judges all where R5 allows
+ it. Under an `unverified` row `u` aborts too where one of them is the row's own
+@@ -467,7 +467,7 @@ destination account (each one whose search found it, below). It cannot be
+ the row's match, because the match predicate searches the source account
+ ([§8.2][s82]); `m` on it MUST abort. It is decided through the row: `a`,
+ where the offer is `full`, `fx_confirmation` or `no_chosen_match` and R4
+-accepts it (G3, G4), creates over it (unless an
++accepts it (G3 to G5), creates over it (unless an
+ account the user typed over changes the row's searches: R3, *A destination
+ typed over*), and it is part of the approved set under the destination
+ account (each one, below; R3); `s` keeps its meaning. `u` on it
+@@ -614,7 +614,7 @@ candidate [§7][s7] offers as the row's match on the candidate's ground
+ currency, or whose own postings the FX-leg gate would hold back. It is
+ `false` on every other line. `review-file` MUST write it on every line of
+ every row, whatever the offer, so the shape does not vary by offer. It decides
+-four things:
++five things:
+ 
+ - under the offer `fx_confirmation`, `m` is legal on a line where it is
+   `true`, and on the line `held_match` names with `chosen`, and on no other
+@@ -624,11 +624,14 @@ four things:
+ - under every offer that takes `a`, `full` as well as `fx_confirmation`, G3 can
+   let that `a` create over a `search` match only where the lines that show the
+   match have it `true` (R4, *File-level rules*; C230, C239);
++- under the same offers, G5 refuses an `a` that would create a line beside an
++  entry shown so, once §7 no longer only offers that entry (R4, *File-level
++  rules*; C236, C238, C364 to C370);
+ - under the same offers, `review-file` writes the comment of an offered match
+   above such a row (R4, *An offered match*).
+ 
+ The parser and `decide` take it from the review record, never from the file
+-(C103). For G3, `decide` also judges the entry again, by the same two grounds,
++(C103). For G5, `decide` also judges the entry again, by the same two grounds,
+ where it has not changed since the review (C236, C238).
+ 
+ Each element of an `entries` list is a distinct pair of canonical `identity`
+@@ -804,7 +807,7 @@ the writer lock only ([§10.6][s106]), so its loading comes after step 2 too.
+ v1 fixes no more about their place.
+ 
+ Stage 2 judges every row the review lists, the rows the file omits included:
+-the decide table, the live check L4 and the file-level rules G2 to G4. Each of
++the decide table, the live check L4 and the file-level rules G2 to G5. Each of
+ these that fails makes the file exit 5 with nothing recorded, so their order
+ changes no outcome. The live check L1 is made in step 5, and those of its
+ results that refuse no file are part of the table's outcomes. G4 is the one
+@@ -835,8 +838,9 @@ same way every time it is read.
+ 
+ **An account typed over.** An account is typed over where the file does not
+ leave the row's account, or that of a part of its proposed split, as
+-`review-file` wrote it (R11). `(none)` typed over it counts too, and so do the
+-accounts of a split the user writes (R10), which R11 reads as typed. `a` is
++`review-file` wrote it (R11). `(none)` typed over it counts too, and so does a
++split the user writes (R10), also where each part it keeps from the proposal
++is to its staged account (R11). `a` is
+ then a `create` to the accounts as saved, never a `confirm` of a match the
+ review proposed (C129). With the accounts as written, `a` alone confirms that
+ match (C117).
+@@ -882,7 +886,8 @@ state under the writer lock and its decoded decision. The columns:
+   that changes no search, such as one between two accounts that are not the
+   user's own, is `no`: `decide` records that `a` "as usual" (R3), as the
+   `create` it is decoded as (stage 1), and G3 does not refuse it (C129),
+-  though G4 does where the row's match is lost (C225).
++  though G4 does where the row's match is lost (C225), and G5 where it applies
++  (C364).
+ - **Outcome**: `record` names what the staging transaction changes for the
+   row, `no-op` changes nothing, `exit 5` refuses the file with nothing
+   recorded, and `unreachable` says why stage 2 never meets the cell. A
+@@ -898,8 +903,8 @@ every review record.
+ |---|---|---|---|---|---|---|---|---|
+ | `pending`, `skipped` | `none`, `search`, `chosen` | `no` | `other` | `keep`, `omitted` | any | any | no-op: [§10.3][s103] withdraws only an `approved` row | C23, C127, C225, C228, C229, C230 |
+ | `approved` | `none`, `search`, `chosen` | `no` | `other` | `keep`, `omitted` | any | any | record the withdrawal ([§10.3][s103]): `pending`, no approval; a `chosen` match cleared and released; a `search` match and its claim kept. Where a `chosen` match is lost, also a new revision (G4) | C122, C125, C126, C127, C134, C222, C225, C227, C230, C245 |
+-| `pending`, `approved` | `none`, `search`, `chosen` | `no` | `other` | `create` | any | `no` | record the create: `approved`, the saved destination ([§12][s12]), the approval; a match the row holds cleared and released ([§18.1][s181], [§10.3][s103]). Where L1 queues the row, the same but `pending`, with no approval and no saved destination. Where L1 leaves it out, nothing is recorded for it: its status, its approval and its match stay. But where it is `approved` as a create with other postings than the file saves, that approval is withdrawn: `pending`, with no approval and no saved destination. Where the row's match is lost, exit 5 instead, also where L1 queues the row or leaves it out (G4) | C7, C22, C122, C126, C129, C142, C225, C228, C229, C230, C231, C232, C233, C234, C235, C236, C237, C238, C239, C255, C256 |
+-| `skipped` | `none`, `search`, `chosen` | `no` | `other` | `create` | any | `no` | record the create: `approved`, the saved destination, the approval; a match the row still records cleared. Where L1 queues the row, the same but `pending`, with no approval and no saved destination. Where L1 leaves it out, nothing is recorded for it: it stays `skipped`, with the match it still records | C128, C256 |
++| `pending`, `approved` | `none`, `search`, `chosen` | `no` | `other` | `create` | any | `no` | record the create: `approved`, the saved destination ([§12][s12]), the approval; a match the row holds cleared and released ([§18.1][s181], [§10.3][s103]). Where L1 queues the row, the same but `pending`, with no approval and no saved destination. Where L1 leaves it out, nothing is recorded for it: its status, its approval and its match stay. But where it is `approved` as a create with other postings than the file saves, that approval is withdrawn: `pending`, with no approval and no saved destination. Where the row's match is lost, exit 5 instead, also where L1 queues the row or leaves it out (G4) | C7, C22, C122, C126, C129, C142, C225, C228, C229, C230, C231, C232, C233, C234, C235, C236, C237, C238, C239, C255, C256, C364, C365, C367, C368, C369, C370 |
++| `skipped` | `none`, `search`, `chosen` | `no` | `other` | `create` | any | `no` | record the create: `approved`, the saved destination, the approval; a match the row still records cleared. Where L1 queues the row, the same but `pending`, with no approval and no saved destination. Where L1 leaves it out, nothing is recorded for it: it stays `skipped`, with the match it still records | C128, C256, C366 |
+ | `pending`, `approved` | `none`, `search`, `chosen` | `no` | `other` | `create` | any | `yes` | record R3's *A destination typed over*: `pending`, no approval, the edit kept for the next review; a `chosen` match cleared and released ([§10.3][s103]); a `search` match and its claim kept. Where a `chosen` match is lost, also a new revision (G4) | C91, C96, C129, C144, C225, C228, C231 |
+ | `skipped` | `none`, `search`, `chosen` | `no` | `other` | `create` | any | `yes` | record R3's *A destination typed over*: `pending`, no approval, the edit kept for the next review; a match the row still records cleared (*Open questions*) | C144 |
+ | `pending`, `approved` | `none`, `search`, `chosen` | `no` | `other` | `confirm` | any | `no` | record the confirm ([§18.1][s181]): `approved`, `matched_entry` the entry of the line `held_match` names, `match_source` `search`, the approval; a `chosen` match it replaces released. Where the row's match is lost, exit 5 instead (G4) | C117, C143, C221, C225, C228, C234, C236, C238 |
+@@ -1068,38 +1073,30 @@ resolve --reject`. Its name is not reused.
+   again before it books it ([§10.3][s103] step 3).
+ 
+   **The exception: a match the review shows as a §7 offer.** G3 does not
+-  refuse the create where all three of these conditions hold:
++  refuse the create where both of these conditions hold:
+ 
+   1. at least one of the row's lines of kind `m` holds the identity of the
+      row's `matched_entry` in its `entries` (R3);
+-  2. every line of kind `m` that holds it has `fx_offered` `true`;
+-  3. every entry with that identity on those lines that has not changed since
+-     the review is still one [§7][s7] only offers when `decide` runs.
+-
+-  **The first two** go by the review record and the row's state in staging.
+-  They hold also where such a line stands for several identical entries (R2),
+-  and where there are several such lines, all of them offered (C233). Where one
+-  of them is not offered, G3 refuses as above (C233), and so it does where
+-  there is no such line, although another entry's line may be offered (C235).
+-  No other line counts either way. One that is not offered does not stop the
+-  exception where it holds only other identities (C237), nor where it is of
+-  kind `e`, whose entry cannot be the match, even if it holds the recorded
+-  identity (C233). An entry with that identity that no line of the row shows,
+-  such as a copy dated outside the match window, does not count either (C233).
+-  Nor does the offer matter: the exception holds under `full` as under
+-  `fx_confirmation` (C239).
+-
+-  **The third** goes by what `decide` finds under the writer lock. An entry has
+-  not changed where the loaded ledger still holds it with the identity and the
+-  review fingerprint the review record gives. §7 still only offers it where one
+-  of the two grounds of `fx_offered` (R3) still holds: the entry moves more
+-  than one currency, or the FX-leg gate would hold back its own postings, by
+-  the `open` directives and the source accounts' currencies ([§7][s7]) as they
+-  are then. Where neither holds any more, G3 refuses as above (C236, C238),
+-  also where another entry with that identity is still offered (C233). An entry
+-  that has changed, or is gone, does not stop the exception (C234).
+-
+-  Nothing is read from the file for any of the three.
++  2. every line of kind `m` that holds it has `fx_offered` `true`.
++
++  **Both** go by the review record and the row's state in staging. They hold
++  also where such a line stands for several identical entries (R2), and where
++  there are several such lines, all of them offered (C233). Where one of them
++  is not offered, G3 refuses as above (C233), and so it does where there is no
++  such line, although another entry's line may be offered (C235). No other line
++  counts either way. One that is not offered does not stop the exception where
++  it holds only other identities (C237), nor where it is of kind `e`, whose
++  entry cannot be the match, even if it holds the recorded identity (C233). An
++  entry with that identity that no line of the row shows, such as a copy dated
++  outside the match window, does not count either (C233). Nor does the offer
++  matter: the exception holds under `full` as under `fx_confirmation` (C239).
++
++  Nothing is read from the file for either.
++
++  Whether §7 still only offers such an entry when `decide` runs is G5's to
++  check. G5 refuses the `a` where it does not (C236, C238), also where another
++  entry with that identity is still offered (C233). An entry that has changed,
++  or is gone, does not stop the exception (C234).
+ 
+   The file tells the user what such a create gives up: above a row that holds
+   the `search` match when the review is written, a comment says that `a` books
+@@ -1113,50 +1110,16 @@ resolve --reject`. Its name is not reused.
+ 
+   The exception lifts G3 and nothing else. G4 still refuses the `a` where the
+   match is lost, as where the user deletes the entry after the review was
+-  written (C234), L1 still applies, `a` with the account unchanged on a row the
+-  FX-leg gate queued as a possible FX leg still aborts ([§7][s7]; C107, C231),
+-  and a no-create offer still takes no `a` (R6). R1's and R3's rules for an
+-  account typed over are unchanged. A hand-written entry the user edited has
++  written (C234), G5 and L1 still apply, `a` with the account unchanged on a row
++  the FX-leg gate queued as a possible FX leg still aborts ([§7][s7]; C107,
++  C231), and a no-create offer still takes no `a` (R6). R1's and R3's rules for
++  an account typed over are unchanged. A hand-written entry the user edited has
+   another identity: where no identical copy is left, no line shows the recorded
+   one, and G3 refuses the `a` until a `propose` has searched again, although
+   the edited entry's line may have `fx_offered` `true` (C232).
+ 
+-  **An older review.** The user can undo the change that made §7 only offer the
+-  match, decide the row from a new review, for example confirm the match, and
+-  then save the older review, which still shows the offer, with `a`. What that
+-  `a` does depends on the change that was undone:
+-
+-  - **An edit of the entry** (C230). The entry is no longer as the older review
+-    showed it, so the third condition does not stop the `a`, and v1 accepts it:
+-    a later `a` replaces an earlier decision, as in C126. Nothing is booked
+-    twice: the create is bound to the fingerprints the older review showed, so
+-    `apply` queues it where the ledger no longer has them ([§10.3][s103] step
+-    3; C234).
+-  - **Something outside the entry**: the source configuration (C231), or the
+-    `open` directive of an account whose statements are not imported, from
+-    which the gate takes that account's currencies (C238). The entry has not
+-    changed, and §7 no longer only offers it. Where the row is still `pending`
+-    or `approved` and its match still a `search` one, G3 refuses an `a` with
+-    the account unchanged. That holds after a confirm with `a`, which then
+-    stays (C236, C238), and also where the user has confirmed nothing in
+-    between (C238). `apply` would not stop that create: the ledger still has
+-    the entry with the fingerprint shown, so the line would be booked beside
+-    it. After a change of the source configuration the version gate refuses the
+-    file as well, before G3 is reached (exit 3; [§9.3][s93], [§10.3][s103];
+-    C236), but G3 does not rely on that.
+-
+-    G3 reaches no other `a` of that older review. Where no version gate refuses
+-    the file, such an `a` can be an approved create, whatever the user decided
+-    in between, and `apply` can book the line beside the entry. Known gaps of
+-    this kind, not a complete list (*Open questions*, question 57):
+-    - an `a` whose account the file types over, where the edit changes none of
+-      the row's searches (C129);
+-    - an `a` after the user confirmed the entry with `m`: the match is then
+-      `chosen`, and G3 reaches a `search` match only (C126);
+-    - an `a` after the user marked the row `s`: the row keeps its `search`
+-      match, but G3 does not reach a `skipped` row (C128).
+-
+-  C168 differs: there no line said that §7 only offers the match.
++  C168 differs from the exception: there no line said that §7 only offers the
++  match.
+ - **G4, a lost match.** A row's match is **lost** where the row is `pending` or
+   `approved` under the writer lock, holds a `search` or `chosen` match, and the
+   identity of that match resolves to no entry in the loaded ledger. That is so
+@@ -1231,6 +1194,67 @@ resolve --reject`. Its name is not reused.
+   C226). Nor does G4 reach a `skipped` row, whose claim is
+   released already, an `unverified` row, which the table decides (C180), or an
+   `applied` row, which the table leaves as it is (C14, C152).
++- **G5, an offered entry that is a regular match by now.** `decide` refuses
++  the file (exit 5) for every `a` that would record a create, queued or not,
++  where all of these hold:
++
++  1. the review showed an entry on one of the row's lines of kind `m` with
++     `fx_offered` `true`;
++  2. the loaded ledger still holds that entry with the identity and the review
++     fingerprint the review record gives;
++  3. §7 no longer only offers it: neither ground of `fx_offered` (R3) holds
++     when `decide` runs, so it moves one currency, and the FX-leg gate passes
++     its own postings, by the `open` directives and the source accounts'
++     currencies ([§7][s7]) as they are then.
++
++  Such an entry is now a match like any other, and the `a` would book the line
++  beside it (C365). `apply` would not stop that create: the ledger still has
++  the entry with the fingerprint shown. So nothing else is asked: not whether
++  the account was typed over (C364), not whether the row's match is a `search`
++  one (C368), a `chosen` one (C365) or gone (C368), not whether that entry is
++  the row's match at all (C370), and not whether the row is `pending`,
++  `approved` or `skipped` (C366). One such entry is enough (C233). An entry
++  that has changed, or is gone, does not count (C234), nor does one the review
++  showed as an ordinary match (C126, C128, C129).
++
++  G5 refuses nothing that records no approved or queued create. An edit that
++  changes one of the row's searches, or one over which L1 queues the row for an
++  account typed over (Edited `yes`), is kept and nothing is created, as in the
++  decide table (C364). Nor does G5 reach a row that L1 leaves out, an `applied`
++  or an `unverified` row, or an `m` or an `a` that confirms. With Edited `no`,
++  it makes no difference whether L1 would queue the row: the file is refused
++  (C369). Where G4 refuses the `a` too, G4 is reported; where G3 does, G5 is.
++
++  **How the user goes on.** `review-file` lists `pending` rows only, so the
++  message MUST say how to get a new review that lists the row, by the row's
++  status: on a `pending` row, take a new review (C364); on a `skipped` row, run
++  `autobook propose`, which returns it to `pending`, then take a new review
++  (C366); on an `approved` row, that the earlier decision stands, and that to
++  decide again, save the row with `?`, which withdraws the approval, and then
++  take a new review (C365). The text is fixed for each status (R13).
++
++  G5 judges the ledger and the configuration as they are when `decide` runs. An
++  `a` recorded while §7 still only offers the entry stays recorded when that
++  changes later (C367).
++
++  **An older review.** The user can undo the change that made §7 only offer an
++  entry, decide the row from a new review, for example confirm the match, and
++  then save the older review, which still shows the offer, with `a`. What that
++  `a` does depends on the change that was undone:
++
++  - **An edit of the entry** (C230). The entry is no longer as the older review
++    showed it, so G5 does not stop the `a`, and v1 accepts it: a later `a`
++    replaces an earlier decision, as in C126. Nothing is booked twice: the
++    create is bound to the fingerprints the older review showed, so `apply`
++    queues it where the ledger no longer has them ([§10.3][s103] step 3; C234).
++  - **Something outside the entry**: the source configuration (C231), or the
++    `open` directive of an account whose statements are not imported, from
++    which the gate takes that account's currencies (C238). The entry has not
++    changed, and §7 no longer only offers it. G5 then refuses every `a` of that
++    review that would record a create, whatever the user decided in between
++    (C236, C238, C365, C366). After a change of the source configuration the
++    version gate refuses the file as well, before G5 is reached (exit 3;
++    [§9.3][s93], [§10.3][s103]; C236), but G5 does not rely on that.
+ 
+ **Pre-marking on a re-review.** Where a review lists an `approved` row whose
+ `match_source` is `chosen`, `review-file` MUST write `?` on the row line. What
+@@ -1452,7 +1476,7 @@ the row to review ([§7][s7]; C225).
+ **An offered match.** On an ordinary row with a `search` match, `a` confirms
+ the match, unless an account is typed over (stage 1). Where §7 only offers the
+ matched entry, `a` is a create instead, which G3's exception can let through,
+-so that the line is booked again. The
++and G5 does not refuse, so that the line is booked again. The
+ entry's line need not show the difference (C231). `review-file` MUST therefore
+ write a `#` comment line above the row line (R12) of a `pending` or `approved`
+ row where:
+@@ -1460,7 +1484,7 @@ row where:
+ - its `match_source` is `search`, and its offer takes `a`;
+ - at least one of its lines of kind `m` holds the identity of its
+   `matched_entry`, and every line of kind `m` that holds it has `fx_offered`
+-  `true`: the first two conditions of G3's exception.
++  `true`: the two conditions of G3's exception.
+ 
+ The comment MUST say two things: that `a` on the row books the line again
+ (C230, C231, C233, C237 to C239), and how the user confirms the entry instead,
+@@ -1490,10 +1514,11 @@ comment says what each of them asks for:
+   holds for a row whose source account cannot book the line: `a` at most
+   queues it, whatever account it shows (R11; C346).
+ - **Any other row that `a` cannot create with the account it shows.** `a` first
+-  needs another account, or one at all where the row shows `(none)`. The comment
+-  MUST say so, and where the user types it: on the row line or, on a proposed
+-  split, on the posting line of each part whose account has to change, which it
+-  names by its ID. It MUST NOT name `(split)` on the row line, which is fixed
++  needs another account, or one at all where the row or the part shows `(none)`,
++  also in place of a staged name that reads as a placeholder (R11; C371). The
++  comment MUST say so, and where the user types it: on the row line or, on a
++  proposed split, on the posting line of each part whose account has to change,
++  which it names by its ID. It MUST NOT name `(split)` on the row line, which is fixed
+   (R11; C325). What `a` does then depends on the edit (R3, *A destination typed
+   over*), and the comment MUST say that too:
+   - An edit that changes none of the row's searches, such as an expense account
+@@ -1826,8 +1851,11 @@ or shorter ending of the same proposal ID is not that row's ID.
+ `<row>.<candidate>` is the candidate line's ID (R1). `n` is `0`, or one to
+ four digits that do not start with `0`. `review-file` MUST number the posting
+ lines of a row or candidate line from 0 without gaps, so there are at most
+-10,000 of them (*Open questions*, question 40); `.0` of a split row is its
+-source posting ([0005 §12][s12]).
++10,000 of them; `.0` of a split row is its source posting ([0005 §12][s12]).
++Where a row or a candidate line would need more, `review-file` MUST write no
++review. It ends as for a line over the length limit (R7: exit 2, nothing
++written or recorded), and names the staged row by its proposal ID and by
++nothing else (R13; C362, C363).
+ 
+ **What aborts.** The parser MUST abort (exit 5) on:
+ 
+@@ -1891,8 +1919,9 @@ units of a candidate line or of its posting lines (R3) MUST keep the digits the
+ record gives them, so without decimals they have no comma either.
+ 
+ **Placeholders.** The account column MUST hold `(none)` where staging holds no
+-account for the row ([0005 §8.1][s81]; *Open questions*, question 43), and
+-`(split)` where posting lines follow. `(split)` can also stand for a
++account for the row ([0005 §8.1][s81]; *Open questions*, question 43), or
++where the staged account's name reads as a placeholder (R11), and `(split)`
++where posting lines follow. `(split)` can also stand for a
+ candidate's amount and currency (R1).
+ 
+ **What `review-file` writes.** It MUST:
+@@ -2050,9 +2079,9 @@ on a queued row for which all of this holds, and on no other:
+   well;
+ - each of its parts could stand in a split the user writes on this row: a
+   non-zero amount in whole cents in the row's currency, to an account that R11
+-  allows there, as the file shows it, that is open on the row's date and allows
+-  the row's currency ([§12][s12]: "The accounts are checked as for any created
+-  row"). The earlier entry can be old, and one account closed since would
++  allows there, as R11 reads the part's column left as written, that is open on
++  the row's date and allows the row's currency ([§12][s12]: "The accounts are
++  checked as for any created row"). The earlier entry can be old, and one account closed since would
+   refuse the file after the user has corrected the amounts.
+ 
+ Anywhere else, `review-file` MUST show the row, and the parser MUST read its
+@@ -2125,9 +2154,9 @@ read-only (R1).
+ 
+ | Account column of | Left as written, it means | Typed over, it may hold |
+ |---|---|---|
+-| a row line that is none of those below | the staged account; at `(none)`, no account | an account the loaded ledger has, other than the row's source account; or `(none)`, for no account; or `(split)`, for a split the user writes (R10) |
++| a row line that is none of those below | the staged account; where staging holds none, no account | an account the loaded ledger has, other than the row's source account; or `(none)`, for no account; or `(split)`, for a split the user writes (R10) |
+ | a part of a split that is still the proposed one (R10) | the staged account | an account the loaded ledger has, other than the row's source account |
+-| a part of a split the user writes (R10) | what it says, as if the user had typed it | an account the loaded ledger has, other than the row's source account, and not one under the Equity root |
++| a part of a split the user writes (R10) | the staged account of the proposed split's part with the same posting number (below); else what it says, as if the user had typed it | an account the loaded ledger has, other than the row's source account, and not one under the Equity root |
+ | the row line of a proposed split, `(split)` | what it says: it is fixed | nothing |
+ | the row line of a recognised trade line ([0005 §12][s12]) | the staged clearing account; at `(none)`, no account: either is fixed | nothing |
+ | the source posting `.0` of any split | the row's source account: it is fixed, and where the user adds the line, it holds that account as `review-file` shows it | nothing |
+@@ -2138,17 +2167,29 @@ part, the account of the booked postings, not one `propose` has proposed since
+ (R4, *The stored destination*), and the proposed split is the booked one. Left
+ as written, the staged account refuses no file at `?` or `s`, not even where
+ it is the row's source account or the ledger no longer has it. With `a` on the
+-row, the parser MUST abort where it is the source account.
+-
+-**In a split the user writes** no part means a staged account: the parser reads
+-the account of **every** part as text and holds it to the table's third row, at
+-every status, a part left as written included (*Open questions*, question 38).
+-So changing one amount of a proposed split also refuses the file where another
+-part, left alone, shows the source account or an account the ledger no longer
+-has. A part whose account escaping had changed names the account it **shows**,
+-with U+FFFD in it, not the staged one. Unless the loaded ledger has an account
+-spelled exactly so, the file aborts until the user types an account there. If
+-the ledger has one, the part books to that account.
++row, the parser MUST abort where it is the source account. A part of a split
++the user writes is the exception: its account, staged or typed, is checked at
++every status (below).
++
++**In a split the user writes**, one whose amounts or number of parts differ
++from the proposed split (R10), a part is left as written where the proposed
++split has a part with its posting number and the account column is as
++`review-file` wrote it for that part. Such a part is to the **staged** account,
++also where escaping changed how it is shown (C324, C358). Any other part, such
++as one the user added, is to what its column says (C358).
++
++**Two parts shown alike.** Where another part of the proposed split is shown
++with the same text but has another staged account, the file does not say which
++of them is meant: deleting one part and renumbering the rest moves every
++account to another number. Such a part is read as text, as if the user had
++typed it, and so the file aborts unless the loaded ledger has an account
++spelled as shown (C359).
++
++Every part of a written split, a staged account included, is held to the
++table's third row at every status: in the loaded ledger, not under the Equity
++root, not the source account. So changing one amount of a proposed split also
++refuses the file where another part, left alone, is to the source account or
++to an account the ledger no longer has (C340).
+ 
+ **What only a create checks.** Where `a` records a create (R4), the parser
+ MUST abort on a row without an account; an `a` that confirms a match (R1)
+@@ -2169,9 +2210,22 @@ currencies, and, for an account left as written, even where the ledger no
+ longer has it (C341). The table above still holds: an account typed over, and
+ each account of a split the user writes, has to be one the ledger has.
+ 
+-**A name that reads as a placeholder.** v1 leaves open what holds for a row
+-whose staged account is itself named `(none)` or `(split)` (*Open
+-questions*, question 39).
++**A name that reads as a placeholder.** A staged account whose own name is
++`(none)`, `(split)` or `(orphaned match)` is one Beancount does not open.
++`review-file` MUST show it as `(none)` ([0005 §8.1][s81]: an account that is
++not open is shown so), as a row's account and as that of a part of a proposed
++split. Left as written, the column is the staged account, as above: the file
++saved unchanged is accepted, and `a` on the row aborts until the user types an
++account, since the ledger has none of that name (C360, C361). A comment that asks
++for an account speaks of the column as shown (R4; C371). A candidate's
++accounts come from the loaded ledger, which opens no such account.
++
++A review written before this rule shows such a name as it is spelled, with
++U+FFFD in place of the space, and can still be saved. So the parser MUST also
++take the staged account's own name, escaped as above, as left as written. On a
++row line, `(split)` is that name only where the row has no posting line of its
++own; else it stands for a split the user writes (R10). `a` aborts as above
++(C372).
+ 
+ *Observable:* a row whose proposed account holds a bidi control is shown with
+ U+FFFD in its place and `?`; saved with `a` and the column left alone, it
+@@ -2229,7 +2283,7 @@ are today's wordings, as examples:
+ | Fixed trade line | `trade line: the clearing account is fixed` |
+ | Held match | `match kept, not marked: an identical entry shares its line; to withdraw the match, remove the copy and review again` |
+ | The same on an `unverified` row | ``match kept, not marked: an identical entry shares its line; no mark in a review gives the match up, only `autobook resolve --reject` does`` |
+-| Offered match | `an entry already in the ledger may be this line: m on Q7M2XB.m3fa9c2e1b7d0 confirms it; a books the line again`. Where one of the two is not so, another part stands in its place (R4). For the `a`: on a row that cannot be created as shown, `this row cannot be created as shown`; on a possible FX leg, `a needs another account first and then at most queues this row`; on a proposed split whose second part is such a leg, `a needs another account on Q7M2XB.2 first and then at most queues this row`; on any other row without an account, `a needs an account first: with an asset or liability account it then at most queues this row, with any other it books the line again`. For the `m`, where a copy is in the way: `to confirm the entry of Q7M2XB.m3fa9c2e1b7d0, remove its copy from the ledger and review again`. And where a `u` stands under the row, `clear every u under this row first; then` comes before both parts |
++| Offered match | `an entry already in the ledger may be this line: m on Q7M2XB.m3fa9c2e1b7d0 confirms it; a books the line again`. Where one of the two is not so, another part stands in its place (R4). For the `a`: on a row that cannot be created as shown, `this row cannot be created as shown`; on a possible FX leg, `a needs another account first and then at most queues this row`; on a proposed split whose second part is such a leg, `a needs another account on Q7M2XB.2 first and then at most queues this row`; on any other row that shows `(none)`, `a needs an account first: with an asset or liability account it then at most queues this row, with any other it books the line again`. For the `m`, where a copy is in the way: `to confirm the entry of Q7M2XB.m3fa9c2e1b7d0, remove its copy from the ledger and review again`. And where a `u` stands under the row, `clear every u under this row first; then` comes before both parts |
+ | No create | `out of scope (<account> <currency>: <result>; …): no create`, or `out of scope: no create` without a gate result |
+ | Candidate line | `2 identical entries; only in Aktiva:Bank:Tagesgeld and Aktiva:Bank:Bausparkonto` |
+ 
+@@ -2279,7 +2333,8 @@ not load, has the exit code that [0005 §4.3][s43] gives it. `review-file` MUST
+ end with:
+ 
+ - exit 2 where it cannot write the review: a file over a limit (R7), a staged
+-  row it cannot show, a store it cannot use, or a standard output that fails;
++  row it cannot show (also one that needs more posting lines than R9 numbers),
++  a store it cannot use, or a standard output that fails;
+ - exit 1 where it has no row to list: there is nothing to review.
+ 
+ **Nothing is recorded** on any refusal: `decide` MUST record a file whole or
+@@ -2374,12 +2429,13 @@ All data is synthetic. Each example is its own ledger and staging: no entry of
+ one example is in another's. The match window is ±5 days ([§8.2][s82]); within
+ an example, every entry a row's screens find is shown under that row. R4's
+ cases are C13, C14, C24 to C33, C116 to C169, C200 to C209, C221 to C239 and
+-C248 to C256, with the example E6 (C209 and C226 use E2; C223 and C224 use E1;
+-C228 uses E1 and the row of C6 too, C229 the row of C6, and C230 to C239, C255
+-and C256 the rows of C230, C239 a trade line as well; C248 and C251 to C254 use
+-E4). Within these, C29 to C31, C118, C121, C123, C130, C131, C133, C135, C137
+-to C140, C145 to C148, C153 to C167, C169, C201 to C203, C207 and C208 are
+-withdrawn (0005 [§8.2][s82]) and their IDs are not reused, as are C149 and the
++C248 to C256, and C364 to C371, with the example E6 (C209 and C226 use E2;
++C223 and C224 use E1; C228 uses E1 and the row of C6 too, C229 the row of C6,
++and C230 to C239, C255, C256 and C364 to C371 the rows of C230, C239 a trade
++line as well; C248 and C251 to C254 use E4). Within these, C29 to C31, C118,
++C121, C123, C130, C131, C133, C135, C137 to C140, C145 to C148, C153 to C167,
++C169, C201 to C203, C207 and C208 are withdrawn (0005 [§8.2][s82]) and their
++IDs are not reused, as are C149 and the
+ label of its review, F5 (0005 [§12][s12]). The cases of `unverified` rows,
+ those of R6, of L4 and of what R4 and R5 say of such a row, are C13, C44 to
+ C48, C170 to C199, C210 to C214, C220, C248 and C251 to C254, with the example
+@@ -2389,7 +2445,7 @@ C220 (0005 [§10.4][s104], [§12][s12]). Outside these ranges, C12, C15 and C61
+ are withdrawn (0005 [§8.2][s82]), and C35, C37, C38, C40 to C43, C56, C58 and
+ C69 (0005 [§12][s12]), and their IDs are not reused. C240 to C247 came with the
+ end of `x` on bank lines, with the examples E4, E5 and E6 and C230's rows. The
+-cases of the base grammar, R7 to R13, are C300 to C357, with the example E7;
++cases of the base grammar, R7 to R13, are C300 to C363, with the example E7;
+ they belong to [#32][i32] and [#194][i194] as the others do. Within these, C343
+ is withdrawn (0005 [§8.2][s82]) and its ID is not reused. The case of the
+ document hint applies from D3 ([#41][i41]) on. C352 to C357 are of the previous
+@@ -3004,12 +3060,12 @@ Line 1 holds the ID of the review record. The amount column is as wide as
+ | C230 | R4 | two lines of `Aktiva:Bank:Girokonto`, a single-currency account that is not a settlement account: `Q7M2XB`, of −200,00 EUR dated 2026-10-12, classified to `Ausgaben:Sonstiges`, and `Q7M9KD`, of −42,90 EUR dated 2026-10-26, classified to `Ausgaben:Lebensmittel`, with no candidate. The FX-leg gate passes the postings proposed for both. Autobook created the entry G from the matching line of `Aktiva:Bank:Tagesgeld`, a single-currency source account of the user's: dated 2026-10-12, `-200,00 EUR` from `Aktiva:Bank:Girokonto` and `200,00 EUR` to `Aktiva:Bank:Tagesgeld`, with an `autobook-id`; `propose` has matched `Q7M2XB` to it (`search`). The user then adds two postings to G, `5,00 GBP` to `Ausgaben:Gebuehren` and `-5,00 GBP` to `Einnahmen:Erstattungen`, and keeps its `autobook-id`; no `propose` runs. What a review written then writes and records for `Q7M2XB`; and that review saved, each time from that state: with `a` on `Q7M2XB` and on `Q7M9KD`; with the same marks, but every comment line except line 1 deleted; as written; and with `m` on the line of G, the row line of `Q7M2XB` `?`. And the same where a review written before the edit, saved with `a` on `Q7M2XB`, has left the row `approved` (a confirm). And, where that confirm was applied before the edit, what a review written then writes for the row line and above it, and that review saved with `a` on `Q7M2XB` | one candidate line, of kind `m`, marked `-`, with `-200,00 EUR`, `(split)` and G's four posting lines; the row line `?`, and above it the comment of an offered match, which says that `a` books the line again and that `m` on G's line, named by its ID, confirms G (R4, R12); offer `fx_confirmation`; `fx_offered` `true`, since G moves two currencies, although the FX-leg gate would pass its postings; `held_match` `null` (R3); G in `shown.exact` and in `shown.transfer`, since §7's amount-independent transfer screen finds it too (C10). With the `a`, with the comment lines or without them: accepted (G3's exception: G has not changed since the review and still moves two currencies): `Q7M2XB` `approved`, `approved.decision` `create`, bound to that `shown`, its `search` match cleared and its claim released, and `Q7M9KD`'s create recorded too. Saved as written: accepted, `Q7M2XB` unchanged. With the `m`: accepted, a chosen match on G, `match_source` `chosen`, `approved`; nothing created. Where the row was `approved`: the same lines, the same comment and the same record; with the `a`: the same approved create; saved as written: accepted, `pending`, no approval, the `search` match and its claim kept; with the `m`: the same chosen match. Where it was `applied`: the row line `?`, without that comment; with the `a`: exit 5 (C150) |
+ | C231 | R4 | C230's two rows, but `Q7M2XB` is matched (`search`) to a hand-written entry H, `-200,00 EUR` from `Aktiva:Bank:Girokonto` and `200,00 EUR` to `Aktiva:Bank:Tagesgeld`, and H is left as it is. The user then adds GBP to the statement currencies the configuration lists for `Aktiva:Bank:Tagesgeld`; no entry and no `open` changes, and the ledger loads. A trial under the changed configuration is run and accepted (`autobook trial accept`), so the version tuple with the added currency is the validated one ([§9.3][s93]); no `propose` runs. What a review written then writes and records for `Q7M2XB`; and that review saved with `a` on `Q7M2XB`. And the same where a model proposes `Aktiva:Bank:Tagesgeld` for `Q7M2XB` instead of `Ausgaben:Sonstiges`; where no account is proposed for it; and where a rule that only proposes (`auto: false`) proposes a split for it, `150,00 EUR` to `Ausgaben:Sonstiges` and `50,00 EUR` to `Aktiva:Bank:Tagesgeld`. Each time what the review writes and records for `Q7M2XB`; and the review saved with `a` on `Q7M2XB`, the accounts as written. And, instead, with that `a` and one account typed over: in the first two, `Ausgaben:Sonstiges` on the row line; where no account is proposed, also `Aktiva:Bank:Sparbuch`, C238's account, there; in the split, `Ausgaben:Haushalt` on the posting line `Q7M2XB.2`; and in the split, `Ausgaben:Haushalt` over `(split)` on the row line | one candidate line, of kind `m`, marked `-`, with `Aktiva:Bank:Tagesgeld` in its account column and no posting lines; offer `fx_confirmation`; `fx_offered` `true`, since the FX-leg gate would now hold back H's postings ([§7][s7]; as C113); `held_match` `null`; the row line `?`, and above it the comment of an offered match, which names H's line: but for the `?`, the row and that line look as they would under an ordinary match; H in `shown.exact`. With the `a`: accepted (G3's exception: H has the recorded identity, has not changed since the review, and the gate would still hold back its postings): an approved create bound to that `shown`, the `search` match cleared and its claim released. With `Aktiva:Bank:Tagesgeld` proposed: the same line, again with `fx_offered` `true`; offer `full`, since the gate would now hold back the posting proposed for the row too, and only queues the row as a possible FX leg (*Conventions*; C107); `held_match` `null`; the row line `?`, and above it the gate's result on that posting (R12) and then the comment, which says that `m` on H's line confirms H, and that `a` needs another account first and then at most queues the row, not that `a` books the line again. With the `a`: exit 5 ([§7][s7]), nothing recorded: the gate's result is the one the review showed, so L1 does not leave the row out instead. With `Ausgaben:Sonstiges` typed over: accepted, with Edited `yes`, since the edit takes away a search (R3): `pending`, no approval, queued with the edit, its `search` match and claim kept; nothing created. With no account proposed: the same line; `(none)` in the row's account column; offer `fx_confirmation`; `held_match` `null`; the row line `?`, and above it the comment, which says that `m` on H's line confirms H, that `a` needs an account first, and that `a` then at most queues the row with one of the user's own accounts and books the line again with any other. With the `a`: exit 5 (R11), nothing recorded. With `Ausgaben:Sonstiges` typed over: accepted, with Edited `no`: an approved create to it bound to that `shown`, the `search` match cleared and its claim released, as in C129. With `Aktiva:Bank:Sparbuch` typed over: accepted, with Edited `yes`, since the edit adds a search (R3): `pending`, no approval, queued with the edit, its `search` match and claim kept; nothing created. With the split proposed: the same line; `(split)` in the row's account column, with its three posting lines; offer `full` and the gate's result, as with `Aktiva:Bank:Tagesgeld` proposed, here on the part `Q7M2XB.2`; `held_match` `null`; the row line `?`, and directly above it the comment, which says that `m` on H's line confirms H, and that `a` needs another account on `Q7M2XB.2` first and then at most queues the row. It asks for no account over `(split)`, and does not say that `a` books the line again. With the `a`: exit 5 ([§7][s7]), nothing recorded. With `Ausgaben:Haushalt` typed over on `Q7M2XB.2`: accepted, with Edited `yes`, since the edit takes away a search (R3): `pending`, no approval, queued with the edit, its `search` match and claim kept; nothing created. With it typed over `(split)`: exit 5 (R11; C325), nothing recorded |
+ | C232 | R4 | C231's rows, with the configuration unchanged: the user instead adds to H the two GBP postings that C230 adds to G (the entry H'), and no `propose` runs. A review written then, saved with `a` on `Q7M2XB`; and the same where the row was `approved` before the edit | the review shows the line of H', with its own ID, `(split)` and `fx_offered` `true`; offer `fx_confirmation`; `held_match` `null`; no comment of an offered match. With the `a`, both times: exit 5 (G3, G4), nothing recorded: a hand-written entry that was edited has another identity, so no line shows the recorded one |
+-| C233 | R4 | C230's state after the edit, where the user has also copied G with its `autobook-id`. In turn: the copy is identical to G as edited; the copy differs from it in its narration; the copy is G as it was before the edit, with no GBP posting; and the copy is G as edited, but with `-150,00 EUR` and `150,00 EUR` in place of `-200,00 EUR` and `200,00 EUR`. Each time, a review written then, saved with `a` on `Q7M2XB`. And, for a fifth copy, G as it was before the edit but with `Aktiva:Bank:Sparbuch`, C238's account, in place of `Aktiva:Bank:Tagesgeld`: a review written while the `open` directive of that account names EUR and GBP, and saved with that `a` once it names EUR alone again. And, for a sixth copy, G as it was before the edit but dated 2026-11-20, outside the match window of both rows, and for a seventh, identical to G as edited but without the `autobook-id`: a review written then, saved with `a` on `Q7M2XB`. And, for each of the seven, its review saved instead with `m` on G's line, the row line of `Q7M2XB` `?` | in turn: one candidate line with the number 2 (R2) and `fx_offered` `true`: accepted, an approved create, both entries in `shown.exact` and `shown.transfer`; two candidate lines, both with `fx_offered` `true`: accepted, an approved create with both in `shown`; two candidate lines of kind `m`, one with `fx_offered` `true` and the copy's with `false`: exit 5 (G3), since a line of that kind that holds the recorded identity is not offered; G's line, of kind `m`, with `fx_offered` `true`, and the copy's, of kind `e`, with `false`, since only §7's amount-independent transfer screen finds the copy: accepted, an approved create, G in `shown.exact` and both in `shown.transfer`: the copy's line holds the recorded identity too, but a line of kind `e` does not count. With the fifth copy: two candidate lines of kind `m`, both with `fx_offered` `true`: exit 5 (G3): the copy has not changed since the review, and the FX-leg gate now passes its posting, so §7 no longer only offers the copy, although it still only offers G. With the sixth copy: one candidate line, G's, with `fx_offered` `true`, since no search of the row finds the copy: accepted, an approved create, G alone in `shown.exact` and `shown.transfer`: G3's exception goes by the row's lines, so the copy, which moves one currency and which the FX-leg gate passes, does not count. With the seventh: one candidate line with the number 2 and `fx_offered` `true`: accepted, an approved create with both in `shown`. With the `m`: exit 5 each time: with the first and the seventh copy, since it shares G's line (R2); with the others, the sixth included, since G's `autobook-id` resolves to two entries (G2). `held_match` is `null` each time, and the offer `fx_confirmation`. Above the row line stands the comment of an offered match, which names no line for `m` and says that the copy has to be removed first (R4), also with the sixth copy, which no line shows; with the third copy there is none, since G3 refuses the `a` |
+-| C234 | R4 | C230's review, written after the edit and not yet saved. The user then undoes the edit, so that G is as Autobook created it, takes a new review, which names G's line in `held_match` with `search`, and records it saved with `a` on `Q7M2XB` (a confirm). Then C230's review is saved with `a` on `Q7M2XB`. And, instead: once C230's review is written, the user deletes G, and then that review is saved with `a` on `Q7M2XB` | accepted: the review is still current, its record shows the match as a §7 offer, and G no longer has the fingerprint it showed, so the third condition of G3's exception does not stop the `a`: an approved create, bound to the candidates it showed, G with the fingerprint it had when edited; the `search` match cleared and its claim released, the create replacing the confirm (C126). A later `apply` queues `Q7M2XB` and books nothing for it: the ledger no longer has an entry with that fingerprint ([§10.3][s103] step 3). After the deletion: exit 5 (G4), nothing recorded: G3's exception holds, but the recorded identity resolves to no entry, so the match is lost |
++| C233 | R4 | C230's state after the edit, where the user has also copied G with its `autobook-id`. In turn: the copy is identical to G as edited; the copy differs from it in its narration; the copy is G as it was before the edit, with no GBP posting; and the copy is G as edited, but with `-150,00 EUR` and `150,00 EUR` in place of `-200,00 EUR` and `200,00 EUR`. Each time, a review written then, saved with `a` on `Q7M2XB`. And, for a fifth copy, G as it was before the edit but with `Aktiva:Bank:Sparbuch`, C238's account, in place of `Aktiva:Bank:Tagesgeld`: a review written while the `open` directive of that account names EUR and GBP, and saved with that `a` once it names EUR alone again. And, for a sixth copy, G as it was before the edit but dated 2026-11-20, outside the match window of both rows, and for a seventh, identical to G as edited but without the `autobook-id`: a review written then, saved with `a` on `Q7M2XB`. And, for each of the seven, its review saved instead with `m` on G's line, the row line of `Q7M2XB` `?` | in turn: one candidate line with the number 2 (R2) and `fx_offered` `true`: accepted, an approved create, both entries in `shown.exact` and `shown.transfer`; two candidate lines, both with `fx_offered` `true`: accepted, an approved create with both in `shown`; two candidate lines of kind `m`, one with `fx_offered` `true` and the copy's with `false`: exit 5 (G3), since a line of that kind that holds the recorded identity is not offered; G's line, of kind `m`, with `fx_offered` `true`, and the copy's, of kind `e`, with `false`, since only §7's amount-independent transfer screen finds the copy: accepted, an approved create, G in `shown.exact` and both in `shown.transfer`: the copy's line holds the recorded identity too, but a line of kind `e` does not count. With the fifth copy: two candidate lines of kind `m`, both with `fx_offered` `true`: exit 5 (G5): the copy has not changed since the review, and the FX-leg gate now passes its posting, so §7 no longer only offers the copy, although it still only offers G. With the sixth copy: one candidate line, G's, with `fx_offered` `true`, since no search of the row finds the copy: accepted, an approved create, G alone in `shown.exact` and `shown.transfer`: G3's exception goes by the row's lines, so the copy, which moves one currency and which the FX-leg gate passes, does not count. With the seventh: one candidate line with the number 2 and `fx_offered` `true`: accepted, an approved create with both in `shown`. With the `m`: exit 5 each time: with the first and the seventh copy, since it shares G's line (R2); with the others, the sixth included, since G's `autobook-id` resolves to two entries (G2). `held_match` is `null` each time, and the offer `fx_confirmation`. Above the row line stands the comment of an offered match, which names no line for `m` and says that the copy has to be removed first (R4), also with the sixth copy, which no line shows; with the third copy there is none, since G3 refuses the `a` |
++| C234 | R4 | C230's review, written after the edit and not yet saved. The user then undoes the edit, so that G is as Autobook created it, takes a new review, which names G's line in `held_match` with `search`, and records it saved with `a` on `Q7M2XB` (a confirm). Then C230's review is saved with `a` on `Q7M2XB`. And, instead: once C230's review is written, the user deletes G, and then that review is saved with `a` on `Q7M2XB` | accepted: the review is still current, its record shows the match as a §7 offer, and G no longer has the fingerprint it showed, so G5 does not stop the `a`: an approved create, bound to the candidates it showed, G with the fingerprint it had when edited; the `search` match cleared and its claim released, the create replacing the confirm (C126). A later `apply` queues `Q7M2XB` and books nothing for it: the ledger no longer has an entry with that fingerprint ([§10.3][s103] step 3). After the deletion: exit 5 (G4), nothing recorded: G3's exception holds, but the recorded identity resolves to no entry, so the match is lost |
+ | C235 | R4 | C230's rows, but instead of adding postings the user changes G's date to 2026-11-20, outside the match window of both rows, and keeps its `autobook-id`; no `propose` runs. What a review written then writes and records for `Q7M2XB`; and that review saved with `a` on `Q7M2XB`. And the same where the user, after the `propose`, has also booked a hand-written entry J, dated 2026-10-12, with the four postings that G has in C230 after the edit. Each of them also where the row was `approved` before the date was changed | no candidate line; the row line `?`, without the comment of an offered match; offer `no_chosen_match`; `held_match` `null`; `shown.exact` and `shown.transfer` present, each with `"entries": []`. With the `a`: exit 5 (G3), nothing recorded: no line holds the recorded identity, so the exception does not apply. G4 does not reach the row, since G's `autobook-id` still resolves. With J: one candidate line, J's, with `fx_offered` `true`; the row line again `?` without that comment; offer `fx_confirmation`; `held_match` `null`; J in `shown.exact`; with the `a`: exit 5 (G3), nothing recorded: the line offered does not hold the recorded identity. From `approved`: the same each time, and the row stays `approved` with its match |
+-| C236 | R4 | C231's review, not yet saved. The user then takes GBP out of the statement currencies of `Aktiva:Bank:Tagesgeld` again, and a trial under that configuration is run and accepted; H is unchanged throughout, and no `propose` runs. The user takes a new review, which names H's line in `held_match` with `search`, and records it saved with `a` on `Q7M2XB` (a confirm). Then C231's review is saved with `a` on `Q7M2XB` | the new review: accepted, a confirm of H. C231's review: refused, nothing recorded, and the confirm stays. The exit code is 5 (G3) while `decide` has no version gate (R8): H has not changed since that review, and by the source configuration in force the FX-leg gate passes its postings again, so §7 no longer only offers it. With the version gate it is 3 ([§9.3][s93]): that review's version tuple is no longer the validated one |
++| C236 | R4 | C231's review, not yet saved. The user then takes GBP out of the statement currencies of `Aktiva:Bank:Tagesgeld` again, and a trial under that configuration is run and accepted; H is unchanged throughout, and no `propose` runs. The user takes a new review, which names H's line in `held_match` with `search`, and records it saved with `a` on `Q7M2XB` (a confirm). Then C231's review is saved with `a` on `Q7M2XB` | the new review: accepted, a confirm of H. C231's review: refused, nothing recorded, and the confirm stays. The exit code is 5 (G5) while `decide` has no version gate (R8): H has not changed since that review, and by the source configuration in force the FX-leg gate passes its postings again, so §7 no longer only offers it. With the version gate it is 3 ([§9.3][s93]): that review's version tuple is no longer the validated one |
+ | C237 | R4 | C230's state after the edit, where the user has also booked a hand-written entry K after the `propose`, with no `autobook-id`: dated 2026-10-12, `-200,00 EUR` from `Aktiva:Bank:Girokonto` and `200,00 EUR` to `Ausgaben:Sonstiges`. What a review written then writes and records for `Q7M2XB`; and that review saved with `a` on `Q7M2XB`, both candidate lines `-`. And the same where the row was `approved` before the edit, as in C230 | two candidate lines of kind `m`, marked `-`: G's with `fx_offered` `true`, K's with `false`; the row line `?`, and above it the comment of an offered match, which names G's line and not K's; offer `fx_confirmation`; `held_match` `null`; G and K in `shown.exact`, and G alone in `shown.transfer`. With the `a`, both times: accepted (G3's exception): an approved create bound to that `shown`, the `search` match cleared and its claim released. The one line that holds the recorded identity is offered; K has another identity, so its line does not count, unlike the third copy of C233 |
+-| C238 | R4 | C230's two rows, but `Q7M2XB` is matched (`search`) to a hand-written entry H, `-200,00 EUR` from `Aktiva:Bank:Girokonto` and `200,00 EUR` to `Aktiva:Bank:Sparbuch`, an asset account of the user's that is no source account and has no admitted statements, and whose `open` directive names EUR alone. H and the configuration stay unchanged throughout, and no `propose` runs. The user changes that directive to name EUR and GBP; the ledger loads; a review is written and not yet saved. That review saved with `a` on `Q7M2XB` while the directive still names both. Instead, the directive changed back to EUR alone, and then that review saved with that `a`. And, instead, the directive changed back, a new review, which names H's line in `held_match` with `search`, recorded saved with `a` on `Q7M2XB` (a confirm), and then the first review saved with its `a`. And all of this where the changed directive names no currency | the first review: one candidate line, of kind `m`, marked `-`, with `Aktiva:Bank:Sparbuch` in its account column and no posting lines; offer `fx_confirmation`; `fx_offered` `true`, since the FX-leg gate would hold back H's posting there ("destination currency unknown", [§7][s7]); `held_match` `null`; the row line `?`, and above it the comment of an offered match, which names H's line, as in C231; H in `shown.exact`. Its `a` while the directive is as changed: accepted (G3's exception: H has not changed since the review, and the gate would still hold back its posting): an approved create bound to that `shown`, the `search` match cleared and its claim released. Its `a` once the directive names EUR alone again: exit 5 (G3), nothing recorded: H has not changed since the review, and the gate now passes its posting, so §7 no longer only offers it. The new review: accepted, a confirm of H; the first review's `a` after it: the same exit 5, and the confirm stays. No other check would stop that create: the version tuple never changed, so the version gate passes the file, and H still has the fingerprint shown, so the check of the shown candidates at `apply` ([§10.3][s103] step 3) would not queue the row (*Open questions*, question 57) |
++| C238 | R4 | C230's two rows, but `Q7M2XB` is matched (`search`) to a hand-written entry H, `-200,00 EUR` from `Aktiva:Bank:Girokonto` and `200,00 EUR` to `Aktiva:Bank:Sparbuch`, an asset account of the user's that is no source account and has no admitted statements, and whose `open` directive names EUR alone. H and the configuration stay unchanged throughout, and no `propose` runs. The user changes that directive to name EUR and GBP; the ledger loads; a review is written and not yet saved. That review saved with `a` on `Q7M2XB` while the directive still names both. Instead, the directive changed back to EUR alone, and then that review saved with that `a`. And, instead, the directive changed back, a new review, which names H's line in `held_match` with `search`, recorded saved with `a` on `Q7M2XB` (a confirm), and then the first review saved with its `a`. And all of this where the changed directive names no currency | the first review: one candidate line, of kind `m`, marked `-`, with `Aktiva:Bank:Sparbuch` in its account column and no posting lines; offer `fx_confirmation`; `fx_offered` `true`, since the FX-leg gate would hold back H's posting there ("destination currency unknown", [§7][s7]); `held_match` `null`; the row line `?`, and above it the comment of an offered match, which names H's line, as in C231; H in `shown.exact`. Its `a` while the directive is as changed: accepted (G3's exception: H has not changed since the review, and the gate would still hold back its posting): an approved create bound to that `shown`, the `search` match cleared and its claim released. Its `a` once the directive names EUR alone again: exit 5 (G5), nothing recorded: H has not changed since the review, and the gate now passes its posting, so §7 no longer only offers it. The new review: accepted, a confirm of H; the first review's `a` after it: the same exit 5, and the confirm stays. No other check would stop that create: the version tuple never changed, so the version gate passes the file, and H still has the fingerprint shown, so the check of the shown candidates at `apply` ([§10.3][s103] step 3) would not queue the row |
+ | C239 | R4 | C230's state after the edit, where the user has also added two EUR postings to G, `5,00 EUR` to `Aktiva:Broker:Clearing`, a clearing account, and `-5,00 EUR` to `Einnahmen:Erstattungen`, and has kept its `autobook-id`; no `propose` runs. What a review written then writes and records for `Q7M2XB`; that review saved with `a` on `Q7M2XB`; and, instead, with that `a` and with `u` on the line of G. And the same where the row was `approved` before the edits, as in C230. And, with C231's change of the configuration in place of the edits, `Q7M2XB` as a recognised trade line of the settlement account `Aktiva:Broker:Verrechnung`, a single-currency source account: the row shows its active clearing account, `Aktiva:Broker:Clearing`, and is matched (`search`) to a hand-written entry T, dated 2026-10-12, with `-200,00 EUR` from `Aktiva:Broker:Verrechnung`, `200,00 EUR` to `Aktiva:Broker:Clearing`, `5,00 EUR` to `Aktiva:Bank:Tagesgeld` and `-5,00 EUR` to `Einnahmen:Erstattungen`. The user has also booked a fee by hand, Z, `-1,10 EUR` from `Aktiva:Broker:Verrechnung` to `Ausgaben:Gebuehren`, dated 2026-10-13, and a judgement in force covers Z (R5). What a review written then writes and records for `Q7M2XB`; and that review saved with `a` on `Q7M2XB`, and, instead, with `m` on T's line, the row line `?`: each with the `u` that `review-file` wrote, and each with that `u` cleared. And that trade line without Z, where `Aktiva:Broker:Clearing` was retired without a replacement before the user booked T, so that the row shows `(none)` ([§7][s7], [§18.1][s181]): what a review written then writes and records for `Q7M2XB`; and that review saved with `a` on `Q7M2XB`; with that `a` and an account typed over `(none)`, once `Ausgaben:Sonstiges` and once `Aktiva:Broker:Clearing`; and, instead, with `m` on T's line, the row line `?` | one candidate line, of kind `m`, marked `-`, with `-200,00 EUR`, `(split)` and G's six posting lines; the row line `?`, and above it the comment of an offered match, as in C230; offer `full`, not `fx_confirmation`: G moves a clearing account, so the row, no trade line, is queued "candidate is a trade" ([§18.1][s181]), as in C223; `fx_offered` `true`, since G moves two currencies; `held_match` `null` (R3); G in `shown.exact` and in `shown.transfer`. With the `a`, both times: accepted (G3's exception, which does not depend on the offer): an approved create bound to that `shown`, the `search` match cleared and its claim released. With the `a` and the `u`, both times: exit 5 (R5), nothing recorded: `held_match` names no line with `search`, so this is not R1's create over an automatic trade match, the only `a` that goes with a `u`. With the trade line: two candidate lines, T's, of kind `m`, marked `-`, with `(split)`, T's four posting lines and `fx_offered` `true`, since the FX-leg gate would now hold back T's posting to `Aktiva:Bank:Tagesgeld`, and Z's, of kind `e`, marked `u`, with `fx_offered` `false`; offer `full`; `held_match` `null`; T in `shown.exact`, T and Z in `shown.settlement`; the row line `?`, and above it the comment of an offered match, which says that the user has to clear the `u` first, and then that `a` books the line again and that `m` on T's line confirms T. With the `u` as written: exit 5 both times (R5, R1), nothing recorded. With the `u` cleared, the `a`: accepted (G3's exception): an approved create to `Aktiva:Broker:Clearing` bound to that `shown`, the `search` match cleared and its claim released; the `m`: accepted, a chosen match on T, nothing created. After either, no judgement covers Z: `unrelated` is `null` in every review record (R5; C112). Where the row shows `(none)`: the same line of T, again with the offer `full` and `held_match` `null`; the row line `?`, and above it the comment, which says that `m` on T's line confirms T and that the row cannot be created as shown, and neither that `a` needs an account nor that it books the line again, unlike the comment on C231's row without an account. With the `a`: exit 5 (R11); with an account typed over: exit 5 both times (R11; C344), since a trade line's account is fixed; nothing recorded. With the `m`: accepted, a chosen match on T, nothing created |
+ | C240 | R10 | E5 with `x` on `8b9c0d` (offer `full`), the other rows `?`; and, instead, on `5f6a7b` (`no_create_multi`); and on `2c3d4e` (`no_create`). F1 with `x` on `b8d1c4` (`no_chosen_match`). C230's review with `x` on `Q7M2XB` (`fx_confirmation`) | exit 5 each time, at the line of the `x`, with the one fixed text (R10); staging is unchanged |
+ | C241 | R10 | F1 with `x` on `b8d1c4` after C117 has left it `approved`; and after C141 has left it `skipped`. F1 with `x` on `c9e2d5` after C14's first file was recorded and applied | exit 5 each time: no status of the row lets a file reject it; the row stays as it was |
+@@ -3052,14 +3108,14 @@ Line 1 holds the ID of the review record. The amount column is as wide as
+ | C321 | R11 | what `review-file` writes for a row whose destination is `Ausgaben:Zeta Markt`, with U+202E after `Zeta`, whose `knn:` comment names that account and whose name has two spaces in a row | U+FFFD in place of both characters between `Zeta` and `Markt`, in the column and in the `knn:` comment; the name keeps its two spaces |
+ | C322 | R11 | *(renderer)* that row, with every gate passed; and a row, with every gate passed, whose destination is an account named `(none)`, or one named `(split)` | `?` each time, not `a` |
+ | C323 | R11 | a row whose destination is `Ausgaben:ZetaMarkt`, with U+202E after `Zeta`, which the loaded ledger has: its file saved with `a` on the row and its account column left alone | accepted: a create to the staged account, with no correction recorded |
+-| C324 | R11 | a split a rule proposed as E7's `8CX8NP`, but whose first part's staged account holds a zero-width space (U+200B), which the loaded ledger has: its file saved with `a`; and saved with `a`, `.1` at `100,00 EUR` and `.2` at `1089,00 EUR`, the accounts left alone | accepted: the split as proposed, to the staged accounts. Then exit 5, at the line of `.1`: the split is now the user's, its accounts are read as text, and the ledger has no account with U+FFFD in its name |
++| C324 | R11 | a split a rule proposed as E7's `8CX8NP`, but whose first part's staged account holds a zero-width space (U+200B), which the loaded ledger has: its file saved with `a`; and saved with `a`, `.1` at `100,00 EUR` and `.2` at `1089,00 EUR`, the accounts left alone | accepted: the split as proposed, to the staged accounts. Then accepted: the split is now the user's, and both parts, left as written, are still to their staged accounts, `.1` to the one with the zero-width space, also where the ledger has an account spelled as `.1` is shown |
+ | C325 | R11 | E7 with `(none)` typed over the account of `KHPV4Y` and `?` on it; the same with `a`; with `(none)` typed over the account of `8CX8NP.1`; with `Ausgaben:Haushalt` typed over `(split)` on the line of `8CX8NP` | accepted, `KHPV4Y` undecided; then exit 5 each time |
+ | C326 | R12 | *(renderer)* what `review-file` writes above a row a rule decides, with a queue reason and an FX gate result; above the same row with a no-create offer; and above the first row where its `search` match is an offered one (R4) | `rule …`, `queued: …`, then `FX gate: …`, directly above the row. With the no-create offer: `rule …`, `queued: …`, then the no-create comment with the gate result in it, and no `FX gate:` line. With the offered match: the first row's three lines, then the comment of an offered match, directly above the row |
+ | C327 | R12 | *(renderer)* what `review-file` writes above a destination-only candidate line that stands for two identical entries | one annotation line directly above it, with both notes: the number first, then the account |
+ | C328 | R12 | *(renderer)* what `review-file` writes for `NQBYZB` where it is given the two accounts in the other order; and where it is given one account, with the score 1 | `knn: Ausgaben:Haushalt .07 \| Ausgaben:Freizeit .81`: the order given, not one it sorts; and `knn: Ausgaben:Freizeit 1.00` |
+ | C329 | R12 | applies from D3 ([#41][i41]) on: what `review-file` writes for a row linked to the document 4711, whose correspondent is `Muster Versand`, whose date is 2026-07-12 and whose one tag is `Geschenk`; the match is not weak | the document hint, on a comment line below the method and above the queue reason, in the form the document that comes with D3 gives it (R12); no line shows document content; staging, the logs and standard error hold neither the correspondent nor the tag |
+ | C330 | R12 | E7 without any comment line but line 1; and E7 with a line `#   doc 4711` added above `KHPV4Y`, and then with that line changed | accepted each time, the decisions of the unchanged file |
+-| C331 | R13 | each refusal of C300, C304, C309 to C311, C316 to C318, C320, C324, C325, C332, C335, C336, C338 to C345, C348 to C351 and C353 | standard error holds a line number and a fixed reason, and no name, account, amount or description of the file; staging and the ledger are byte-identical |
++| C331 | R13 | each refusal of C300, C304, C309 to C311, C316 to C318, C320, C325, C332, C335, C336, C338 to C345, C348 to C351, C353, C359 to C361, C364 to C366, C368 to C370 and C372 | standard error holds a line number and a fixed reason, and no name, account, amount or description of the file; staging and the ledger are byte-identical |
+ | C332 | R13 | E7 with more than one fault. In turn: without line 1, and a tab in the last line; a tab in the line of `KHPV4Y`, and a comment line of 8193 bytes at the end; the line of `KHPV4Y` as `ZZZZZZ`, after `NQBYZB` was proposed again; the line of `NQBYZB` as `ZZZZZZ`, after `KHPV4Y` was proposed again; an account the ledger does not have on `KHPV4Y`, and the line of `QRF15Z` there twice; an account the ledger does not have on `QRF15Z`, and another date on `KHPV4Y` | in turn: exit 5, the tab (framing before the header); exit 5, the long line (line length before characters); exit 5, the unknown ID; exit 3, the row proposed again (each line from the top); exit 5, the second line of `QRF15Z` (every line before any row is judged); exit 5, the date of `KHPV4Y` (the rows in the order of their row lines) |
+ | C333 | R13 | `review-file` with no row to list; and with a staged row that it cannot show | exit 1; exit 2, with the row's proposal ID where it is a valid one and nothing else of the row. Nothing is written or recorded |
+ | C334 | R7 | what `review-file` writes for one row whose destination is 4109 characters long, in one byte each, and which has a name; and that file saved as written, where the loaded ledger has that account | the row's line has all its columns whole, then two spaces and `…` alone as the description, and is longer than 4096 bytes but not than 8192; saved as written: accepted |
+@@ -3068,7 +3124,7 @@ Line 1 holds the ID of the review record. The amount column is as wide as
+ | C337 | R13 | `review-file` whose standard output fails after it took part of the file, with one row pending | exit 2, the message without anything of the row; the review is recorded; what standard output took is the first part of the file and is discarded |
+ | C338 | R9 | C309's file with `KHPV4Y` as `8KHPV4Y`, where staging also holds a row that E7's review does not list, `AB-01K9B7Q4M2C5T8W1X6D8KHPV4Y`; and, with that row in staging, E7 saved as written | exit 3, nothing recorded: the ID is the ending of an unlisted row's proposal ID, and it changes nothing that the proposal ID of the listed row `KHPV4Y` ends so too. Then accepted: the review holds the ID `KHPV4Y`, so it is that row's |
+ | C339 | R10 | *(renderer)* a split with a single part, which a rule may propose: a row of −42,90 EUR, every gate passed, with `.0` at `-42,90 EUR` and `.1` at `42,90 EUR` and `Ausgaben:Freizeit`. Its file saved as written; with `Ausgaben:Haushalt` typed over the account of `.1`; with `.1` at `42,91 EUR`; and with `.1` at `30,00 EUR` and a line `.2` added with `12,90 EUR` and `Ausgaben:Haushalt` | `review-file` writes `a`. Accepted twice: the split is still the proposed one. Then exit 5, at the row line: the split is now the user's, which needs two parts. Then accepted: a create of the split the user wrote |
+-| C340 | R11 | a split a rule proposed on a row of −3,00 EUR, with parts of `1,00 EUR` and `2,00 EUR`, the first to an account the loaded ledger no longer has; and the same with the first to the row's source account. Each at `?` and `s`: with its posting lines as written; and with both amounts changed to `1,50 EUR` and the accounts left alone. And each with its posting lines as written, at `a` | with the posting lines as written: accepted each time, since a staged account left as written refuses no file there. With the amounts changed: exit 5 each time, at the line of `.1`, since the split is now the user's and its accounts are read as text. At `a`: exit 5 both times, at the row line for the account the ledger does not have, at the line of `.1` for the source account |
++| C340 | R11 | a split a rule proposed on a row of −3,00 EUR, with parts of `1,00 EUR` and `2,00 EUR`, the first to an account the loaded ledger no longer has; and the same with the first to the row's source account. Each at `?` and `s`: with its posting lines as written; and with both amounts changed to `1,50 EUR` and the accounts left alone. And each with its posting lines as written, at `a` | with the posting lines as written: accepted each time, since a staged account left as written refuses no file there. With the amounts changed: exit 5 each time, at the line of `.1`, since every part of a written split is checked, a staged account left as written included. At `a`: exit 5 both times, at the row line for the account the ledger does not have, at the line of `.1` for the source account |
+ | C341 | R11 | E7, where the loaded ledger no longer has `Ausgaben:Lebensmittel`: saved as written; with `?` or `s` on `KHPV4Y`; and saved as written after `KHPV4Y` was applied with the create E7 shows | exit 5, at the line of `KHPV4Y`; then accepted each time. The `applied` row stays as it is: its create, seen again, is a no-op (R4) |
+ | C342 | R10 | *(renderer)* C318's split, where the review shows `KHPV4Y` with the offer `fx_confirmation`; with `no_create_multi`, and `?` on the row line; as a recognised trade line; and with the offer `full` and a candidate line, once with `?` on the row line and `m` on the candidate line, once with `a` and `-`. And, each time with `a` on the row line, where the kNN, not a rule, proposes `Aktiva:Bank:Waehrungskonto` for `KHPV4Y` and the FX-leg gate queued the row as a possible FX leg ([§7][s7]). For these, the loaded ledger also opens `Aktiva:Bank:Waehrungskonto` for EUR and GBP, a source account whose admitted statements carry both, and `Aktiva:Bank:Sparkonto`, an account that is no source and whose `open` names no currency. In turn: C318's split, with no candidate line and no `shown` in the review record; the same with the offer `full`, a candidate line left `-` and a `shown`; as the first, with the second part to `Aktiva:Bank:Waehrungskonto`; and as the first, with the second part to `Aktiva:Bank:Sparkonto` | exit 5 four times, at the line of `KHPV4Y`: the offer, the offer, the trade line, the match. Then accepted: a create of the split the user wrote. The possible FX leg, in turn: accepted, an approved create of the split the user wrote; accepted, but `approved` stays `null`, and `KHPV4Y` stays `pending` with the edit kept, since the search in the guessed account falls away (R3); exit 5, at the line of `KHPV4Y` ([§7][s7], L1); accepted, but not approved: `KHPV4Y` stays `pending` with the edit kept, and the file's other decisions are recorded ([§7][s7], L1) |
+ | C344 | R11 | a recognised trade line, saved as written; and with another account the loaded ledger has, or `(none)`, typed over its clearing account, at each of `a`, `?` and `s` | accepted, undecided; then exit 5 each time, at its row line: the account is fixed |
+@@ -3085,6 +3141,21 @@ Line 1 holds the ID of the review record. The amount column is as wide as
+ | C355 | R10 | *(renderer)* C352's first file saved with `a` on the row and nothing else changed; and saved as written | accepted each time: an approved create of the split as proposed, `212,40 EUR` and `787,60 EUR`, which the user did not write; then the row undecided |
+ | C356 | R10 | what `review-file` writes for C352's second row, for which nothing else is proposed. *(renderer)* Where two hand-written entries of −1000,00 EUR from `Aktiva:Bank:Girokonto` to `Ausgaben:Sonstiges` stand under it, one dated 2026-07-29 and one 2026-07-31, so that it is queued as an ambiguous match. Where the loaded ledger closed `Passiva:Darlehen:Haus` on 2026-06-30. Where the row is `pending` with a `search` match on a hand-written entry that the user has since deleted, and no `propose` has run since, as in C225. Where the user has since edited the earlier entry, so that it has `-600,00 EUR` and `-399,00 EUR` in `Aktiva:Bank:Girokonto` and `999,00 EUR` to `Passiva:Darlehen:Haus`. And, after C354's first file has been recorded, in a later review that lists the row, then `approved`. Each file saved as written | none shows the previous split: no `previous_split` comment, and `?` on the row line; the first four show `(none)` as its account and no posting line of its own, the first with a candidate line for each of the two entries, marked `-`. Saved as written: accepted each time; the first four leave the row undecided, the third with its `search` match and claim kept (R4), and the fifth withdraws its approval (`pending`, no approval) |
+ | C357 | R10 | *(renderer)* C352's second file, but where the previous split had three parts, `212,40 EUR` to `Ausgaben:Zinsen`, then `500,00 EUR` and `286,60 EUR`, both to `Passiva:Darlehen:Haus`, and the review's search there, for their sum, 786,60 EUR, found nothing (`"entries": []`). With `213,40 EUR`, `501,00 EUR` and `285,60 EUR` typed as the amounts of `.1`, `.2` and `.3`, and `a` on the row; and, instead, with `501,00 EUR` as the amount of `.2` and `286,60 EUR` left as that of `.3`, `.1` left at `212,40 EUR`, and `a` on the row | accepted both times, the split the user wrote. First an approved create: both loan parts changed, but their sum, and so the search, did not. Then `approved` stays `null` and the row stays `pending` with the edit kept, since the sum is now 787,60 EUR, another search (R3) |
++| C358 | R11 | a split a rule proposed on a row of −89,00 EUR, with `12,50 EUR` to an account whose name holds U+200B, which the loaded ledger has, and `76,50 EUR` to `Ausgaben:Haushalt`; saved with `a`: with `.2` at `66,50 EUR` and a part `.3` of `10,00 EUR` to `Ausgaben:Freizeit` added; and with the amounts `10,00 EUR` and `79,00 EUR` and `Ausgaben:Freizeit` typed over the account of `.1` | accepted both times. First `.1` and `.2`, left as written, keep their staged accounts, and `.3` is to what its column says. Then `.1` is to the account typed |
++| C359 | R11 | a split a rule proposed on a row of −89,00 EUR, with `10,00 EUR` and `20,00 EUR` to two accounts that differ only in that one holds U+200B where the other holds U+200C, both of which the loaded ledger has, and `59,00 EUR` to `Ausgaben:Haushalt`. Each at `a`, `?` and `s`: with `.1` deleted, the other parts renumbered and the amount of what is then `.1` at `30,00 EUR`; and with only the amounts of `.1` and `.2` changed. And a split whose two parts are both to one such account, with both amounts changed, at `a` | exit 5 each time for the first split, at the line of `.1`: its two parts are shown alike with different staged accounts, so the column is read as text, and the ledger has no account with U+FFFD in its name. The second split: accepted, both parts to the staged account |
++| C360 | R11 | a row whose staged account is named `(split)`, `(none)` or `(orphaned match)`, which no Beancount ledger opens: what `review-file` writes; that file saved unchanged; with `a`; and with `a` and an account of the ledger typed over the column | the account column holds `(none)`. Saved unchanged: accepted, the row undecided. With `a` alone: exit 5, the ledger has no account of the staged name. With the account typed: accepted, an approved create to it |
++| C361 | R11 | the same names on a part of a proposed split: what `review-file` writes; that file saved unchanged; with `a`; and with `a` and an account of the ledger typed over that part | the part's account column holds `(none)`. Saved unchanged: accepted, the row undecided. With `a` alone: exit 5, as in C360. With the account typed: accepted, an approved create of the split with it |
++| C362 | R9 | a proposed split of 9999 parts, which with its source posting has 10,000 posting lines; and one of 10,000 parts | the first: written with `.0` to `.9999`, and accepted saved with `a`. The second: `review-file` exits 2, writes and records nothing, and names the row by its proposal ID and by nothing else (R13) |
++| C363 | R9 | a row under which stands a candidate entry of 10,000 postings; and one of 10,001 | the first: written, and accepted saved unchanged and with `a`. The second: as C362's second |
++| C364 | R4 | C238's review, not yet saved, and the directive changed back to EUR alone. In turn that review saved with `a` on `Q7M2XB` and, over its account column, an account that changes none of the row's searches; and one of the user's own accounts, which changes them | the first: exit 5 (G5), nothing recorded, and the message says to take a new review. That review shows H with `fx_offered` `false` and names it in `held_match` with `search`, and `a` on it is accepted as a confirm. The second: accepted, the edit kept and nothing created: `pending`, no approval, H's `search` match kept |
++| C365 | R4 | C238's review, not yet saved. The user confirms H, either with `m` from that review before the directive is changed back, or with `a` from a new review after it. Then, the directive naming EUR alone, the first review is saved with `a` on `Q7M2XB` | exit 5 (G5) both times, nothing recorded, and the confirm stays. The message says that the earlier decision stands and how to decide again. Following it, the first review saved unchanged, its row `?`, withdraws the approval, and a new review lists the row and shows H with `fx_offered` `false` |
++| C366 | R4 | C238's review saved with `s` on `Q7M2XB`; then, the directive changed back, the same review saved with `a` | exit 5 (G5), nothing recorded, and the message says to run `autobook propose` and then take a new review. After `propose` the new review lists the row |
++| C367 | R4 | C238's review saved with `a` on `Q7M2XB` while the directive is as changed; then, the directive changed back, the same file saved again | the first: accepted, an approved create, which stays: G5 judges the moment of `decide`. The second: exit 5 (G5), nothing recorded, with the message of an `approved` row |
++| C368 | R4 | C238's review saved with `m` on H's line and then saved unchanged, which gives that `chosen` match up: `pending`, no match. Then, the directive changed back, that review saved with `a` on `Q7M2XB` | exit 5 (G5), nothing recorded |
++| C369 | R4 | C364's first file, where the `open` directive of the row's source account no longer allows the row's currency, so L1 would queue the row | exit 5 (G5), nothing recorded, although Edited is `no` |
++| C370 | R4 | C238's line, ledger and directives, where a second hand-written entry fits the line too, so the row is queued as ambiguous and holds no match; the review, written while the directive names EUR and GBP, shows two lines of kind `m`, one with `fx_offered` `true`. It is saved with `a` on the row while the directive is so, which `decide --check` accepts, and then, the directive changed back, recorded | exit 5 (G5), nothing recorded, although H is not the row's match. `a` from a new review is accepted |
++| C371 | R4 | C230's review of `Q7M2XB`, but the staged account of the row is named `(split)`, `(none)` or `(orphaned match)`; and the same with a proposed split instead, its first part to such a name and its second to an account of the ledger that is not open on the row's date. And the first again where §7 matches the entry like any other, but the ledger holds a copy of it. The comment above the row each time; and the first two saved with `a` and with `Ausgaben:Sonstiges` typed over each account the comment names | the row's column, or that of the first part, holds `(none)` (R11). The comment says that `a` first needs an account, as on a row for which none is proposed (C231), and on the split that it needs an account on `Q7M2XB.1` and another account on `Q7M2XB.2`. In none does it ask for another account where the column holds `(none)`. The saved files: accepted, an approved create |
++| C372 | R11 | C360's row and C361's split in a review written before a name that reads as a placeholder was shown as `(none)`: the account column holds that name as spelled, `(split)`, or `(orphaned match)` with U+FFFD in place of the space. Each file saved unchanged; with `a`; and with `a` and an account of the ledger typed over the column | as in C360 and C361: accepted, the row undecided; then exit 5, the ledger has no account of the staged name; then accepted, an approved create |
+ 
+ ## Open questions
+ 
+@@ -3322,33 +3393,15 @@ For `unverified` rows, also chosen for v1, to confirm:
+     reused.
+ 36. Withdrawn with G1 (0005 [§10.4][s104]); the number is not reused.
+ 
+-Not decided, or not yet as specified. Questions 38 to 43 record what the code
++Not decided, or not yet as specified. Questions 41 to 43 record what the code
+ does today where a requirement does not say it, or where another document says
+ otherwise. v1 chooses no answer:
+ 
+ 37. Withdrawn ([#231][i231] brought the renderer to R7); the number is not
+     reused.
+-38. R11: where the user changes the amount or the number of a proposed split's
+-    parts, the parser reads the account of every part as text, one left as
+-    written included. The threat model says without exception that a column
+-    left as written is the staged account. The difference shows only where
+-    escaping changed a part's account. Then the file aborts, unless the loaded
+-    ledger also has an account spelled as the file shows it, with U+FFFD: the
+-    part then books to that account, not to the staged one. Whether the parser
+-    should take the staged account of an untouched part there too is not
+-    decided.
+-39. R10, R11: a staged account whose own name reads as a placeholder. Beancount
+-    opens no such account, so only a wrong proposal can name one. As built, a
+-    row whose account is named `(split)` is shown with `(split)` and without
+-    posting lines, so the parser refuses the file `review-file` wrote,
+-    unchanged. An account named `(none)`, left as written, is the
+-    staged account, and `a` on it aborts as on any account the ledger does not
+-    have. Whether `review-file` or the parser should do otherwise is not
+-    decided.
+-40. R9: `review-file` as built shows a row or candidate line with more than
+-    10,000 posting lines too. Their numbers then have five digits, which R9's
+-    form does not allow, so the parser refuses the file, unchanged. Whether
+-    `review-file` should refuse such a row, or `n` be longer, is not decided.
++38. Withdrawn (R11); the number is not reused.
++39. Withdrawn (R11); the number is not reused.
++40. Withdrawn (R9); the number is not reused.
+ 41. R12: the command `review-file` does not give the renderer what some of the
+     comments say. As built, it lists `pending` rows only, and no `out_of_scope`
+     one, so no comment of a held match and no no-create comment stands in its
+@@ -3498,84 +3551,16 @@ For a lost match, also chosen for v1, to confirm:
+ 
+ For a match the review shows as a §7 offer, also chosen for v1, to confirm:
+ 
+-57. R4, G3: the exception's first two conditions do not compare reviews, so an
+-    older review can replace a later confirm with a create. v1 accepts that
+-    where the entry has changed since that review: `apply` then queues the
+-    create, so nothing is booked twice (C234). Where the entry has not changed
+-    and §7 no longer only offers it, `apply` would find the candidates as they
+-    were shown and book the create beside the entry. So where the row is still
+-    `pending` or `approved` and its match still a `search` one, the third
+-    condition refuses an `a` with the account unchanged. That holds after a
+-    confirm with `a` (C236, C238), and also where the user has confirmed
+-    nothing in between (C238): a new review then shows the entry as the row's
+-    proposal, and `a` confirms it. The price is that G3 does not go by the
+-    review record and the row's state alone: it needs the loaded ledger, the
+-    source accounts' currencies and a run of the FX-leg gate on the entry's
+-    postings.
+-
+-    G3 judges the moment of `decide` only. Where the user records the `a` while
+-    §7 still only offers the entry, and undoes the change before `apply`, the
+-    create stays approved and `apply` can book it beside the entry. That is
+-    what the comment above the row said `a` does. A hand-written entry then
+-    shows up later: no line accounts for its posting any more, so
+-    [§10.3][s103] step 7 reports it as unevidenced and defers the closing
+-    balance.
+-
+-    Gaps are left open here, for a follow-up before [#299][i299]. G3 reaches
+-    only an `a` with the account unchanged, on a row that is still `pending` or
+-    `approved` and still holds its `search` match. The third condition does not
+-    stop any other `a` of the older review. Such an `a` can be an approved
+-    create, whatever the user decided in between, and `apply` can book the line
+-    beside the entry, which still has the fingerprint shown ([§10.3][s103] step
+-    3). A hand-written entry then shows up later, as above. Beside an entry
+-    Autobook created from another account's line, the second booking may stay
+-    unnoticed: step 7 does not count that entry's counterpart posting as
+-    unevidenced, and may add it to the expected balance, so that the closing
+-    balance agrees. Three of these gaps follow; the list is not complete.
+-
+-    The first gap is an `a` whose account is typed over. For example, C238's
+-    older review is saved after the confirm with `a` and the account changed
+-    from `Ausgaben:Sonstiges` to `Ausgaben:Haushalt`, an edit that changes no
+-    search (R3; C129). Today this is the usual route, not a corner case:
+-    `propose` stores no account on a row it matches, so the row shows `(none)`,
+-    and the user has to type an account before an `a` can create anything (R11;
+-    C231; question 58). To close the gap, G3 would have to reach an account
+-    typed over, which today it does nowhere (C129).
+-
+-    The second is an `a` after the user confirmed the entry with `m`. The match
+-    is then `chosen`, and G3 reaches a `search` match only. For example, C238's
+-    first review is saved with `m` on H's line; the directive is changed back
+-    to EUR alone; and the same review is saved again, now with `a` and the
+-    account unchanged. A later decision replaces the earlier one there, as in
+-    C126.
+-
+-    The third is an `a` after the user marked the row `s`. The row keeps its
+-    `search` match, but it is then `skipped`, and G3 does not reach such a row
+-    (C128). For example, C238's first review is saved with `s`
+-    on `Q7M2XB`; the directive is changed back to EUR alone; and the same
+-    review is saved again, now with `a` and the account unchanged.
+-
+-    The version gate, once it is built (R8), refuses such a file after a change
+-    of the source configuration, but not after a change of an `open` directive,
+-    which is not in the version tuple ([§9.3][s93]).
+-
+-    The other check v1 could make is whether the row was decided after the
+-    review was written. No rule of R4 looks at that today (question 32), and it
+-    would refuse C234's file too, although the create there books nothing
+-    twice.
++57. Withdrawn (R4, *File-level rules*, G5); the number is not reused.
+ 
+ What the code does today, where it is behind a requirement:
+ 
+-58. R4, G3, R10 and R11: the exit 3 of C236 needs the version gate
+-    ([#46][i46]), which is not built (R8). Until it is, G3 alone refuses that
++58. R4, R10 and R11: the exit 3 of C236 needs the version gate
++    ([#46][i46]), which is not built (R8). Until it is, G5 alone refuses that
+     file, with exit 5.
+ 
+     As built, `propose` stores no account on a row it matches. So the row shows
+-    `(none)`, and `a` on it aborts until the user types an account (R11). G3
+-    does not reach that `a` (C129, C231), so its third condition does not stop
+-    it either. The first gap of question 57 is therefore the usual route today,
+-    not a corner case. It stays open here, for a follow-up before
+-    [#299][i299].
++    `(none)`, and `a` on it aborts until the user types an account (R11).
+ 
+     The parser is behind R10 and R11 on a trade line that shows `(none)`. It
+     knows a trade line only by the clearing account staging holds for it, so it
+diff --git a/src/autobook/pipeline/decide.py b/src/autobook/pipeline/decide.py
+index 6fc2469..66b7068 100644
+--- a/src/autobook/pipeline/decide.py
++++ b/src/autobook/pipeline/decide.py
+@@ -24,7 +24,9 @@ row matches, or holds as its match:
+ * while a row's match is **lost**, its identity resolving to no entry, no file approves the
+   row, and one that gives the match up gives the row a new revision (G4);
+ * a create over a match the review did not show as proposed is refused (G3), but for one
+-  that section 7 only offers, and still only offers now.
++  that section 7 only offers;
++* a create beside an entry the review showed as one section 7 only offers, that is still as
++  shown and that section 7 no longer only offers, is refused (G5).
+ 
+ ``approved`` in ``reviews.baselines`` is what a decision approved (R3): in the record of
+ the file's review only, and null in every record once a decision ends the approval.
+@@ -109,6 +111,21 @@ if TYPE_CHECKING:
+ 
+ __all__ = ["corrected_rows", "decide", "load_facts", "record"]
+ 
++# The refusal of G5, and how the user goes on from it, by the row's status: `review-file`
++# lists `pending` rows only.
++_REGULAR_NOW = (
++    "an entry the review showed as only offered is now a regular match, so `a` cannot book"
++    " the line beside it"
++)
++_GO_ON = {
++    "pending": "take a new review",
++    "skipped": "run `autobook propose`, then take a new review",
++    "approved": (
++        "the earlier decision stands; to decide again, save the row with `?` and then take a"
++        " new review"
++    ),
++}
++
+ # What `human_correction` keeps of the match a rebind replaced (the spec, R4).
+ _REBIND = ("matched_entry", "match_source", "applied_entry")
+ 
+@@ -239,9 +256,10 @@ def load_facts(
+ 
+ 
+ class _Ledger:
+-    """What the loaded ledger holds of the listed rows that hold a match, or that the file
+-    gives one: the entries of each such row's own amount in its source account, within its
+-    window, and those with an ``autobook-id``, on any date."""
++    """What the loaded ledger holds of the listed rows that hold a match, that the file
++    gives one, or whose review showed an entry section 7 only offers: the entries of each
++    such row's own amount in its source account, within its window, and those with an
++    ``autobook-id``, on any date."""
+ 
+     def __init__(
+         self,
+@@ -260,7 +278,11 @@ class _Ledger:
+             )
+             for proposal, row in facts.staged.items()
+             if proposal in facts.listed
+-            and (row.matched_entry is not None or proposal in matching)
++            and (
++                row.matched_entry is not None
++                or proposal in matching
++                or _shown_offered(facts.listed[proposal])
++            )
+         }
+         searches = map(correlator.search_of, self._lines.values())
+         self._answered = existing(
+@@ -308,28 +330,47 @@ def _lost(row: StagedRow, ledger: _Ledger) -> bool:
+     )
+ 
+ 
+-def _only_offered(
+-    facts: ReviewFacts, row: StagedRow, listed: ListedRow, ledger: _Ledger
+-) -> bool:
+-    """G3's exception: the review showed the row's match as one section 7 only offers, on
+-    every line that can confirm it, and it still only offers each such entry that has not
+-    changed since."""
+-    identity = row.matched_entry
++def _match_lines(listed: ListedRow) -> list[Mapping[str, Any]]:
++    """The lines of kind ``m`` the review showed under the row."""
+     lines = (listed.baseline or {}).get("lines", [])
++    return [line for line in lines if line["id"].startswith("m")]
++
++
++def _shown_offered(listed: ListedRow) -> set[tuple[str, str]]:
++    """The entries the review showed as ones section 7 only offers (``fx_offered``), each by
++    identity and review fingerprint."""
++    return {
++        (entry["identity"], entry["fingerprint"])
++        for line in _match_lines(listed)
++        if line["fx_offered"]
++        for entry in line["entries"]
++    }
++
++
++def _only_offered(row: StagedRow, listed: ListedRow) -> bool:
++    """G3's exception: the review showed the row's match as one section 7 only offers, on
++    every line that can confirm it. That it still only offers it is G5's to check
++    (:func:`_regular_now`)."""
+     holding = [
+         line
+-        for line in lines
+-        if line["id"].startswith("m")
+-        and any(e["identity"] == identity for e in line["entries"])
++        for line in _match_lines(listed)
++        if any(e["identity"] == row.matched_entry for e in line["entries"])
+     ]
+-    if identity is None or not holding or not all(line["fx_offered"] for line in holding):
+-        return False
+-    shown = {e["fingerprint"] for line in holding for e in line["entries"]}
++    return bool(holding) and all(line["fx_offered"] for line in holding)
++
++
++def _regular_now(
++    facts: ReviewFacts, row: StagedRow, listed: ListedRow, ledger: _Ledger
++) -> bool:
++    """G5: whether an entry the review showed as one section 7 only offers is still in the
++    ledger as shown, and section 7 no longer only offers it, so that it is a match like any
++    other. Whatever the row's match is by now."""
+     source = ":".join(row.source_account)
+-    return all(
+-        fx_gate.only_offered(source, row.currency, entry, facts.accounts)
++    return any(
++        not fx_gate.only_offered(source, row.currency, entry, facts.accounts)
++        for identity, shown in _shown_offered(listed)
+         for fingerprint, entry in ledger.resolved(row.proposal_id, identity)
+-        if fingerprint in shown
++        if fingerprint == shown
+     )
+ 
+ 
+@@ -413,8 +454,10 @@ class _Table:
+         listed: ListedRow,
+         *,
+         only_offered: bool,
++        regular_now: bool,
+     ) -> None:
+         self.only_offered = only_offered
++        self.regular_now = regular_now
+         self.row = row
+         self.decision = decision
+         self.listed = listed
+@@ -491,6 +534,9 @@ class _Table:
+             return "typed_over"
+         if kind == "confirm":
+             return "confirm"
++        if self.regular_now:  # G5: what is left is a create, queued or not
++            again = _GO_ON.get(row.status, _GO_ON["pending"])
++            raise self.refuse(f"{_REGULAR_NOW}: {again}")
+         unshown = decision.held_source != "search" and not decision.typed_over
+         unshown = unshown and not self.only_offered  # G3's exception
+         if row.status in ("pending", "approved") and self.source == "search" and unshown:
+@@ -886,8 +932,14 @@ def _plan(
+         lost = ledger is not None and _lost(row, ledger)
+         if lost:
+             _check_lost(decision, listed)
+-        only_offered = ledger is not None and _only_offered(facts, row, listed, ledger)
+-        outcome = _Table(row, decision, listed, only_offered=only_offered).outcome()
++        table = _Table(
++            row,
++            decision,
++            listed,
++            only_offered=ledger is not None and _only_offered(row, listed),
++            regular_now=ledger is not None and _regular_now(facts, row, listed, ledger),
++        )
++        outcome = table.outcome()
+         if decision.reasserts and outcome not in _RECORDS_NOTHING:
+             _check_reasserted(row, decision, listed)
+         recorded = _carried(outcome, row, decision, _changes(outcome, row, decision))
+diff --git a/src/autobook/pipeline/review_file.py b/src/autobook/pipeline/review_file.py
+index c5d1f8f..fbad82a 100644
+--- a/src/autobook/pipeline/review_file.py
++++ b/src/autobook/pipeline/review_file.py
+@@ -112,6 +112,10 @@ _SPLIT: Final = "(split)"
+ _ORPHANED: Final = "(orphaned match)"
+ _PLACEHOLDERS: Final = frozenset({_NO_ACCOUNT, _SPLIT, _ORPHANED})
+ 
++# The posting lines a row or candidate line can have: their numbers are 0 to 9999 (the
++# spec, R9), and `review_parser` reads no longer one.
++_MAX_POSTING_LINES: Final = 10_000
++
+ # The offers that take `a`, which then creates.
+ _TAKES_CREATE: Final = ("full", "fx_confirmation", "no_chosen_match")
+ 
+@@ -604,6 +608,16 @@ def _column(text: str) -> str:
+     return "".join(_SUBSTITUTE if c.isspace() else c for c in _shown(text))
+ 
+ 
++def _account_shown(account: str | None) -> str:
++    """The account column of a staged account, of a row or of a part of its split: ``(none)``
++    where there is none, or where its name reads as a placeholder of the column, which no
++    Beancount ledger opens (proposal 0005 section 8.1). `review_parser` compares a column
++    with this."""
++    if not account or account in _PLACEHOLDERS:
++        return _NO_ACCOUNT
++    return _column(account)
++
++
+ def _components(account: str) -> list[str]:
+     return _column(account).split(":")
+ 
+@@ -636,7 +650,7 @@ def _of_the_match(row: ReviewRow, row_id: str, offer: Offer) -> str | None:
+     what `a` does.
+ 
+     `a` confirms no match that section 7 only offers (the spec, R4, *An offered match*), one
+-    whose every such line is offered, by the first two conditions of G3's exception: `m` does.
++    whose every such line is offered, by the two conditions of G3's exception: `m` does.
+     And neither confirms an entry that `decide` would not take as things stand (G2): one that
+     another row claims, or of which the ledger holds a copy, on the same line (R2), on another
+     or on none."""
+@@ -668,7 +682,7 @@ def _of_the_match(row: ReviewRow, row_id: str, offer: Offer) -> str | None:
+     )
+     first = _CLEAR_U if any(line.unrelated for line in row.candidates) else ""
+     does = _creates(row, row_id)
+-    if not offered and facts.creatable and (row.destination or row.splits):
++    if not offered and facts.creatable and _NO_ACCOUNT not in _accounts_shown(row):
+         does = _ELSEWHERE  # over the account shown, `a` is refused (G2, G3)
+     if offered and not claimed:
+         way = _to_confirm(named) if copied else _m_on(named)
+@@ -682,6 +696,26 @@ def _of_the_match(row: ReviewRow, row_id: str, offer: Offer) -> str | None:
+     return f"{_THE_MATCHED} ({named}) cannot be confirmed now: {first}{way}; {does}"
+ 
+ 
++def _accounts_shown(row: ReviewRow) -> list[str]:
++    """The account columns of what is proposed: of each part of a split, else of the row."""
++    if row.splits:
++        return [_account_shown(part.account) for part in row.splits]
++    return [_account_shown(row.destination)]
++
++
++def _needed(row: ReviewRow, row_id: str) -> str:
++    """The accounts `a` needs first, and on which parts of a split: one at all where the
++    column shows ``(none)``, whatever is staged, and another where it shows an account."""
++    shown = _accounts_shown(row)
++    if not row.confirming.change_parts:
++        return "another account" if any(a != _NO_ACCOUNT for a in shown) else "an account"
++    where: dict[str, list[str]] = {}
++    for part in row.confirming.change_parts:
++        what = "an account" if shown[part - 1] == _NO_ACCOUNT else "another account"
++        where.setdefault(what, []).append(f"on {row_id}.{part}")
++    return " and ".join(f"{what} {' and '.join(on)}" for what, on in where.items())
++
++
+ def _creates(row: ReviewRow, row_id: str) -> str:
+     """What `a` does on a row whose match it does not confirm."""
+     facts = row.confirming
+@@ -691,12 +725,7 @@ def _creates(row: ReviewRow, row_id: str) -> str:
+         if facts.stale:
+             return "a leaves the row as it is until `autobook propose` has run again"
+         return _BOOKS_AGAIN
+-    none = not (row.destination or row.splits)
+-    needed = "an account" if none else "another account"
+-    where = "".join(
+-        f"{' and' if n else ''} on {row_id}.{part}" for n, part in enumerate(facts.change_parts)
+-    )
+-    text = f"a needs {needed}{where} first"
++    text = f"a needs {_needed(row, row_id)} first"
+     if facts.own:
+         return f"{text} and then {_AT_MOST_QUEUES}"
+     if facts.multi:
+@@ -866,8 +895,7 @@ def _account_column(row: ReviewRow) -> str:
+         return _ORPHANED
+     if row.splits:
+         return _SPLIT
+-    destination = row.clearing_destination or row.destination
+-    return _column(destination) if destination else _NO_ACCOUNT
++    return _account_shown(row.clearing_destination or row.destination)
+ 
+ 
+ def _row_lines(row: ReviewRow, row_id: str, offer: Offer) -> list[str | _Line]:
+@@ -885,7 +913,7 @@ def _row_lines(row: ReviewRow, row_id: str, offer: Offer) -> list[str | _Line]:
+     )
+     if row.splits and not row.orphaned:
+         source = Posting(row.source_account, row.amount, row.currency)
+-        lines.extend(_posting_lines(row_id, (source, *row.splits)))
++        lines.extend(_posting_lines(row_id, (source, *row.splits), _account_shown))
+ 
+     marked = None
+     if row.match is not None and row.match.source != "search":
+@@ -921,13 +949,16 @@ def _row_lines(row: ReviewRow, row_id: str, offer: Offer) -> list[str | _Line]:
+                 _shown(line.narration),
+             )
+         )
+-        lines.extend(_posting_lines(line_id, line.postings))
++        # A candidate's accounts are the loaded ledger's, which opens no placeholder.
++        lines.extend(_posting_lines(line_id, line.postings, _column))
+     return lines
+ 
+ 
+-def _posting_lines(line_id: str, postings: Sequence[Posting]) -> list[_Line]:
++def _posting_lines(
++    line_id: str, postings: Sequence[Posting], shown: Callable[[str], str]
++) -> list[_Line]:
+     return [
+-        _Line(f"{line_id}.{n}", ">", "", _money(p.amount, p.currency), _column(p.account))
++        _Line(f"{line_id}.{n}", ">", "", _money(p.amount, p.currency), shown(p.account))
+         for n, p in enumerate(postings)
+     ]
+ 
+@@ -1041,10 +1072,21 @@ def _row_ids(proposal_ids: Sequence[str]) -> dict[str, str]:
+     return {p: p[-length:] for p in proposal_ids}
+ 
+ 
++def _check_posting_lines(row: ReviewRow) -> None:
++    """The row and each of its candidate lines have posting lines that R9 can number."""
++    # The source posting and the parts; an orphaned row is written without them.
++    if row.splits and not row.orphaned and len(row.splits) >= _MAX_POSTING_LINES:
++        raise UnshowableRowError(row.proposal_id)
++    if any(len(line.postings) > _MAX_POSTING_LINES for line in row.candidates):
++        raise UnshowableRowError(row.proposal_id, entry=True)
++
++
+ def write_review_file(review_id: str, rows: Sequence[ReviewRow]) -> Review:
+     """The review file of ``rows``, oldest line first, under the header of ``review_id``,
+     and the review record that goes with it.
+ 
++    :raises UnshowableRowError: a row or candidate line would need more posting lines than
++        the parser reads.
+     :raises ReviewTooLargeError: the file would be over a limit the parser refuses.
+     """
+     if not _REVIEW_ID.fullmatch(review_id):
+@@ -1057,6 +1099,7 @@ def write_review_file(review_id: str, rows: Sequence[ReviewRow]) -> Review:
+     lines: list[str | _Line] = []
+     for row in ordered:
+         _check_shown(row)
++        _check_posting_lines(row)
+         offer = offers[row.proposal_id] = _offer(row)
+         lines.extend(_row_lines(row, row_ids[row.proposal_id], offer))
+         # One object per FX leg the file shows, so a result is bound to its destination.
+diff --git a/src/autobook/pipeline/review_parser.py b/src/autobook/pipeline/review_parser.py
+index c0ff918..201654d 100644
+--- a/src/autobook/pipeline/review_parser.py
++++ b/src/autobook/pipeline/review_parser.py
+@@ -36,6 +36,7 @@ from autobook.pipeline.review_file import (
+     _UNSHOWABLE,
+     MAX_FILE_BYTES,
+     MAX_LINE_BYTES,
++    _account_shown,
+     _column,
+     _components,
+     _money,
+@@ -467,7 +468,16 @@ def _parsed(column: str) -> Account:
+ 
+ 
+ def _shown_account(account: Account | None) -> str:
+-    return _NONE if account is None else _column(":".join(account))
++    return _account_shown(None if account is None else ":".join(account))
++
++
++def _left_as_shown(column: str, account: Account | None) -> bool:
++    """Whether the column is as a review showed the staged account. A review written before
++    a name that reads as a placeholder was shown as ``(none)`` shows the name itself, and it
++    can still be saved (the spec, R11)."""
++    if column == _shown_account(account):
++        return True
++    return account is not None and column == _column(":".join(account))
+ 
+ 
+ def _typed(
+@@ -477,7 +487,7 @@ def _typed(
+     left as the renderer showed it is the staged account, never the shown text read back,
+     which escaping may have changed. An account typed in must be one the ledger has, byte
+     for byte."""
+-    if column == _shown_account(proposed):
++    if _left_as_shown(column, proposed):
+         return proposed, False
+     if column == _NONE:
+         return None, True
+@@ -508,7 +518,10 @@ def _destinations(
+     if line.money != _money(row.amount, row.currency):
+         raise ReviewFileError("the amount or currency differs from staging", line.number)
+     orphan = offer == "orphan"
+-    split = (bool(row.splits) or line.account == _SPLIT) and not orphan
++    proposed = row.clearing_destination or row.destination
++    # An older review shows `(split)` for a staged account of that name, with no posting line.
++    named = not block.postings and _left_as_shown(line.account, proposed)
++    split = (bool(row.splits) or (line.account == _SPLIT and not named)) and not orphan
+     if block.postings and not split:
+         first = min(posting.number for posting in block.postings.values())
+         raise ReviewFileError("a posting line on a row that has none", first)
+@@ -522,8 +535,7 @@ def _destinations(
+             return None, saved, edited, False
+         return None, _written_split(chart, row, block, line, offer), True, True
+ 
+-    proposed = row.clearing_destination or row.destination
+-    if row.clearing_destination is not None and line.account != _shown_account(proposed):
++    if row.clearing_destination is not None and not _left_as_shown(line.account, proposed):
+         raise ReviewFileError("a trade line's clearing account is fixed", line.number)
+     account, typed_over = _typed(chart, line.account, proposed, line.number)
+     approving = typed_over or line.status == "a"
+@@ -549,7 +561,7 @@ def _source_posting(row: StagedRow, block: _Block, line: _Text) -> None:
+         raise ReviewFileError("a split row is missing a posting line", line.number)
+     if source.money != _money(row.amount, row.currency):
+         raise ReviewFileError("the amount or currency differs from staging", source.number)
+-    if source.account != _shown_account(row.source_account):
++    if not _left_as_shown(source.account, row.source_account):
+         raise ReviewFileError("the source account cannot be edited", source.number)
+ 
+ 
+@@ -567,13 +579,28 @@ def _part(posting: _Text, row: StagedRow) -> int:
+     )
+ 
+ 
++def _untouched_parts(row: StagedRow) -> dict[tuple[int, str], Account]:
++    """The staged account of each part of the proposed split, by its posting number and the
++    account column the review showed for it. A part shown as another part of the proposal
++    with another account is left out: the file does not say which of them such a column
++    means."""
++    parts = [(_shown_account(p.account), p.account) for p in row.splits]
++    accounts = Counter(column for column, _ in set(parts))
++    return {
++        (number, column): account
++        for number, (column, account) in enumerate(parts, 1)
++        if accounts[column] == 1
++    }
++
++
+ def _written_split(
+     chart: _Chart, row: StagedRow, block: _Block, line: _Text, offer: str
+ ) -> tuple[SplitPosting, ...]:
+     """A split the user writes (proposal 0005 section 12): the source posting as staged,
+     then two parts or more, numbered without gaps, summing exactly to minus the source
+     posting in integer cents, each to an account of the chart that is neither the source
+-    account nor under the Equity root."""
++    account nor under the Equity root. A part of the proposed split whose account column is
++    left as shown is to its staged account; any other account is read as typed."""
+     if row.clearing_destination is not None:
+         raise ReviewFileError("a trade line's clearing account is fixed", line.number)
+     if offer not in _WRITABLE:
+@@ -585,11 +612,12 @@ def _written_split(
+     _source_posting(row, block, line)
+     if count < 3:  # noqa: PLR2004 - the source posting and two parts
+         raise ReviewFileError("a split needs two parts or more", line.number)
++    untouched = _untouched_parts(row)
+     saved: list[SplitPosting] = []
+     for number in range(1, count):
+         posting = block.postings[number]
+         amount = _part(posting, row)
+-        account = _parsed(posting.account)
++        account = untouched.get((number, posting.account)) or _parsed(posting.account)
+         entry = chart.accounts.get(account)
+         if entry is None:
+             raise ReviewFileError("no such account in the ledger", posting.number)
+diff --git a/tests/test_review_candidates.py b/tests/test_review_candidates.py
+index 0e51451..64ec1e3 100644
+--- a/tests/test_review_candidates.py
++++ b/tests/test_review_candidates.py
+@@ -53,6 +53,7 @@ CANNOT_MATCH = "this candidate cannot be the match"
+ IDENTICAL = "identical entries share this line"
+ TWO_M = "two `m` on one entry in one account and currency"
+ UNSHOWN = "a create over a match the review did not show as proposed"
++REGULAR = "an entry the review showed as only offered is now a regular match"
+ NO_FIT = "the matched entry no longer fits the line"
+ TO_CONFIRM = "the entry in the ledger has to be confirmed first"
+ NOT_CONFIRMED = "`a` does not confirm the entry this row is matched to; see the comment above"
+@@ -2106,7 +2107,7 @@ def test_the_exception_does_not_judge_an_entry_changed_since(world: Books) -> No
+ 
+ 
+ def test_the_exception_ends_once_section_7_no_longer_only_offers(world: Books) -> None:
+-    """G3's third condition (C238): the entry is as shown, its ground is gone."""
++    """G5 (C238): the entry is as shown, its ground is gone."""
+     world.write("by hand", f"{A}  -10.00 EUR", f"{DEPOSIT}  10.00 EUR")
+     world.spent("SHOP ONE")
+     world.set("SHOP ONE", proposed_account=FOOD)
+@@ -2116,7 +2117,7 @@ def test_the_exception_ends_once_section_7_no_longer_only_offers(world: Books) -
+     saved = world.mark(text, "SHOP ONE", "a")
+     world.reopen(DEPOSIT, "EUR")
+ 
+-    world.refused(saved, UNSHOWN)
++    world.refused(saved, REGULAR)
+ 
+     world.reopen(DEPOSIT, "EUR,GBP")
+     world.accepted(saved)
+diff --git a/tests/test_review_refusals.py b/tests/test_review_refusals.py
+new file mode 100644
+index 0000000..378d0ab
+--- /dev/null
++++ b/tests/test_review_refusals.py
+@@ -0,0 +1,657 @@
++"""What ``review-file`` writes ``decide`` reads back, and no ``a`` books a line beside an
++entry that the review showed as offered and that is a regular match by now.
++
++The review-file specification (``docs/design/specs/review-file/v1.md``), R4 (with G5) and
++R9 to R11; the case IDs are those of its *Conformance* table. The commands run over a
++synthetic ledger and configuration in ``tmp_path``, through the worlds of
++``test_decide`` and ``test_review_candidates``. Everything is invented.
++
++Nothing of Autobook is imported at module scope or in a fixture: a missing piece must fail
++a test, not the collection.
++"""
++
++from __future__ import annotations
++
++import importlib
++import json
++import os
++from collections.abc import Iterator
++from pathlib import Path
++from typing import Any
++
++import pytest
++
++from tests.test_decide import (
++    CHECKING,
++    FOOD,
++    FUN,
++    HOUSEHOLD,
++    MEMO,
++    NAME,
++    World,
++    _coa,
++    _edit,
++    _facts,
++    _id,
++    _number,
++    _parse,
++    _record,
++)
++from tests.test_propose_classify import shown
++from tests.test_review_candidates import (
++    DEPOSIT as OTHER,
++)
++from tests.test_review_candidates import (
++    EITHER,
++    KEPT,
++    Books,
++    _autobook_id,
++    _offered,
++    _split_in_staging,
++)
++from tests.test_review_candidates import (
++    A as SOURCE,
++)
++from tests.test_review_candidates import (
++    B as OWN,
++)
++
++# Each of the first two holds a character the file shows as U+FFFD, so they are shown alike.
++# Most of the tests give the chart to the parser; one opens the account in the ledger.
++HIDDEN = "Expenses:Zero\u200bWidth"
++HIDDEN_TOO = "Expenses:Zero\u200cWidth"
++SHOWN = "Expenses:Zero\ufffdWidth"
++
++# What `decide` says of an `a` beside an offered entry that is a regular match by now, and
++# how to go on, by the row's status.
++REGULAR = (
++    "an entry the review showed as only offered is now a regular match, so `a` cannot book"
++    " the line beside it: "
++)
++PENDING = f"{REGULAR}take a new review;"
++SKIPPED = f"{REGULAR}run `autobook propose`, then take a new review;"
++APPROVED = (
++    f"{REGULAR}the earlier decision stands; to decide again, save the row with `?` and then"
++    " take a new review;"
++)
++
++
++@pytest.fixture(autouse=True)
++def descriptor_1_restored() -> Iterator[None]:
++    """The commands leave descriptor 1 on standard error; put it back."""
++    saved = os.dup(1)
++    try:
++        yield
++    finally:
++        os.dup2(saved, 1)
++        os.close(saved)
++
++
++@pytest.fixture
++def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
++    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
++    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
++    monkeypatch.setenv("HOME", str(tmp_path / "home"))
++    return tmp_path
++
++
++@pytest.fixture
++def world(home: Path, capsys: pytest.CaptureFixture[str]) -> World:
++    return World(home, capsys)
++
++
++@pytest.fixture
++def books(home: Path, capsys: pytest.CaptureFixture[str]) -> Books:
++    return Books(home, capsys)
++
++
++def _path(account: str) -> tuple[str, ...]:
++    return tuple(account.split(":"))
++
++
++def _stage_parts(world: World, *parts: tuple[str, int]) -> str:
++    """A row a split rule proposed, with these parts in cents."""
++    return world.stage(
++        amount=-sum(cents for _, cents in parts),
++        disposition="create_split",
++        proposed_splits=json.dumps(
++            [{"account": list(_path(a)), "amount_cents": c} for a, c in parts]
++        ),
++        method="rule",
++        rule_id="parts",
++    )
++
++
++def _account(text: str, line_id: str) -> str:
++    """The account column of a row line or a posting line."""
++    tokens = text.split("\n")[_number(text, line_id) - 1].split()
++    return str(tokens[4 if tokens[1] == ">" else 5])
++
++
++def _amounts(text: str, row_id: str, **parts: str) -> str:
++    """``text`` with the amounts of the posting lines ``p1``, ``p2``, ... typed over."""
++    for name, amount in parts.items():
++        text = _edit(text, f"{row_id}.{name[1:]}", amount=amount)
++    return text
++
++
++def _splits(decision: Any) -> list[tuple[tuple[str, ...], int]]:
++    return [(posting.account, posting.amount) for posting in decision.splits]
++
++
++def _refused_at(world: World, text: str, facts: Any, line_id: str, reason: str) -> None:
++    """The parser refuses ``text`` for ``reason``, at the line ``line_id``."""
++    parser = importlib.import_module("autobook.pipeline.review_parser")
++    with pytest.raises(parser.ReviewFileError, match=reason) as raised:
++        _parse(world, text, facts)
++    assert raised.value.line == _number(text, line_id)
++
++
++# --- 1. an untouched part of an edited split (R11) ------------------------------------------
++
++
++@pytest.mark.parametrize(
++    "beside", [(), (SHOWN,)], ids=["no account as shown", "an account as shown"]
++)
++def test_c324_an_untouched_part_of_an_edited_split_keeps_its_staged_account(
++    world: World, beside: tuple[str, ...]
++) -> None:
++    proposal = _stage_parts(world, (HIDDEN, 1250), (HOUSEHOLD, 7650))
++    text = world.review()
++    row_id = _id(text, proposal)
++    assert _account(text, f"{row_id}.1") == SHOWN
++    saved = _amounts(_edit(text, row_id, status="a"), row_id, p1="10,00", p2="79,00")
++    facts = _facts(world, saved, _coa(HIDDEN, *beside))
++
++    decision = _parse(world, saved, facts)[proposal]
++
++    assert _splits(decision) == [(_path(HIDDEN), 1000), (_path(HOUSEHOLD), 7900)]
++    _record(world, facts, decision)
++    row = world.row(proposal)
++    stored = json.loads(row["approved_splits"])
++    assert (row["status"], stored[0]["account"]) == ("approved", list(_path(HIDDEN)))
++
++
++def test_c324_the_ledger_opens_the_account_of_an_untouched_part(world: World) -> None:
++    """The same through the commands, which load the ledger."""
++    with (world.root / "ledger.beancount").open("a", encoding="utf-8") as ledger:
++        ledger.write(f"2020-01-01 open {HIDDEN}\n")
++    proposal = _stage_parts(world, (HIDDEN, 1250), (HOUSEHOLD, 7650))
++    text = world.review()
++    row_id = _id(text, proposal)
++    saved = _amounts(_edit(text, row_id, status="a"), row_id, p1="10,00", p2="79,00")
++
++    assert world.decide(saved) == (0, "")
++
++    row = world.row(proposal)
++    stored = [(p["account"], p["amount_cents"]) for p in json.loads(row["approved_splits"])]
++    assert row["status"] == "approved"
++    assert stored == [(list(_path(HIDDEN)), 1000), (list(_path(HOUSEHOLD)), 7900)]
++
++
++def test_c358_an_untouched_part_keeps_its_staged_account_beside_an_added_one(
++    world: World,
++) -> None:
++    proposal = _stage_parts(world, (HIDDEN, 1250), (HOUSEHOLD, 7650))
++    text = world.review()
++    row_id = _id(text, proposal)
++    saved = _amounts(_edit(text, row_id, status="a"), row_id, p2="66,50")
++    saved += f"{row_id}.3  >  10,00  EUR  {FUN}\n"
++
++    decision = _parse(world, saved, _facts(world, saved, _coa(HIDDEN)))[proposal]
++
++    assert _splits(decision) == [
++        (_path(HIDDEN), 1250),
++        (_path(HOUSEHOLD), 6650),
++        (_path(FUN), 1000),
++    ]
++
++
++@pytest.mark.parametrize("status", ["a", "?", "s"])
++def test_c359_parts_shown_alike_are_read_as_text(world: World, status: str) -> None:
++    """With the first of them deleted and the rest renumbered, the column of what is then
++    ``.1`` does not say which account it stands for, so nothing is guessed."""
++    proposal = _stage_parts(world, (HIDDEN, 1000), (HIDDEN_TOO, 2000), (HOUSEHOLD, 5900))
++    text = world.review()
++    row_id = _id(text, proposal)
++    facts = _facts(world, text, _coa(HIDDEN, HIDDEN_TOO))
++    kept = [line for line in text.split("\n") if not line.startswith(f"{row_id}.")]
++    renumbered = "\n".join(kept) + (
++        f"{row_id}.0  >  -89,00  EUR  {CHECKING}\n"
++        f"{row_id}.1  >  30,00  EUR  {SHOWN}\n"
++        f"{row_id}.2  >  59,00  EUR  {HOUSEHOLD}\n"
++    )
++
++    saved = _edit(renumbered, row_id, status=status)
++    _refused_at(world, saved, facts, f"{row_id}.1", "no such account in the ledger")
++    # Nor where only amounts were changed and no number.
++    saved = _amounts(_edit(text, row_id, status=status), row_id, p1="11,00", p2="19,00")
++    _refused_at(world, saved, facts, f"{row_id}.1", "no such account in the ledger")
++
++
++def test_c359_parts_shown_alike_of_one_account_keep_it(world: World) -> None:
++    proposal = _stage_parts(world, (HIDDEN, 1000), (HIDDEN, 2000))
++    text = world.review()
++    row_id = _id(text, proposal)
++    saved = _amounts(_edit(text, row_id, status="a"), row_id, p1="11,00", p2="19,00")
++
++    decision = _parse(world, saved, _facts(world, saved, _coa(HIDDEN)))[proposal]
++
++    assert _splits(decision) == [(_path(HIDDEN), 1100), (_path(HIDDEN), 1900)]
++
++
++def test_c358_an_account_typed_on_a_part_of_an_edited_split_is_judged_as_typed(
++    world: World,
++) -> None:
++    proposal = _stage_parts(world, (HIDDEN, 1250), (HOUSEHOLD, 7650))
++    text = world.review()
++    row_id = _id(text, proposal)
++    saved = _amounts(_edit(text, row_id, status="a"), row_id, p1="10,00", p2="79,00")
++    saved = _edit(saved, f"{row_id}.1", account=FUN)
++
++    decision = _parse(world, saved, _facts(world, saved, _coa(HIDDEN)))[proposal]
++
++    assert _splits(decision)[0] == (_path(FUN), 1000)
++
++
++@pytest.mark.parametrize("status", ["a", "?", "s"])
++@pytest.mark.parametrize(
++    ("account", "reason"),
++    [
++        (CHECKING, "the destination is the source account"),
++        ("Expenses:Gone", "no such account in the ledger"),
++    ],
++)
++def test_c340_an_untouched_part_of_an_edited_split_is_checked_at_every_status(
++    world: World, account: str, reason: str, status: str
++) -> None:
++    proposal = _stage_parts(world, (account, 100), (FOOD, 200))
++    text = world.review()
++    row_id = _id(text, proposal)
++    saved = _amounts(_edit(text, row_id, status=status), row_id, p1="1,50", p2="1,50")
++
++    _refused_at(world, saved, _facts(world, saved), f"{row_id}.1", reason)
++
++
++# --- 2. a staged account named like a placeholder (R10, R11) --------------------------------
++
++PLACEHOLDERS = ["(split)", "(none)", "(orphaned match)"]
++
++
++@pytest.mark.parametrize("name", PLACEHOLDERS)
++def test_c360_a_row_whose_account_reads_as_a_placeholder_shows_none(
++    world: World, name: str
++) -> None:
++    proposal = world.stage(proposed_account=name)
++    text = world.review()
++    row_id = _id(text, proposal)
++
++    assert world.decide(text) == (0, "")
++    assert _account(text, row_id) == "(none)"
++    world.refused(_edit(text, row_id, status="a"))
++    assert world.decide(_edit(text, row_id, status="a", account=FOOD)) == (0, "")
++    row = world.row(proposal)
++    assert (row["status"], row["approved_account"]) == ("approved", FOOD)
++
++
++@pytest.mark.parametrize("name", PLACEHOLDERS)
++def test_c361_a_part_whose_account_reads_as_a_placeholder_shows_none(
++    world: World, name: str
++) -> None:
++    proposal = _stage_parts(world, (name, 1250), (HOUSEHOLD, 7650))
++    text = world.review()
++    row_id = _id(text, proposal)
++
++    assert world.decide(text) == (0, "")
++    assert _account(text, f"{row_id}.1") == "(none)"
++    world.refused(_edit(text, row_id, status="a"))
++    typed = _edit(_edit(text, row_id, status="a"), f"{row_id}.1", account=FOOD)
++    assert world.decide(typed) == (0, "")
++    row = world.row(proposal)
++    assert row["status"] == "approved"
++    assert json.loads(row["approved_splits"])[0]["account"] == list(_path(FOOD))
++
++
++@pytest.mark.parametrize("name", PLACEHOLDERS)
++@pytest.mark.parametrize("split", [False, True], ids=["row", "part of a split"])
++def test_c372_a_review_that_shows_the_placeholder_name_itself_is_still_read(
++    world: World, name: str, split: bool
++) -> None:
++    """As ``review-file`` wrote it before such a name was shown as ``(none)``: the staged
++    name, its space replaced."""
++    if split:
++        proposal = _stage_parts(world, (name, 1250), (HOUSEHOLD, 7650))
++    else:
++        proposal = world.stage(proposed_account=name)
++    text = world.review()
++    row_id = _id(text, proposal)
++    column = f"{row_id}.1" if split else row_id
++    # The renderer before the change left the space replaced, so the edit is a no-op there.
++    older = _edit(text, column, account=name.replace(" ", "\ufffd"))
++
++    assert world.decide(older) == (0, "")
++    row = world.row(proposal)
++    assert (row["status"], row["human_correction"]) == ("pending", None)
++    approving = _edit(older, row_id, status="a")
++    assert "no such account in the ledger" in world.refused(approving)
++    assert world.decide(_edit(approving, column, account=FOOD)) == (0, "")
++    assert world.row(proposal)["status"] == "approved"
++
++
++def test_c325_none_typed_over_the_account_of_a_part_still_aborts(world: World) -> None:
++    proposal = _stage_parts(world, (FOOD, 1250), (HOUSEHOLD, 7650))
++    text = world.review()
++    row_id = _id(text, proposal)
++
++    assert "a posting needs an account" in world.refused(
++        _edit(text, f"{row_id}.1", account="(none)")
++    )
++
++
++def _asks(books: Books, text: str) -> str:
++    """What the comment above the row says that `a` needs."""
++    comment = books.comments(text, "SHOP ONE")[-1]
++    return comment.partition("; ")[2]
++
++
++@pytest.mark.parametrize("name", PLACEHOLDERS)
++def test_c371_the_comment_asks_for_an_account_where_the_column_shows_none(
++    books: Books, name: str
++) -> None:
++    unproposed = _asks(books, _offered(books))
++    assert unproposed == f"a needs an account {EITHER}"
++    books.set("SHOP ONE", proposed_account=name)
++
++    text = books.review()
++
++    assert shown(text)[books.row_id(text, "SHOP ONE")] == ("?", "(none)")
++    assert _asks(books, text) == unproposed
++    books.accepted(books.mark(text, "SHOP ONE", "a", FUN))
++    assert books.state("SHOP ONE") == ("approved", None, None, FUN)
++
++
++@pytest.mark.parametrize("name", PLACEHOLDERS)
++def test_c371_the_comment_tells_the_parts_of_a_split_apart(books: Books, name: str) -> None:
++    _offered(books)
++    closed = "Expenses:Old"  # on 1 January 2026
++    books.set("SHOP ONE", proposed_splits=_split_in_staging((name, 700), (closed, 300)))
++
++    text = books.review()
++
++    row_id = books.row_id(text, "SHOP ONE")
++    needed = f"an account on {row_id}.1 and another account on {row_id}.2"
++    assert _account(text, f"{row_id}.1") == "(none)"
++    assert _asks(books, text) == f"a needs {needed} {EITHER}"
++    typed = books.type_part(books.mark(text, "SHOP ONE", "a"), "SHOP ONE", 1, FUN)
++    books.accepted(books.type_part(typed, "SHOP ONE", 2, FUN))
++    assert books.state("SHOP ONE")[0] == "approved"
++
++
++@pytest.mark.parametrize("name", PLACEHOLDERS)
++def test_c371_the_comment_of_a_match_with_a_copy_asks_for_an_account(
++    books: Books, name: str
++) -> None:
++    number = books.paid("by hand")
++    books.spent("SHOP ONE")
++    books.copy(number)
++    unproposed = books.comments(books.review(), "SHOP ONE")
++    assert unproposed[-1].endswith(f"; a needs an account {EITHER}")
++    books.set("SHOP ONE", proposed_account=name)
++
++    text = books.review()
++
++    assert books.comments(text, "SHOP ONE") == unproposed
++    books.accepted(books.mark(text, "SHOP ONE", "a", FUN))
++    assert books.state("SHOP ONE") == ("approved", None, None, FUN)
++
++
++# --- 3. too many posting lines (R9) ---------------------------------------------------------
++
++
++def _not_written(world: World, proposal: str) -> None:
++    """``review-file`` writes and records nothing, and names the row by its ID alone."""
++    before = world.digest()
++    cli = importlib.import_module("autobook.cli")
++
++    assert cli.main(["review-file", "--config", str(world.config)]) == 2
++    out, err = world.capsys.readouterr()
++
++    assert (out, world.digest()) == ("", before)
++    assert proposal in err
++    assert "nothing was recorded" in err
++    assert not [said for said in (MEMO, NAME, "Expenses", "Assets", "EUR") if said in err]
++
++
++def test_c362_a_split_of_10000_posting_lines_is_written_and_read(world: World) -> None:
++    proposal = _stage_parts(world, *[(FOOD, 1)] * 9999)
++    text = world.review()
++    row_id = _id(text, proposal)
++    assert f"\n{row_id}.9999 " in text
++
++    assert world.decide(_edit(text, row_id, status="a")) == (0, "")
++    assert world.row(proposal)["status"] == "approved"
++
++
++def test_c362_a_split_of_10001_posting_lines_is_not_written(world: World) -> None:
++    proposal = _stage_parts(world, *[(FOOD, 1)] * 10000)
++    world.update(proposal, name=NAME)
++
++    _not_written(world, proposal)
++
++
++def _book_postings(world: World, count: int) -> None:
++    """An entry of ``count`` postings that the row's search finds."""
++    lines = [f"  {CHECKING}  -42.90 EUR", f"  {FOOD}  42.90 EUR"]
++    lines += [f"  {FUN}  0.00 EUR"] * (count - len(lines))
++    with (world.root / "ledger.beancount").open("a", encoding="utf-8") as ledger:
++        ledger.write('2026-07-14 * "many"\n' + "\n".join(lines) + "\n")
++
++
++def test_c363_a_candidate_of_10000_posting_lines_is_written_and_read(world: World) -> None:
++    proposal = world.stage(proposed_account=FOOD)
++    _book_postings(world, 10000)
++    text = world.review()
++    assert ".9999 " in text
++
++    assert world.decide(text) == (0, "")
++    assert world.decide(_edit(text, _id(text, proposal), status="a")) == (0, "")
++
++
++def test_c363_a_candidate_of_10001_posting_lines_is_not_written(world: World) -> None:
++    proposal = world.stage(proposed_account=FOOD, name=NAME)
++    _book_postings(world, 10001)
++
++    _not_written(world, proposal)
++
++
++# --- 4. an offered entry that is a regular match by now (R4, G5) ----------------------------
++#
++# C238's setup: SHOP ONE is matched (`search`) to the hand-written entry H, which moves
++# 10.00 EUR to an account of the user's that is no source. The review is written while that
++# account's `open` names a second currency, so section 7 only offers H.
++
++ROW = "SHOP ONE"
++
++
++def _only_offered(books: Books) -> str:
++    books.write("by hand", f"{SOURCE}  -10.00 EUR", f"{OTHER}  10.00 EUR")
++    books.spent(ROW)
++    books.set(ROW, proposed_account=FOOD)
++    books.reopen(OTHER, "EUR,GBP")
++    text = books.review()
++    assert [line["fx_offered"] for line in books.baseline(text, ROW)["lines"]] == [True]
++    return text
++
++
++def _regular_now(books: Books) -> None:
++    """H stays as it is, and section 7 no longer only offers it."""
++    books.reopen(OTHER, "EUR")
++
++
++def _listed_again(books: Books) -> str:
++    """A new review lists the row, and shows H as the ordinary match it is."""
++    text = books.review()
++    assert books.row_id(text, ROW) in shown(text)
++    lines = books.baseline(text, ROW)["lines"]
++    assert [line["fx_offered"] for line in lines] == [False]
++    return text
++
++
++def test_c364_a_with_an_account_typed_over_is_refused(books: Books) -> None:
++    text = _only_offered(books)
++    typed = books.mark(text, ROW, "a", FUN)
++    _regular_now(books)
++
++    books.refused(typed, PENDING)
++
++    again = _listed_again(books)
++    books.accepted(books.mark(again, ROW, "a"))
++    assert books.state(ROW)[::2] == ("approved", "search")
++
++
++@pytest.mark.parametrize("confirmed", ["m", "a"])
++def test_c365_a_after_a_confirm_is_refused(books: Books, confirmed: str) -> None:
++    text = _only_offered(books)
++    if confirmed == "m":
++        books.accepted(books.choose(text, ROW, "by hand"))
++        _regular_now(books)
++    else:
++        _regular_now(books)
++        books.accepted(books.mark(books.review(), ROW, "a"))
++    stands = books.state(ROW)
++
++    books.refused(books.mark(text, ROW, "a"), APPROVED)
++
++    assert books.state(ROW) == stands
++    books.accepted(text)  # its row is `?`
++    assert books.state(ROW)[0] == "pending"
++    _listed_again(books)
++
++
++def test_c366_a_after_s_is_refused(books: Books) -> None:
++    text = _only_offered(books)
++    books.accepted(books.mark(text, ROW, "s"))
++    _regular_now(books)
++
++    books.refused(books.mark(text, ROW, "a"), SKIPPED)
++
++    books.propose_again()
++    _listed_again(books)
++
++
++def test_c367_a_create_recorded_while_offered_is_not_recorded_again(books: Books) -> None:
++    text = _only_offered(books)
++    saved = books.mark(text, ROW, "a")
++    books.accepted(saved)
++    _regular_now(books)
++
++    books.refused(saved, APPROVED)
++
++    books.accepted(text)
++    assert books.state(ROW)[0] == "pending"
++    _listed_again(books)
++
++
++def test_c368_a_after_the_match_was_given_up_is_refused(books: Books) -> None:
++    text = _only_offered(books)
++    books.accepted(books.choose(text, ROW, "by hand"))
++    books.accepted(text)
++    assert books.state(ROW)[:3] == ("pending", None, None)
++    _regular_now(books)
++
++    books.refused(books.mark(text, ROW, "a"), PENDING)
++
++    _listed_again(books)
++
++
++def test_c369_a_that_would_only_queue_the_row_is_refused(books: Books) -> None:
++    text = _only_offered(books)
++    typed = books.mark(text, ROW, "a", FUN)
++    _regular_now(books)
++    books.reopen(SOURCE, "")  # so the source account cannot book the line: L1 queues it
++
++    books.refused(typed, PENDING)
++
++
++def test_c370_a_beside_an_offered_entry_the_row_was_not_matched_to_is_refused(
++    books: Books,
++) -> None:
++    books.write("by hand", f"{SOURCE}  -10.00 EUR", f"{OTHER}  10.00 EUR")
++    books.paid("also by hand")
++    books.spent(ROW)
++    assert books.row(ROW)["matched_entry"] is None
++    books.set(ROW, proposed_account=FOOD)
++    books.reopen(OTHER, "EUR,GBP")
++    text = books.review()
++    offered = [line["fx_offered"] for line in books.baseline(text, ROW)["lines"]]
++    assert sorted(offered) == [False, True]
++    saved = books.mark(text, ROW, "a")
++    assert books.checked(saved).code == 0
++    _regular_now(books)
++
++    books.refused(saved, PENDING)
++
++    again = books.review()
++    books.accepted(books.mark(again, ROW, "a"))
++    assert books.state(ROW)[0] == "approved"
++
++
++# --- what stays as it was
++
++
++@pytest.mark.parametrize("account", [None, FUN], ids=["as shown", "typed over"])
++@pytest.mark.parametrize("first", [None, "m", "s"], ids=["at once", "after m", "after s"])
++def test_c238_a_beside_an_entry_still_only_offered_is_a_create(
++    books: Books, first: str | None, account: str | None
++) -> None:
++    text = _only_offered(books)
++    if first == "m":
++        books.accepted(books.choose(text, ROW, "by hand"))
++    elif first == "s":
++        books.accepted(books.mark(text, ROW, "s"))
++
++    books.accepted(books.mark(text, ROW, "a", account))
++
++    assert books.state(ROW) == ("approved", None, None, account or FOOD)
++
++
++@pytest.mark.parametrize("account", [None, FUN], ids=["as shown", "typed over"])
++@pytest.mark.parametrize("confirmed", [False, True], ids=["at once", "after a confirm"])
++def test_c234_a_beside_an_entry_changed_since_the_review_is_a_create(
++    books: Books, confirmed: bool, account: str | None
++) -> None:
++    text = _offered(books, account=FOOD)
++    postings = (f"{SOURCE}  -10.00 EUR", f"{FOOD}  10.00 EUR")
++    books.edit(0, "by hand", *postings, autobook_id=_autobook_id("A"))
++    if confirmed:
++        books.accepted(books.mark(books.review(), "SHOP ONE", "a"))
++
++    books.accepted(books.mark(text, "SHOP ONE", "a", account))
++
++    assert books.state("SHOP ONE") == ("approved", None, None, account or FOOD)
++
++
++@pytest.mark.parametrize("first", [None, "a", "s"], ids=["at once", "after a", "after s"])
++def test_c129_a_over_a_match_shown_as_an_ordinary_one_is_a_create(
++    books: Books, first: str | None
++) -> None:
++    books.paid("by hand")
++    books.spent(ROW)
++    books.set(ROW, proposed_account=FOOD)
++    text = books.review()
++    if first is not None:
++        books.accepted(books.mark(text, ROW, first))
++
++    books.accepted(books.mark(text, ROW, "a", FUN))
++
++    assert books.state(ROW) == ("approved", None, None, FUN)
++
++
++def test_c364_an_edit_that_changes_a_search_is_kept_and_creates_nothing(books: Books) -> None:
++    text = _only_offered(books)
++    typed = books.mark(text, ROW, "a", OWN)
++    _regular_now(books)
++
++    assert KEPT in books.accepted(typed)
++
++    assert books.state(ROW)[0::3] == ("pending", None)

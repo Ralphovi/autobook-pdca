@@ -1,0 +1,13 @@
+{
+  "mode": "stacked-pr",
+  "branch": "enhancement/322-spec-recovery-commands",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/328",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-26",
+  "id_pending": false,
+  "patch_digest": "db714b4af494ab1e2b8903e2d44303e77b3a75209b2cb0e25d7d78458f45ba1d",
+  "cut_from": "be3c30244cf4697912a5964d4886c16b550a1eaa",
+  "stacks_on": []
+}

@@ -1,0 +1,11 @@
+Keep G3's exception with its three conditions, and cases C230 to C239: the core rule was not refuted. Start from this attempt's patch.diff and fix the three points below. Do not redesign the rest. The ID range C230 to C239 is used up, so put new outcomes into the existing cases.
+
+1. The comment of an offered match (R4) must not recommend an `m` that G2 refuses. Today it switches to "remove the copy first" only where the copy shares the entry's line or is on another of the row's lines. G2 needs the identity to resolve to exactly one entry in the whole loaded ledger. Make the condition: any other entry in the loaded ledger has the same identity, also one that no line of the row shows. Keep the conditions of G3's exception scoped to the row's lines. Add to C233 a copy of G that keeps its `autobook-id` and is dated outside the +/-5 day window (for example 2026-11-20): one offered line, the comment in its "remove the copy" form, `m` exits 5 (G2), `a` accepted.
+
+2. The comment must not say that `a` books the line again where `a` with the account unchanged aborts. That is so on a row the FX-leg gate queued as a possible FX leg (offer `full`, C107). There, have the comment say that `a` needs another account first. Add the outcome to C231: the same setup, but the account proposed for `Q7M2XB` is `Aktiva:Bank:Tagesgeld`.
+
+3. State the double booking that is left; do not close it here. G3 does not reach an `a` whose account is typed over, so C238's older review, saved after the confirm with `a` and the account changed from `Ausgaben:Sonstiges` to `Ausgaben:Haushalt`, is an approved create that `apply` can book beside H. G3's "An older review" says without qualification that G3 refuses the `a` and the confirm stays: limit that to an `a` with the account unchanged, and name this route in question 57 as a known gap for a follow-up. The rules of R1, R3 and C129 for a typed-over account stay unchanged.
+
+Update question 58, R12's example wordings and the hand-over to #299 in build-notes.md where points 1 and 2 change the comment.
+
+Docs only, with no executable test, is not a reason to rebuild: C4-verify exit 77 is expected, and #299 builds and tests the cases.

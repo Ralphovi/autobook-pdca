@@ -1,0 +1,12 @@
+{
+  "mode": "new-pr",
+  "branch": "fix/318-correlator-screen-follows-bookmark",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/324",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-26",
+  "id_pending": false,
+  "patch_digest": "cef6274577c003d9bec185a8d2e2ef056d894f7c5866e48b5d69efe825f50eaf",
+  "cut_from": "57a9443feb308e7a5d73c5fc960ada214d25fade"
+}

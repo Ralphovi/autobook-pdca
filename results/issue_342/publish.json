@@ -1,0 +1,13 @@
+{
+  "mode": "stacked-pr",
+  "branch": "fix/342-review-file-refused-unchanged-and-double-booking",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/346",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-26",
+  "id_pending": false,
+  "patch_digest": "2d7f4d2e5eeda88ee5449680defb07b52d7e5a88e0c8968626cefc8717850609",
+  "cut_from": "ce2e52a3470bdd948e7af5932d1e80c48f0ab8d8",
+  "stacks_on": []
+}

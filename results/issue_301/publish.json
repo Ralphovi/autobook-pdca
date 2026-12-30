@@ -1,0 +1,13 @@
+{
+  "mode": "stacked-pr",
+  "branch": "enhancement/301-spec-apply-in",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/313",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-24",
+  "id_pending": false,
+  "patch_digest": "7d34105af14d1c78a08600f924d52257c16850f9862ea1eb1d7e749b9e4cdd57",
+  "cut_from": "a3bbaf3ca537961d3cf02eb1ad5e7c7735838d73",
+  "stacks_on": []
+}

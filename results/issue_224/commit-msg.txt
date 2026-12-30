@@ -1,0 +1,20 @@
+docs: record the build status of orders 5 and 6 in chapter 9
+
+The execution-order table in architecture chapter 9 is the living record of
+what is built, but it still called orders 5 and 6 "planned". A reader could
+not tell that statements can be admitted to staging and reviewed today, nor
+what is still missing.
+
+Order 5 (OFX input, admission, staging, dedup) is now marked built, and names
+what is not: the check of an account's first statement against the ledger's
+balance, statement completion and admission against the bookmark.
+
+Order 6 (review file, rules file, rule candidates) is now marked partly built.
+The main gap is that propose does not run the rules yet, so every row in the
+review file is shown without an account.
+
+Only the two Status cells change. The cell of order 3 still calls
+"autobook trial mine" and the candidate file not yet built, which is out of
+date and left for a separate change.
+
+Fixes #224

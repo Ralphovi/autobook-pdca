@@ -1,0 +1,508 @@
+diff --git a/docs/design/architecture/05-building-block-view.md b/docs/design/architecture/05-building-block-view.md
+index 6c0e769..86330c0 100644
+--- a/docs/design/architecture/05-building-block-view.md
++++ b/docs/design/architecture/05-building-block-view.md
+@@ -1827,7 +1827,7 @@ The format is proposal 0005 §12's; every rule of its bytes and lines is the
+ header (R8), row IDs (R9), columns and layout (R10), echoed text (R11), the comment lines
+ (R12) and errors (R13). The limits are `MAX_FILE_BYTES` and `MAX_LINE_BYTES` in
+ `pipeline/review_file.py`, which the parser reads. Where the code differs from it, or does
+-what it leaves undecided, its *Open questions* say so (37 to 43, 50), but for two things.
++what it leaves undecided, its *Open questions* say so (37 to 43), but for two things.
+ The renderer takes numbers only for the document hint, and D3 (#41) brings it to the form
+ that R12 gives. And the comment on a matched row, written after the `queued:` line's place,
+ is not one the specification lists: it is interim until #299 shows the candidate line.
+@@ -1891,8 +1891,9 @@ which holds no review (exit 3). So a refusal and `--check` leave the store byte-
+   non-zero amount in whole cents in the row's currency, to an account of the chart that
+   is neither the source account nor under Equity, summing to exactly minus the source
+   posting in integer cents. Only a row offered `full` or `no_chosen_match` that is no
+-  trade line may have one, and never with a match. `a` records its parts in
+-  `approved_splits`.
++  trade line may have one, and never with a match. That includes a row the FX-leg gate
++  only queued, whose saved parts the gate then checks (below). `a` records the parts of an
++  approved split in `approved_splits`.
+ - A create marked `a` whose source account the ledger has since closed, or whose `open`
+   no longer names the row's currency, is queued, not approved: the file cannot change the
+   source account, so it refuses nothing.
+diff --git a/docs/design/proposals/draft/0005-beancount-ledger.md b/docs/design/proposals/draft/0005-beancount-ledger.md
+index e977d47..95a7158 100644
+--- a/docs/design/proposals/draft/0005-beancount-ledger.md
++++ b/docs/design/proposals/draft/0005-beancount-ledger.md
+@@ -3042,6 +3042,18 @@ d81a07.1  >                   212,40 EUR   Ausgaben:Zinsen
+ d81a07.2  >                   787,60 EUR   Passiva:Darlehen:Haus
+ ```
+ 
++An FX-gated row is here one of two: a row that is `out_of_scope`, with create
++barred (§7); or a row that takes `m` only because of a candidate's own ground
++(§8.2, "Where §7 offers a candidate only because of the candidate itself").
++Any other row the FX-leg gate only queued, as a "possible FX leg" or with
++"destination currency unknown", is not one, and the user may write a split on
++it: the guess may be wrong, §7 already lets the user type over the account, and
++the gate runs on the parts as saved. Where a row is queued with "destination
++currency unknown" and also has a candidate on its own ground, the candidate's
++ground decides, and the row is FX-gated. A "possible FX leg" never becomes one
++that way, since it is a ground of the row itself. What follows from the saved
++parts, §7 says.
++
+ - **The source posting is the bank's.** `.0` must be present and equal staging
+   exactly: account, amount, currency. Date, amount and currency of the row
+   stay as staged. Any difference aborts the parse (exit 5).
+diff --git a/docs/design/specs/review-file/v1.md b/docs/design/specs/review-file/v1.md
+index 670bf18..fb44caa 100644
+--- a/docs/design/specs/review-file/v1.md
++++ b/docs/design/specs/review-file/v1.md
+@@ -686,9 +686,10 @@ rows. This rule refuses no file: the file's other decisions are recorded (C91,
+ C96). The checks [§7][s7] and [§12][s12] make on an account typed over still
+ abort the parse where they fail. An edit between two accounts that are not the
+ user's own changes no search, and `a` is recorded as usual. So is `a` on a row
+-for which the review record holds no `shown`: the review ran no search for it,
+-so there is no approved set that an edit could leave behind. What the file does
+-to an approval an earlier `decide` recorded for the row is R4's.
++for which the review record holds no `shown`, unless L1 queues the row for the
++account typed over: the review ran no search for it, so there is no approved
++set that an edit could leave behind. What the file does to an approval an
++earlier `decide` recorded for the row is R4's.
+ 
+ **Empty is not none.**
+ 
+@@ -789,7 +790,8 @@ state under the writer lock and its decoded decision. The columns:
+ - **Edited**: `yes` where the file types over the row's account, or a
+   destination posting of its split, so that the row's searches change (R3,
+   *A destination typed over*), and on an `unverified` row wherever the file
+-  types over either, whether or not a search changes. On any other row an edit
++  types over either, whether or not a search changes. It is `yes` too where
++  L1 queues the row for an account typed over. On any other row an edit
+   that changes no search, such as one between two accounts that are not the
+   user's own, is `no`: `decide` records that `a` "as usual" (R3), and G3 does
+   not refuse it (C129).
+@@ -841,18 +843,23 @@ every review record.
+ 
+ **Live checks.** They need the loaded ledger or the row's live state, so they
+ are stage 2's (*Conventions*). Where one fails, the file exits 5 with nothing
+-recorded, except for the two results L1 names as the row's alone. L2 and L3
++recorded, except for the three results L1 names as the row's alone. L2 and L3
+ are withdrawn (0005 [§8.2][s82]) and their IDs are not reused.
+ 
+ - **L1, a created row's accounts.** [§12][s12]'s check that the account of a
+   created row marked `a` is open in the ledger, and the checks [§7][s7] and
+   [§12][s12] make on an account typed over (R3, *A destination typed over*;
+-  C142). Two of their results refuse no file, as 0005 states: a trade line's
++  C142). Three of their results refuse no file, as 0005 states: a trade line's
+   fixed clearing destination that the user left untouched and that has
+-  stopped being open queues that row ([§12][s12], [§18.1][s181]), and a row
++  stopped being open queues that row ([§12][s12], [§18.1][s181]); a row
+   none of whose postings was typed over whose gate result has changed is left
+-  out and reported ([§7][s7]). The table's `create` rows say what such a row
+-  records (C142).
++  out and reported ([§7][s7]); and "destination currency unknown" that only an
++  account typed over brings, and that the review did not show, queues that row
++  with the edit kept ([§7][s7]). For the first two, the table's `create` rows
++  with Edited `no` say what such a row records (C142). The third has Edited
++  `yes`, also where the review record holds no `shown` for the row, so it is
++  recorded as R3's *A destination typed over* is: no approval, and the edit
++  kept for the next review (C342).
+ - **L4, `u` on an `unverified` row's own entry.** A row's **own entry** is the
+   one the user chose for it with `m`, or the one it wrote: where its
+   `match_source` is `chosen`, the entry whose canonical identity is its
+@@ -1008,9 +1015,10 @@ are withdrawn (0005 [§8.2][s82]) and their IDs are not reused.
+   (*Open questions*, *Left open*). G3 does not reach a `skipped` or `rejected`
+   row (C128), nor an `a` whose destination the file types over, whether or not
+   the edit changes the row's searches: the table decides that `a` as R3 does,
+-  with Edited `yes` where the edit changes them and `no` where it changes none,
+-  as between two accounts that are not the user's own (C129). `apply` checks
+-  every create again before it books it ([§10.3][s103] step 3).
++  with Edited `yes` where the edit changes them or L1 queues the row for it,
++  and `no` on any other row, as where the edit is between two accounts that are
++  not the user's own (C129). `apply` checks every create again before it books
++  it ([§10.3][s103] step 3).
+ 
+ **Pre-marking on a re-review.** Where a review lists an `approved` row whose
+ `match_source` is `chosen`, `review-file` MUST write `?` on the row line. What
+@@ -1576,14 +1584,24 @@ parser MUST accept it only:
+ - with at least two parts;
+ - on a row that has the offer `full` or `no_chosen_match` and is not a
+   recognised trade line, and never with a match: not beside `m`, and not at `?`
+-  on a row with a held match (R3, R4). Whether it may be accepted on a row the
+-  FX-leg gate only queued, which can have either offer, is open (*Open
+-  questions*, question 50);
++  on a row with a held match (R3, R4);
+ - where the amount of each part is written in the form above: `-` or no sign,
+   one to 15 digits without a leading zero but for a single `0`, a comma and
+   exactly two decimals, not zero, in the row's currency;
+ - where each part is booked to an account that R11 allows.
+ 
++On a row the FX-leg gate only queued, as a "possible FX leg" or with
++"destination currency unknown", the user may write a split too
++([0005 §12][s12]). Where the conditions above hold, the parser MUST accept it
++there under the offers `full` and `no_chosen_match`; it MUST refuse it under
++`fx_confirmation`, as on any row. One exception, as built, bars the `a` and not
++the split: where an entry already in the ledger may be the row's line and only
++the user can confirm it, `decide` refuses `a` on the row whatever its account
++column holds, since no review shows that entry's candidate line yet
++([architecture ch. 5, *Review file*][c5]; [#299][i299]). Accepting a split
++approves nothing by itself: R3 (*A destination typed over*) and [§7][s7]'s
++checks on the saved parts (L1) decide that.
++
+ *Observable:* a file whose columns were pulled together to one space each
+ records what the unchanged file records; `-42.90 EUR` in place of
+ `-42,90 EUR` exits 5.
+@@ -2538,7 +2556,7 @@ Line 1 holds the ID of the review record. The amount column is as wide as
+ | C339 | R10 | *(renderer)* a split with a single part, which a rule may propose: a row of −42,90 EUR, every gate passed, with `.0` at `-42,90 EUR` and `.1` at `42,90 EUR` and `Ausgaben:Freizeit`. Its file saved as written; with `Ausgaben:Haushalt` typed over the account of `.1`; with `.1` at `42,91 EUR`; and with `.1` at `30,00 EUR` and a line `.2` added with `12,90 EUR` and `Ausgaben:Haushalt` | `review-file` writes `a`. Accepted twice: the split is still the proposed one. Then exit 5, at the row line: the split is now the user's, which needs two parts. Then accepted: a create of the split the user wrote |
+ | C340 | R11 | a split a rule proposed on a row of −3,00 EUR, with parts of `1,00 EUR` and `2,00 EUR`, the first to an account the loaded ledger no longer has; and the same with the first to the row's source account. Each at `?`, `s` and `x`: with its posting lines as written; and with both amounts changed to `1,50 EUR` and the accounts left alone. And each with its posting lines as written, at `a` | with the posting lines as written: accepted each time, since a staged account left as written refuses no file there. With the amounts changed: exit 5 each time, at the line of `.1`, since the split is now the user's and its accounts are read as text. At `a`: exit 5 both times, at the row line for the account the ledger does not have, at the line of `.1` for the source account |
+ | C341 | R11 | E7, where the loaded ledger no longer has `Ausgaben:Lebensmittel`: saved as written; with `?`, `s` or `x` on `KHPV4Y`; and saved as written after `KHPV4Y` was applied with the create E7 shows | exit 5, at the line of `KHPV4Y`; then accepted each time. The `applied` row stays as it is: its create, seen again, is a no-op (R4) |
+-| C342 | R10 | *(renderer)* C318's split, where the review shows `KHPV4Y` with the offer `fx_confirmation`; with `no_create_multi`, and `?` on the row line; as a recognised trade line; and with the offer `full` and a candidate line, once with `?` on the row line and `m` on the candidate line, once with `a` and `-`. And, with that `a` and `-`, where the offer is `full` because the FX-leg gate only queued the row as a possible FX leg (C107) | exit 5 four times, at the line of `KHPV4Y`: the offer, the offer, the trade line, the match. Then accepted: a create of the split the user wrote. The possible FX leg: as built, accepted too. That outcome is not normative: it waits for *Open questions*, question 50 |
++| C342 | R10 | *(renderer)* C318's split, where the review shows `KHPV4Y` with the offer `fx_confirmation`; with `no_create_multi`, and `?` on the row line; as a recognised trade line; and with the offer `full` and a candidate line, once with `?` on the row line and `m` on the candidate line, once with `a` and `-`. And, each time with `a` on the row line, where the kNN, not a rule, proposes `Aktiva:Bank:Waehrungskonto` for `KHPV4Y` and the FX-leg gate queued the row as a possible FX leg ([§7][s7]). For these, the loaded ledger also opens `Aktiva:Bank:Waehrungskonto` for EUR and GBP, a source account whose admitted statements carry both, and `Aktiva:Bank:Sparkonto`, an account that is no source and whose `open` names no currency. In turn: C318's split, with no candidate line and no `shown` in the review record; the same with the offer `full`, a candidate line left `-` and a `shown`; as the first, with the second part to `Aktiva:Bank:Waehrungskonto`; and as the first, with the second part to `Aktiva:Bank:Sparkonto` | exit 5 four times, at the line of `KHPV4Y`: the offer, the offer, the trade line, the match. Then accepted: a create of the split the user wrote. The possible FX leg, in turn: accepted, an approved create of the split the user wrote; accepted, but `approved` stays `null`, and `KHPV4Y` stays `pending` with the edit kept, since the search in the guessed account falls away (R3); exit 5, at the line of `KHPV4Y` ([§7][s7], L1); accepted, but not approved: `KHPV4Y` stays `pending` with the edit kept, and the file's other decisions are recorded ([§7][s7], L1) |
+ | C344 | R11 | a recognised trade line, saved as written; and with another account the loaded ledger has, or `(none)`, typed over its clearing account, at each of `a`, `?`, `s` and `x` | accepted, undecided; then exit 5 each time, at its row line: the account is fixed |
+ | C345 | R10 | E7 with the account and the description of `KHPV4Y` deleted; and with its account alone deleted | exit 5 both times, at the line of `KHPV4Y`: the line ends before its account; the ledger has no account `MUSTERMARKT`. What holds where the description's first word is an account of the ledger is open, and no case covers it (*Open questions*, question 42) |
+ | C346 | R11 | E7 saved as written, where the loaded ledger closed `Aktiva:Bank:Girokonto` on 2026-08-31; and where its `open` of that account names no currency | accepted both times, and each row marked `a` is queued: `pending`, with no approval |
+@@ -2711,10 +2729,11 @@ Choices no source fixes, **chosen for v1, to confirm**:
+     typed over, the match the row still records is cleared, so the row,
+     `pending` again, takes no claim back without G2 (C144). [§7][s7] and R3
+     say only that the row is queued with the edit. Likewise, a row that L1
+-    queues or leaves out is recorded as its create would be, the match the
+-    create clears included, but `pending` and with no approval (C142):
+-    [§18.1][s181] says only that "that row alone is queued", and [§7][s7]
+-    that the row is left out, reported, until a new review shows it.
++    queues or leaves out with no account typed over is recorded as its create
++    would be, the match the create clears included, but `pending` and with no
++    approval (C142): [§18.1][s181] says only that "that row alone is queued",
++    and [§7][s7] that the row is left out, reported, until a new review shows
++    it.
+ 28. Withdrawn (0005 [§8.2][s82]); the number is not reused.
+ 29. R4: `review-file` pre-marks no `applied` row (C33). The same choice seen
+     again is a no-op on an applied row ([§8.2][s82]), and an applied row's
+@@ -2827,9 +2846,9 @@ For `unverified` rows, also chosen for v1, to confirm:
+     specification settles the commit set of a joint resolution and the
+     footprints a hard hold covers, and G1 is revised with it.
+ 
+-Not decided, or not yet as specified. Questions 37 to 43 and 50 record what the
+-code does today where a requirement does not say it, or where another document
+-says otherwise. Questions 44 to 49 must be answered before D3 ([#41][i41])
++Not decided, or not yet as specified. Questions 37 to 43 record what the code
++does today where a requirement does not say it, or where another document says
++otherwise. Questions 44 to 49 must be answered before D3 ([#41][i41])
+ builds the document hint (R12). v1 chooses no answer:
+ 
+ 37. R7: `review-file` as built also adds `…` to a line over 4096 bytes that has
+@@ -2893,15 +2912,7 @@ builds the document hint (R12). v1 chooses no answer:
+     names cannot be looked up: paperless cannot be reached, or the document is
+     gone. Today `review-file` reads staging only, no configuration and no
+     network.
+-50. R10: a split the user writes on a row that the FX-leg gate only queued, as
+-    a "possible FX leg" (*Conventions*, *Offer*, item 5). [0005 §12][s12]
+-    allows no such split on "an FX-gated row". The parser as built goes by the
+-    offer. It refuses the split on a no-create row, such as one the gate holds
+-    back, and under `fx_confirmation`. It accepts it on a row the gate only
+-    queued: that row has the offer `full` where it has a match candidate (C107,
+-    C342), and can have `no_chosen_match` where it has none. Whether "an
+-    FX-gated row" covers such a row too is not decided, and v1 requires neither
+-    answer.
++50. Withdrawn (0005 [§12][s12]); the number is not reused.
+ 
+ For `unverified` rows again. Questions 51 and 55 are not decided. Questions 52
+ to 54 are chosen for v1, to confirm:
+@@ -3002,6 +3013,7 @@ Left open:
+ [ag-docs]: ../../../../AGENTS.md#documents-must
+ [ag-priv]: ../../../../AGENTS.md#privacy-rules-must
+ [ag-hard]: ../../../../AGENTS.md#hard-rules-for-anything-touching-a-ledger-must
++[c5]: ../../architecture/05-building-block-view.md#review-file
+ [c85]: ../../architecture/08-crosscutting-concepts.md#85-privacy-and-the-redaction-boundary
+ [d7]: ../../proposals/draft/0002-document-driven-booking-via-paperless.md#7-staging-changes
+ [adr4]: ../../adr/0004-proposal-and-spec-process.md
+@@ -3014,3 +3026,4 @@ Left open:
+ [i197]: https://github.com/Ralphovi/autobook/issues/197
+ [i208]: https://github.com/Ralphovi/autobook/issues/208
+ [i231]: https://github.com/Ralphovi/autobook/issues/231
++[i299]: https://github.com/Ralphovi/autobook/issues/299
+diff --git a/tests/test_fx_gate.py b/tests/test_fx_gate.py
+index 94b5a56..34a2fb6 100644
+--- a/tests/test_fx_gate.py
++++ b/tests/test_fx_gate.py
+@@ -21,13 +21,14 @@ import datetime
+ import json
+ import os
+ import re
+-from collections.abc import Iterator
++from collections.abc import Callable, Iterator
+ from dataclasses import replace
+ from pathlib import Path
+ from typing import Any
+ 
+ import pytest
+ 
++from tests.test_decide import _candidate, _screen, _typed_row
+ from tests.test_propose_classify import (
+     KNN,
+     MULTI_REASON,
+@@ -201,9 +202,15 @@ class Books(World):
+ 
+     def write_split(self, text: str, memo: str, *parts: tuple[str, str]) -> str:
+         """``text`` with a split of the user's own under the row of ``memo``: the source
+-        posting and ``parts``, each an amount and its account."""
++        posting and ``parts``, each an amount and its account, in place of any posting
++        lines the row showed. Candidate lines stay."""
+         row_id = self.id_of(memo, text)
+-        lines = self.mark(text, memo, "a", "(split)").split("\n")
++        shown_postings = re.compile(rf"{row_id}\.[0-9]+ ")
++        lines = [
++            line
++            for line in self.mark(text, memo, "a", "(split)").split("\n")
++            if not shown_postings.match(line)
++        ]
+         at = next(i for i, line in enumerate(lines) if line.split(" ", 1)[0] == row_id)
+         lines[at + 1 : at + 1] = [
+             f"{row_id}.{n} > {amount} EUR {account}"
+@@ -211,6 +218,81 @@ class Books(World):
+         ]
+         return "\n".join(lines)
+ 
++    def recorded_review(self, memo: str, **fields: Any) -> str:
++        """The file the renderer writes for the staged row of ``memo``, with the legs the
++        gate stored and ``fields``, its review recorded: what ``review-file`` cannot show
++        yet (#299), such as a candidate line."""
++        from autobook import staging  # noqa: PLC0415 - see the module docstring
++        from autobook.pipeline import review_file  # noqa: PLC0415
++
++        row = self.row(memo)
++        review = review_file.write_review_file(
++            staging.new_ulid(),
++            [
++                _typed_row(
++                    row["proposal_id"],
++                    date=datetime.date.fromisoformat(row["post_date"]),
++                    amount=row["amount"],
++                    source_account=row["source_account"],
++                    description=row["name"],
++                    destination=row["proposed_account"],
++                    splits=tuple(
++                        review_file.Posting(account, cents, row["currency"])
++                        for account, cents in (
++                            self.splits(memo) if row["proposed_splits"] else ()
++                        )
++                    ),
++                    queue_reason=row["queue_reason"],
++                    fx_legs=tuple(review_file.FxLeg(*leg) for leg in self.legs(memo)),
++                    **fields,
++                )
++            ],
++        )
++        shown_at = {
++            proposal: {"row_id": row_id, "revision": row["revision"]}
++            for proposal, row_id in review.row_ids.items()
++        }
++        store = staging.open_store()
++        try:
++            with store.transaction():
++                store.record_review(
++                    review.review_id, shown_at, review.gate_results, review.baselines
++                )
++        finally:
++            store.close()
++        return review.text
++
++    def recorded_offer(self) -> str:
++        """The offer the one recorded review holds for its one row."""
++        (review,) = self.sql("SELECT baselines FROM reviews")
++        (baseline,) = json.loads(review["baselines"]).values()
++        return str(baseline["offer"])
++
++    def parsed(self, memo: str, text: str) -> Any:
++        """The parser's decision on the row of ``memo``, over staging and the ledger as they
++        are: ``decide`` records no file with a candidate line yet (#299)."""
++        from autobook import staging  # noqa: PLC0415 - see the module docstring
++        from autobook.book import reader  # noqa: PLC0415
++        from autobook.pipeline import decide, review_parser  # noqa: PLC0415
++
++        coa = reader.read(self.ledger, [("Assets", "Checking")]).coa()
++        data = text.encode()
++        store = staging.open_store()
++        try:
++            with store.transaction():
++                facts = decide.load_facts(
++                    store, review_parser.read_review_id(data), coa, {M: ("EUR", "GBP")}
++                )
++        finally:
++            store.close()
++        proposal = self.row(memo)["proposal_id"]
++        (found,) = [
++            decision
++            for decision in review_parser.parse_review_file(data, facts)
++            if decision.proposal_id == proposal
++        ]
++        return found
++
+     def refused(self, text: str) -> Result:
+         """``decide`` refuses the file and records nothing."""
+         before = self.snapshot()
+@@ -2020,6 +2102,172 @@ def test_a_split_the_user_writes_is_gated_too(world: Books) -> None:
+     ]
+ 
+ 
++# --- a split the user writes on a row the gate queued (proposal 0005 section 12) ---------
++
++
++PARTS = (("6,00", FOOD), ("4,00", FEES))
++
++
++def _possible_fx_leg(world: Books) -> str:
++    """The memo of a row queued because a rule that only proposes names M, a source with
++    EUR and GBP statements whose `open` allows both, so that only the gate holds it."""
++    world.rules(rule("over", "OVER", M) + "auto = false\n" + rule("grocer", "GROCER", FOOD))
++    world.proposed(world.statement(("OVER ONE", "-10.00"), ("GROCER TWO", "-7.00")))
++    assert world.disposed("OVER ONE") == ("queue", POSSIBLE)
++    assert world.legs("OVER ONE") == [(M, "EUR", TWO)]
++    assert world.row("OVER ONE")["proposed_account"] == M
++    return "OVER ONE"
++
++
++def _unknown_currency(world: Books) -> str:
++    """The memo of a row queued because its rule names LOOSE, whose currency is unknown."""
++    world.rules(rule("over", "OVER", LOOSE) + rule("grocer", "GROCER", FOOD))
++    world.proposed(world.statement(("OVER ONE", "-10.00"), ("GROCER TWO", "-7.00")))
++    assert world.disposed("OVER ONE") == ("queue", UNKNOWN)
++    assert world.legs("OVER ONE") == [(LOOSE, "EUR", UNKNOWN)]
++    return "OVER ONE"
++
++
++ON_A_QUEUED_ROW = pytest.mark.parametrize(
++    "queued",
++    [
++        pytest.param(_possible_fx_leg, id="possible"),
++        pytest.param(_unknown_currency, id="unknown"),
++    ],
++)
++
++
++def _cents(*parts: tuple[str, str]) -> list[dict[str, Any]]:
++    return [
++        {"account": account.split(":"), "amount_cents": int(amount.replace(",", ""))}
++        for amount, account in parts
++    ]
++
++
++@ON_A_QUEUED_ROW
++def test_a_split_written_on_a_row_the_gate_queued_is_approved(
++    world: Books, queued: Callable[[Books], str]
++) -> None:
++    """No search is on record (R3), and the gate holds none of the saved parts."""
++    memo = queued(world)
++    text = world.recorded_review(memo, fx_ground=queued is _possible_fx_leg)
++    assert [r["baselines"] for r in world.sql("SELECT baselines FROM reviews")] == ["{}"]
++
++    world.recorded(world.write_split(text, memo, *PARTS))
++
++    row = world.row(memo)
++    assert (row["status"], row["approved_account"]) == ("approved", None)
++    assert json.loads(row["approved_splits"]) == _cents(*PARTS)
++
++
++@ON_A_QUEUED_ROW
++def test_a_part_into_an_account_of_two_currencies_refuses_the_file(
++    world: Books, queued: Callable[[Books], str]
++) -> None:
++    """On the possible FX leg, M is the account the gate named."""
++    memo = queued(world)
++    text = world.mark(world.review(), "GROCER TWO", "a")
++    saved = world.write_split(text, memo, ("6,00", FOOD), ("4,00", M))
++
++    refused = world.refused(saved)
++
++    row_id = world.id_of(memo, saved)
++    (number,) = [
++        n for n, line in enumerate(saved.split("\n"), 1) if line.split(" ", 1)[0] == row_id
++    ]
++    assert f"review file line {number}: {EXCLUDED}; nothing was recorded" in refused.err
++
++
++def test_a_part_of_unknown_currency_on_a_possible_fx_leg_approves_nothing(
++    world: Books,
++) -> None:
++    memo = _possible_fx_leg(world)
++    parts = (("6,00", FOOD), ("4,00", LOOSE))
++    text = world.mark(world.review(), "GROCER TWO", "a")
++
++    result = world.recorded(world.write_split(text, memo, *parts))
++
++    assert "not approved, its edit is kept" in result.err
++    row = world.row(memo)
++    assert row["status"] == "pending"
++    assert (row["approved_account"], row["approved_splits"]) == (None, None)
++    assert json.loads(row["human_correction"])["saved"] == _cents(*parts)
++    assert world.row("GROCER TWO")["status"] == "approved"
++
++
++def test_a_split_written_beside_a_shown_candidate_is_kept_and_not_approved(
++    world: Books,
++) -> None:
++    """R3, *A destination typed over*: the search in M falls away. The candidate has a
++    ground of its own, which does not make a possible FX leg an FX-gated row."""
++    memo = _possible_fx_leg(world)
++    candidate = _candidate(
++        "a1b2c3d4e5f6",
++        date=datetime.date(2026, 1, 2),
++        amount=-1000,
++        account=M,
++        fx_offered=True,
++    )
++    text = world.recorded_review(
++        memo, fx_ground=True, candidates=(candidate,), screens=(_screen(candidate),)
++    )
++    assert f".{candidate.id} " in text
++    assert world.recorded_offer() == "full"
++    unedited = world.parsed(memo, text)
++    assert (unedited.kind, unedited.typed_over) == ("keep", False)
++
++    decision = world.parsed(memo, world.write_split(text, memo, *PARTS))
++
++    assert (decision.kind, decision.destination) == ("create", None)
++    assert [(":".join(p.account), p.amount) for p in decision.splits] == [
++        (FOOD, 600),
++        (FEES, 400),
++    ]
++    assert decision.searches_changed
++    assert (decision.approval, decision.approved_set) == (None, None)
++
++
++@pytest.mark.parametrize("offer", ["no_create", "fx_confirmation"])
++def test_an_fx_gated_row_takes_no_split_of_the_users(world: Books, offer: str) -> None:
++    """The two kinds of proposal 0005 section 12. The second row is also queued for its
++    unknown currency: the candidate's own ground decides."""
++    excluded = offer == "no_create"
++    world.rules(rule("over", "OVER", M if excluded else LOOSE))
++    world.proposed(world.statement(("OVER ONE", "-10.00")))
++    expected = ("out_of_scope", None) if excluded else ("queue", UNKNOWN)
++    assert world.disposed("OVER ONE") == expected
++    candidate = _candidate(
++        "a1b2c3d4e5f6",
++        date=datetime.date(2026, 1, 2),
++        amount=-1000,
++        account=M,
++        fx_offered=True,
++    )
++    text = world.recorded_review(
++        "OVER ONE",
++        out_of_scope=excluded,
++        candidates=(candidate,),
++        screens=(_screen(candidate),),
++    )
++    assert world.recorded_offer() == offer
++    assert world.parsed("OVER ONE", text).kind == "keep"
++
++    refused = world.refused(world.write_split(text, "OVER ONE", *PARTS))
++
++    assert "the review did not offer a split on this row" in refused.err
++
++
++def test_a_split_on_a_row_that_waits_for_its_entry_is_refused(world: Books) -> None:
++    """The entry bars the `a`, not the split: no review shows its candidate line (#299)."""
++    world.book("2026-01-02", "by hand", M)
++    memo = _possible_fx_leg(world)
++    assert world.row(memo)["match_held"] == 1
++    saved = world.write_split(world.review(), memo, *PARTS)
++    assert TO_CONFIRM in world.refused(saved).err
++    world.recorded(world.mark(saved, memo, "?"))
++    assert world.row(memo)["status"] == "pending"
++
++
+ def test_split_parts_that_cancel_out_do_not_hold_the_row(world: Books) -> None:
+     """The user's own split of the row: LOOSE gets 2.00 and gives them back."""
+     parts = (("10,00", FOOD), ("2,00", LOOSE), ("-2,00", LOOSE))

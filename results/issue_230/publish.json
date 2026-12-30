@@ -1,0 +1,13 @@
+{
+  "mode": "stacked-pr",
+  "branch": "fix/230-written-split-on-possible-fx-leg",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/331",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-26",
+  "id_pending": false,
+  "patch_digest": "db0bc3302fe358ef5bd994d078cab27f9f4ed60966d3f20d70b1f24f0d12ec5a",
+  "cut_from": "18e9f26391397b9aeaa3ab82238646164ecf606e",
+  "stacks_on": []
+}

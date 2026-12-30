@@ -1,0 +1,17 @@
+feat(propose): search the ledger and pair transfers before proposing
+
+`autobook propose` judged each pending line on its own. It proposed a new
+booking for a line the ledger already held, and could propose one for each
+side of a transfer between your own accounts.
+
+It now searches the ledger first. A line that is already there is marked as
+matched and gets no proposal, and a line with several possible entries is
+queued. It then pairs the two sides of a transfer, so the second side waits,
+and queues a line whose transfer looks booked at a different amount.
+
+A match is only proposed: the review file says the line is already in the
+ledger, but cannot yet show or confirm the entry. A transfer's second side
+can still be proposed when its first side is matched, ambiguous or already
+applied and no rule or search links the two.
+
+Fixes #320
