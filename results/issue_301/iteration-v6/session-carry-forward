@@ -1,0 +1,19 @@
+Keep the draft and its structure. Make these five targeted fixes in docs/design/specs/apply-in/v1.md; do not rewrite the rest.
+
+1. Stated balances on or before a bookmark (R5 `closing_balances`, R6 *The expected balance*, *Which statements complete*, *A new bookmark*, W72 to W74). An account can have a bookmark in one currency while an open statement that carries two still states a balance in it on or before that bookmark. Today that balance is asserted again, which can roll back unrelated batches (W72 `failed`), return a second bookmark directive for the same date with another checksum (a tie: the reader then counts neither), or leave the statement open for a currency that is reconciled. 0005 §11.3 makes such a balance "a report, not a hold", and §5 counts the bookmark as an admitted statement that carries every day up to its date. So:
+   a. the bookmark in K confirms, in K, every open statement whose last covered day in K is on or before its `through_date`;
+   b. step 7 does not assert a balance dated on or before the bookmark in its currency, and it never fails or defers a batch or a statement; say what `apply-out.balances` holds for it, so that its difference can be reported;
+   c. `apply-out` returns a bookmark only where its date is later than the current one in that account and currency.
+   Correct the text "What an earlier batch asserted does not count" and the W72 to W74 rows with their Reads to match. Add an example.
+
+2. A currency that appears only on a line (`statements.currencies`, open question 29). Decided by the human: keep the rule as drafted. Say in open question 29 that such a currency does not count for completion, so a statement can complete without a balance asserted in it, and no bookmark is written in it.
+
+3. W23, *A lost entry*, possible counterparts: widen the rule to both directions. A batch row is also a counterpart of the claiming row where the claiming row's `other_rows.postings` move the batch row's source account, even if the batch row does not move the claiming row's account; the other conditions stay, and the amounts need not agree. Case: a hand-written transfer booked -200.00 in Checking, its entry is lost, and the Checking line is -201.50 with a fee and was approved as an expense: it must be queued. Update W23's text and open question 28 to match.
+
+4. Settlement evidence of a lost match (`other_rows.postings`, W23): the net whole-cent sums drop a sub-cent movement and can hide offsetting postings, while the reader counts any non-zero posting as moving the account (`src/autobook/book/reader.py`, `_settlement`). Carry the settlement accounts that the lost entry moved, by the reader's rule, as a field with its source, and let W23 use it. Update the #302 item under *Not decided*, which has to keep this evidence.
+
+5. C16: add a case that only the one-sided counterpart rule can hold. The lost match was approved as something else, as income say, so its postings do not show the transfer; the batch row posts to the claiming row's source account, and no exact, settlement or transfer screen and no reciprocal rule catches it. Correct the text under C16 to match. Cover the reverse direction of fix 3 by an example too.
+
+Decided by the human earlier, keep as drafted: open question 13 (a hold with no account refuses the run), open question 22 (a changed reconciled period defers the balance), and that a statement completes only when every currency of `statements.currencies` is confirmed.
+
+Not build work: the red C4-ci is a false broken link, because the gate's tree does not track added files (eduralph/pdca-harness#1119). At this sign-off the full `nox -s gate` passed in a scratch clone of main + #300 + this patch with the file tracked (3289 tests, 0 broken links). Do not change the patch to work around it. C4-verify is unverifiable for a docs-only patch, as the brief expects.

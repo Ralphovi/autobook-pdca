@@ -1,0 +1,23 @@
+Review of #319, which makes `autobook propose` classify pending statement rows for review after admission, using rules and optional kNN.
+
+| Item | Verdict | Basis |
+|------|---------|-------|
+| C1 Spec | PASS | The brief defines observable staging, review, and refusal outcomes and limits this change to proposal classification before the matching work (`brief.md:9`, `brief.md:32`, `docs/design/architecture/05-building-block-view.md:1479`). |
+| C2 Reproduction (red pre-fix) | PASS | With the production patch stashed, the rule-matched OFX line was admitted but had NULL method and rule ID. The test reached its assertion and the bundle had 64 failures across 140 cases (`tests/test_propose_classify.py:337`, `gate-logs/C4-verify.log:27`). |
+| C3 Change | PASS | Pending rows receive proposals on the same ledger load and in the same transaction as admission. The row selection preserves decided rows and user-chosen or rebound matches (`src/autobook/cli.py:502`, `src/autobook/staging.py:829`). |
+| C4 Verification (red→green) | PASS | The independent stash/pop run went from 64 failures to 140 passing tests. The frozen CI and container logs show 3,584 passing tests and 3,596 collected tests, respectively (`gate-logs/C4-verify.log:13`, `gate-logs/C4-ci.log:128`, `gate-logs/C4-testenv-collect.log:41`). |
+| C5 Causal adequacy | PASS | The patch restores the missing classification step and binds approvals to proposal changes. Old reviews of a changed split, rule ID, queue reason or first proposal are refused without staging changes (`src/autobook/cli.py:506`, `src/autobook/staging.py:1245`, `tests/test_propose_classify.py:498`). |
+| T1 Structure | PASS | Classification can be called for a selected set of rows without writing, which lets the later matching step order its work around the existing classifier and transactional staging write (`src/autobook/pipeline/disposition.py:138`, `src/autobook/cli.py:509`). |
+| T2 Shape | PASS | The threat model matches the staging write boundary and the confidence-only revision exception. The import boundary, exact-cent split, and currency-hold checks passed (`.oss-scanner/threat_model.md:593`, `tests/test_propose_classify.py:345`, `tests/test_propose_classify.py:653`, `gate-logs/T2-threat-model.log:10`). |
+| T3 Runtime | PASS | A refused rules file, profile or threshold leaves a missing or legacy store untouched. With stderr closed, the subprocess emitted the complete admission report and redirected ledger plugin output to `/dev/null` (`src/autobook/cli.py:455`, `tests/test_propose_classify.py:847`, `tests/test_propose_classify.py:919`). |
+| T4 Contribution | N/A | The contribution artifacts are drafted after Check. The required `contribcheck` audit runs at publish (`gate-logs/T4-contribution.log:10`). |
+| T5 Judgment | NEEDS-HUMAN | Confirm prior art by affected file path against merged history and closed or rejected work — the target contains one base snapshot and the brief records a caller/stub check and a no-open-PR check, leaving earlier implementations or rejections unverified (`brief.md:41`, `src/autobook/pipeline/disposition.py:138`). |
+| Validation — fitness-to-purpose | NEEDS-HUMAN | Decide whether to accept the interim approval behavior and state it in the PR body — I reproduced `create` proposals for an already-booked line and both sides of one transfer, each marked `?`. After marking all three `a`, `decide` exited 0 and all stayed approved after another `propose`. The ledger stayed byte-identical (`brief.md:90`, `.oss-scanner/threat_model.md:612`). |
+
+### Verification evidence
+
+- The independent bundle used Python 3.13 and the cached Beancount and scikit-learn distributions. The patch was restored and passed the reverse-applicability check. Documentation and link checks, spelling, all 19 import-boundary tests, and all 52 licence-checker tests passed locally.
+- The broader local run had 3,463 passes. All 118 unsuccessful cases were in the Paperless suite, where the sandbox refused socket creation, and the optional Fava module was skipped because Fava was absent (`reproduction-suite.log:4299`, `reproduction-suite.log:4422`, `tests/test_paperless.py:238`, `tests/ledger/test_fava.py:43`). The frozen CI run passed the broader suite, lint, formatting, strict typing and the installed-distribution licence scan (`gate-logs/C4-ci.log:128`, `gate-logs/C4-ci.log:139`, `gate-logs/C4-ci.log:158`).
+- Local collection found 3,596 tests. Docker access was denied locally. The frozen test-environment gate built the book image and collected 3,596 tests inside it (`gate-logs/C4-testenv-collect.log:10`, `gate-logs/C4-testenv-collect.log:41`).
+
+<!-- pdca:leaf-complete -->

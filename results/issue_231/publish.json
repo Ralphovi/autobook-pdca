@@ -1,0 +1,13 @@
+{
+  "mode": "stacked-pr",
+  "branch": "fix/231-no-ellipsis-on-posting-lines",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/333",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-26",
+  "id_pending": false,
+  "patch_digest": "5ba2730c88910bb38195e461f869b5690ff572fa440deb40455dc75b495fac25",
+  "cut_from": "e403e341e380f288711a96ae0288f7dee7752fd8",
+  "stacks_on": []
+}

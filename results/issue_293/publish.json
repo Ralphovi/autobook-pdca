@@ -1,0 +1,13 @@
+{
+  "mode": "stacked-pr",
+  "branch": "fix/293-decline-displayed-fx-confirmation",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/336",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-26",
+  "id_pending": false,
+  "patch_digest": "932b2feb5c88494325ecdabc463f890bfa868916b4cc875d9ebfabc48213b21e",
+  "cut_from": "bf16af619f3aca24039570c62ed559e49dad2040",
+  "stacks_on": []
+}

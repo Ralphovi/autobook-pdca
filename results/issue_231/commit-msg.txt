@@ -1,0 +1,16 @@
+fix(review-file): do not mark a line without a description as cut
+
+With a very long account name, review-file could write a file that decide
+refused unchanged: "a posting line has an ID, `>`, amount and account".
+Nothing in that review could be decided until the user removed the mark
+by hand.
+
+The ellipsis was added to every line over 4096 bytes. A posting line has
+no description to cut, so the parser read the mark as one more column.
+Now only a description is cut or marked as cut. A line without one, or
+with one of white space only, ends with its account.
+
+This brings review-file to rule R7 of the review-file specification and
+closes its open question 37.
+
+Fixes #231

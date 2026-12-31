@@ -1,0 +1,12 @@
+Keep G3's exception, its three conditions and all outcomes of C230 to C239: the core rule was not refuted. Start from this attempt's patch.diff and change only the points below. Change no rule and add no case IDs (C230 to C239 is used up).
+
+1. G3, "An older review" (v1.md:1124-1141), and question 57 (v1.md:3304-3350): limit "G3 refuses the `a`", also "where the user has confirmed nothing in between", to a row that is still `pending` or `approved`. Name a third known gap in both places: after `s` or `x` the row keeps its `search` match, G3 does not reach a `skipped` or `rejected` row (v1.md:1047-1048), and the older review's `a` is an approved create (C128) that `apply` can book beside the entry. Reword "replaces what the user confirmed", which does not fit this route. Do not present the list of gaps as complete. Add no case for the gap (AI-decided: a case would make it required behaviour).
+
+2. The comment of an offered match (R4, v1.md:1412-1423): what `a` does after an edit depends on the edit (R3), not only on the account shown. An edit that changes the row's searches at most queues the row; only one that changes none can book the line again. At `(none)`, typing an expense account can create, but typing one of the user's own accounts adds a search and only queues the row: the comment says so for both. On a proposed split, `(split)` on the row line is fixed (R11, C325): the comment names the posting line of the part to change, never `(split)`.
+
+3. Bring R12's example wordings, C231 and the hand-over to #299 in build-notes.md into line with point 2, and put a split variant into C231. In the hand-over, name all three gaps for the follow-up.
+
+Settled by the human at this sign-off, not to be reopened:
+- The double-booking gaps stay open here and go to a follow-up before #299.
+- The user may decline in place, and an older review may replace a newer confirm where the entry has changed since (C234).
+- Docs only, with no executable test, is not a reason to rebuild: C4-verify exit 77 is expected, and #299 builds and tests the cases.

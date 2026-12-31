@@ -1,0 +1,23 @@
+# Advisory review: adversary (issue 292)
+
+Verdict: the rule itself (G4) held up. I found no file that approves a `pending` or `approved` row over a lost match, and no older case that still allows it. Two findings remain, both about what the text says of the way out.
+
+## Findings
+
+- NEEDS-HUMAN [impl] — **Question 56 understates the exit 3 cost: it also hits a repeated `apply --from FILE`** (`docs/design/specs/review-file/v1.md:3036-3058`, the sentence "The price: after `decide`, a file of the review ... is refused whole"). `apply --from` records the file's decisions before it checks and writes (0005 §10.3, `docs/design/proposals/draft/0005-beancount-ledger.md:1760-1762`), so it can itself give the lost match up and raise the revision. Failing case: C222's review with `c9e2d5` at `?` and `a` on `d3f1a8`, handed to `apply --from`. The decisions are recorded, then a ledger file changes before the exchange and the run ends in exit 4 with nothing written (0005 §10.3 step 5, `:1971-1983`). The user runs the same command again: exit 3 for the whole file, `d3f1a8` included, because `c9e2d5` has a new revision. The same happens on a harmless repeat after a successful run, where C14 (`v1.md:2436`) lets a retry through. The brief's claim that "one `apply --from FILE` alone is not affected" holds only if that one run succeeds. Fix: say "after `decide` or `apply --from` has recorded it" in question 56, and add the repeated `apply --from` to C227 (`v1.md:2594`).
+- NEEDS-HUMAN [human] — **For a lost `search` match on an ordinary line, `s` leads around `propose` to a create beside the edited entry, and no case shows it** (`docs/design/specs/review-file/v1.md:1064-1066`, `:1221-1229`, question 56 at `:3036-3058`). The brief's open question 1 says that for a `search` match "`propose` stays required"; the text adds "or `s`". Failing case: C225's `b8d1c4`, with P edited to P'. `a` exits 5. Save it with `s`: `skipped`, with a new revision. A review written then gives the ordinary line the offer `no_chosen_match`, so `m` on P' is illegal (R1), while `a` is a create that G3 and G4 do not reach on a `skipped` row (C128, `v1.md:2542`). So the one approval this route offers books the payment a second time beside P', if P' is the user's own booking of it. The user does see P' in that review, and C128 already allows `s` then `a` on the base, so this is not a new hole. But G4 now names `s` as a way out. C229 (`v1.md:2596`) stops at "then the `m`: exit 3", and C228 shows the later review only for `chosen` matches. Decide whether `s` should be offered as a way out for a `search` match, or whether the text should send the user to `propose`, which searches a skipped line again (0005 §11.2).
+
+## Evidence
+
+- **Red to green is textual only.** I re-checked it on the target. The base commit holds both old outcomes ("accepted, a chosen match on Q', with the approval; the match on Q replaced", and C122's match on R) and no C227. The patched file has C227 to C229, and C122 and C222 now refuse with exit 5. `docs_links.py`, run again, reports 232 relative links and 0 broken.
+- **No gate tests the rule.** `C4-verify` is unverifiable (exit 77, `gate-logs/C4-verify.log`) because the patch ships no test, which the brief expects. The passing `C4-ci` shows formatting, existing tests, links and spelling, not that G4 is right. I did not run `nox -s gate` again; its pass comes from `gate-logs/C4-ci.log`.
+
+## Attempted, could not refute
+
+- **An approval over a lost match.** I went through each decoded decision on `pending` and `approved` rows in the decide table (`v1.md:814-827`): create, confirm, match, a held match, a create L1 queues, and an account typed over with and without a changed search. Each approval exits 5 under G4.
+- **Replaying an old review.** After `?`, omission, `s`, `x` or a typed-over account gives up a lost `chosen` match, the old review exits 3 where it lists the row. Leaving the row out decides only the other rows (R9, C227).
+- **A `pending` row with a lost `chosen` match.** The claim that no outcome of the table produces that state holds: every outcome that records `pending` clears a `chosen` match. The text now gives a way out that does not need `propose` (`v1.md:1067-1074`, C228).
+- **Older cases with an edited or deleted entry.** C14, C134, C136, C152, C180, C199, C200, C204, C220, C221, C223, C224, C225 and C226 agree with G4.
+- **The first round's findings.** After `x` the row now stays `rejected`, and C228 shows the later review. A create over a lost `search` match that G3 does not reach is covered by C225 (account typed over) and C229 (C7's file). Question 56 now says that leaving the row out lets the rest of the file through.
+
+<!-- pdca:leaf-complete -->

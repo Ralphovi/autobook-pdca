@@ -1,0 +1,34 @@
+feat(propose): hold back transfers into other-currency accounts
+
+A rule or the kNN can name an account that holds another currency, and the
+user can type one into the review. One bank statement shows only its own
+side's amount, so booking such a line from it would invent the other side's
+amount, or book the transfer a second time when the other statement arrives.
+
+`propose` and `decide` now check the currency of every account a row would
+move money into:
+
+- A trusted rule that leads into another currency makes the row
+  `out_of_scope`. It is left out of the review, and `propose` says how many
+  lines have to be booked by hand.
+- A guess that leads there is queued as "possible FX leg", and `decide`
+  refuses `a` on it, as it does for such an account typed over.
+- Where the account's `open` does not settle its currency, the row is queued
+  as "destination currency unknown". It can be accepted as proposed. Typed
+  over, it stays pending until the `open` names the currency.
+- A ledger entry that may already be the line's conversion is no longer
+  matched automatically, and no create is accepted beside a single such
+  entry.
+- The review file shows an `FX gate:` comment and no longer pre-marks such a
+  row (Refs #260).
+
+This also applies to books of one currency: an asset or liability account
+opened without a currency is now treated as unknown. A row booked there is
+queued, and an entry booked by hand there is no longer matched
+automatically. Naming the currency in the `open` directive clears both.
+
+The staging store is upgraded in place to schema version 6, which adds two
+columns to `proposals`. The check at apply and confirming an existing entry
+in the review are not part of this change.
+
+Refs #128

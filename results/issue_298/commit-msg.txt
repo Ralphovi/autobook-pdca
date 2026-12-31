@@ -1,0 +1,19 @@
+feat(correlator): queue a transfer already booked at another amount
+
+A transfer may already be in the ledger from one account's statement, at the
+amount that line stated. When the other account's line states a different
+amount, neither the ledger search nor the transfer pairing connects the two,
+so booking the second line would record the money twice.
+
+The new screen looks at every row that would still create an entry. It
+searches the accounts of the user's that the row moves for entries Autobook
+booked from another account's line, in the same direction and currency and
+within five days, at any amount. A row with such a finding is queued, unless
+a validated claim already accounts for the entry. An entry that an unverified
+row claims is marked as a hard hold.
+
+No command calls the screen yet, and it writes nothing.
+
+Refs #7
+
+Fixes #298

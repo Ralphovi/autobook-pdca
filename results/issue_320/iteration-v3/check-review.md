@@ -1,0 +1,19 @@
+Review of #320, which makes `autobook propose` search the ledger, pair staged transfers and screen remaining creates to avoid proposing duplicate bookings.
+
+| Item | Verdict | Basis |
+|------|---------|-------|
+| C1 Spec | NEEDS-HUMAN | Confirm prior art by affected path before sign-off. The acceptance cases are falsifiable, but the path-scoped Git query returned only the synthetic base and the brief records only an open-PR check (`brief.md:10`, `brief.md:39`). |
+| C2 Reproduction (red pre-fix) | PASS | With the production patch stashed and both test modules retained, 52 of 203 tests failed. The hand-booked line still offered a second create (`tests/test_propose_correlate.py:256`, `gate-logs/C4-verify.log:92`). |
+| C3 Change | PASS | The diff stays within the proposal-time integration, staging, interim review warning and supporting tests and docs (`brief.md:32`, `src/autobook/cli.py:528`, `src/autobook/pipeline/review_file.py:516`). |
+| C4 Verification (red→green) | PASS | All 203 bundle tests passed after restoring the patch. Frozen evidence records 3,810 nox test passes, successful tool checks and 3,822 tests collected in the container (`gate-logs/C4-ci.log:132`, `gate-logs/C4-ci.log:162`, `gate-logs/C4-testenv-collect.log:41`). |
+| C5 Causal adequacy | PASS | Probes confirmed that one booked transfer can match once in each source, and the CLI regressions hold a staged counterpart behind an approved transfer and catch booked movements visible only in an unimported account (`src/autobook/pipeline/disposition.py:361`, `tests/test_propose_correlate.py:644`, `tests/test_propose_correlate.py:877`). |
+| T1 Structure | PASS | Admission and proposal updates share a staging transaction and one loaded ledger, with search data crossing the existing ledger-contract boundary (`src/autobook/cli.py:524`, `src/autobook/book/reader.py:256`). |
+| T2 Shape | PASS | The threat model records the new staging and review behavior. The warning names no entry, and the refusal for an unsearchable ledger uses fixed text (`.oss-scanner/threat_model.md:629`, `src/autobook/pipeline/review_file.py:92`, `src/autobook/cli.py:352`, `gate-logs/T2-threat-model.log:10`). |
+| T3 Runtime | PASS | The CLI rerun preserved decided rows and reservations. Injected failures during search and screening rolled back the staging changes with exit 2 and no private data in the error (`tests/test_propose_correlate.py:430`, `tests/test_propose_correlate.py:1002`). |
+| T4 Contribution | N/A | The gate ran before the contribution artifacts were drafted. The substantive audit runs again at publish (`gate-logs/T4-contribution.log:10`). |
+| T5 Judgment | NEEDS-HUMAN [impl] | Add a CLI regression that a chosen or rebound match keeps its claim against a later line in the same source. Suppressing those claims left all 203 shipped bundle tests green and let a second line match the same posting in both probe cases (`src/autobook/pipeline/disposition.py:361`, `tests/test_propose_correlate.py:430`). |
+| Validation — fitness-to-purpose | NEEDS-HUMAN | Sign off on the per-account claim and single-booking rules in the interim review workflow. A CLI probe confirmed that the warning appears and a typed override still becomes an approved create, with the duplicate check at apply deferred to #38 (`brief.md:68`, `docs/design/architecture/05-building-block-view.md:1684`). |
+
+Local docs, spelling and patch checks passed. Local collection found 3,822 tests and skipped the Fava module because Fava was unavailable. The wider local run passed 3,689 tests. All 118 failures and setup errors came from denied socket creation in the Paperless loopback tests (`review-full.log:88`, `review-full.log:4425`). The sandbox also denied access to the Docker socket, and the offline nox environment lacked the pinned packages. The frozen logs cover the complete nox gate and container collection.
+
+<!-- pdca:leaf-complete -->

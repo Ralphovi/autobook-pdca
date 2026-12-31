@@ -1,0 +1,21 @@
+feat(review-file): show matching ledger entries and decide on them
+
+A line you had already booked by hand stayed pending on every run, because
+there was no way to confirm the match Autobook had found for it.
+
+The review file now lists, under each pending row, the ledger entries that
+match it or hold it back. "a" confirms a matched entry, "m" chooses one
+where the row allows that, and on a row with an account "a" creates a new
+booking beside the entries shown. "decide" records the decision together
+with exactly what was shown, and refuses a match or confirmation whose
+entry has changed, gone, or been taken by another row since the review.
+
+"review-file" now reads the configuration and loads the ledger, running its
+plugins, when a row is pending, and takes "--config". An account of your
+own that you type over a row is approved only after another "propose" and
+review, because the ledger was not yet searched for it.
+
+Settlement evidence, trade matches, the judgement "u" and rows that are out
+of scope are not covered yet.
+
+Refs #299

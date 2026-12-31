@@ -1,0 +1,12 @@
+{
+  "mode": "new-pr",
+  "branch": "fix/169-diagrams-agree-with-0005",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/304",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-24",
+  "id_pending": false,
+  "patch_digest": "101e534c59a29398e2eb87c481c3e1da5b37a4a80a3ccffc43c0e98d63be284e",
+  "cut_from": "3e067b0cc4c08ea260b42c469692695289e97d26"
+}

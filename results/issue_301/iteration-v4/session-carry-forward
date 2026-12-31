@@ -1,0 +1,14 @@
+Keep the draft and its structure. Make these targeted fixes in docs/design/specs/apply-in/v1.md; do not rewrite the rest.
+
+1. W74 (R6): a statement without an asserted balance of its own may complete only with a later balance asserted over its days. Compare the statement's coverage end with the asserting balance's date, and name the field it is read from (today only `coverage.ranges.to` has it, and W74 does not read `coverage`). An assertion of 15 July must not complete a statement that runs to 31 July.
+2. W23 (R6): while no entry has the identity an `unverified` claim names, no possible counterpart of the claiming row is created OR MATCHED (0005 §8.2: the hold queues "every match to it", and a lost identity never releases it). Add `rows.proposed_postings` to its Reads.
+3. W06 (R6, R11): check that the owned path is a regular file and no symbolic link also immediately before any exchange back (steps 7 and 8), with outcome `conflict`. Add it to R11's `conflict` list for those steps, and list it under Open questions as this specification's own choice.
+4. `in_transit` (R6): a hand-written entry is named by its content hash, so an edit of its narration makes the bookmark name nothing. The line then fails W72 on every batch, or is booked twice when the balance is deferred for another reason. Where an `in_transit` identity is not on exactly one entry, treat it like a changed reconciled period: defer the balance, and drop the date bound of a create's search. Correct open question 19 and the "nothing is booked twice" text to match. Add an example with a content-hash entry in transit (C10 has only an `autobook-id`).
+5. C13: its move to 10 June is also deferred by W69, so it does not test the line-date window. Use a move that leaves the bookmark balance intact but is outside the window (e.g. the entry of the 14 July line moved to 1 July, bookmark 30 June); the statement must stay open.
+6. Open questions, last item: #297 has now fixed its text for more than one counterpart, "ambiguous transfer". Update the remark that leaves it to #297's build.
+
+Decided by the human, keep as drafted:
+- Open question 22: a changed reconciled period defers the balance (W69) and does not block writing (0005 §11.3).
+- Open question 13: a hold for which no account can be found refuses the run for all accounts (exit 2) in v1.
+
+Not build work: the red C4-ci is a false broken link, because the gate's tree does not track added files (eduralph/pdca-harness#1119). Do not change the patch to work around it. C4-verify is unverifiable for a docs-only patch, as the brief expects.

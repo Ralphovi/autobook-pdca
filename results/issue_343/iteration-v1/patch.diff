@@ -1,0 +1,2681 @@
+diff --git a/tests/review_file_cases.py b/tests/review_file_cases.py
+new file mode 100644
+index 0000000..4c8fd25
+--- /dev/null
++++ b/tests/review_file_cases.py
+@@ -0,0 +1,1324 @@
++"""Every case of the review-file specification, part by part, and what covers each part.
++
++The cases are those of *Conformance* in ``docs/design/specs/review-file/v1.md``;
++``test_review_file_cases.py`` keeps this list and that table together. A case has one part
++for each thing it says happens, under a short label. A test of one part does not cover the
++case, so every part is here, with either the tests that cover it (``module.py::name``, under
++``tests/``) or the one reason why none does:
++
++- :class:`Unbuilt`: it needs something that is not built; the issue that builds it.
++- :class:`Defect`: the code contradicts the case; one sentence, and the issue.
++- :class:`Untested`: left over by the limit of 60 parts written when the list was made.
++
++A test is named only after it was read against the part. A case ID in a test is no evidence:
++``C1`` to ``C4`` in ``test_review_no_reject.py`` are that module's own labels.
++"""
++
++from __future__ import annotations
++
++from typing import NamedTuple
++
++NO_ISSUE = "no issue"
++TO_FILE = "to file"
++
++
++class Unbuilt(NamedTuple):
++    issue: str  # "#38", or NO_ISSUE for the previous split, which has none
++
++
++class Defect(NamedTuple):
++    sentence: str
++    issue: str = TO_FILE
++
++
++class Untested(NamedTuple):
++    pass
++
++
++Cover = tuple[str, ...] | Unbuilt | Defect | Untested
++
++
++def _in(module: str, *names: str) -> tuple[str, ...]:
++    return tuple(f"{module}.py::{name}" for name in names)
++
++
++def td(*names: str) -> tuple[str, ...]:
++    return _in("test_decide", *names)
++
++
++def tc(*names: str) -> tuple[str, ...]:
++    return _in("test_review_candidates", *names)
++
++
++def tf(*names: str) -> tuple[str, ...]:
++    return _in("test_review_file", *names)
++
++
++def tr(*names: str) -> tuple[str, ...]:
++    return _in("test_review_refusals", *names)
++
++
++def tn(*names: str) -> tuple[str, ...]:
++    return _in("test_review_no_reject", *names)
++
++
++def tg(*names: str) -> tuple[str, ...]:
++    return _in("test_fx_gate", *names)
++
++
++def ex(*names: str) -> tuple[str, ...]:
++    return _in("test_review_file_examples", *names)
++
++
++X = Untested()
++WRITER = Unbuilt("#38")  # apply, resolve, the journal, the writer lock, booked postings
++JUDGEMENT = Unbuilt("#127")  # a recorded `u`, the settlement screen, the trade screens
++VERSION_GATE = Unbuilt("#46")
++DOC_HINT = Unbuilt("#41")
++PREVIOUS_SPLIT = Unbuilt(NO_ISSUE)
++
++PRE_MARK = Defect(
++    "`review-file` marks `m` on the `chosen` match of an `unverified` row, where R4 writes"
++    " no `m` under such a row."
++)
++REASSERT = Defect(
++    "`decide` refuses an `m` on an `unverified` row's `chosen` match as no longer held,"
++    " although G2 accepts it on an `unverified` row."
++)
++PENDING_SKIP = Defect(
++    "`s` on a `pending` row whose `chosen` match is lost leaves the match on the row, where"
++    " G4 has it cleared."
++)
++TRADE_NONE = Defect(
++    "On a trade line shown with `(none)`, `decide` takes an account typed over it, where a"
++    " trade line's account is fixed."
++)
++
++# Tests that cover several parts.
++ABORTS = td("test_a_file_that_does_not_parse_aborts_with_its_line_number")
++WRITTEN_ABORTS = td("test_a_split_the_user_writes_that_breaks_a_rule_aborts")
++ABUSES = td("test_the_parsers_abuse_cases_abort_and_record_nothing")
++CANDIDATE_LINES = td(
++    "test_candidate_lines_and_the_approved_set_parse_as_the_specification_says"
++)
++STAGING_ONLY = td("test_a_decision_on_an_unverified_row_is_staging_only")
++APPLIED = td("test_an_applied_row_takes_no_other_decision")
++NOT_CURRENT = td("test_a_file_that_is_not_of_a_current_review_exits_3")
++OLDER_REVIEW = td("test_an_older_review_never_reasserts_a_match_a_later_decision_ended")
++CHOSEN_CLEARED = td("test_a_chosen_match_the_file_no_longer_carries_is_cleared")
++TRADE_MATCH = td("test_an_automatic_trade_match_is_confirmed_or_overridden")
++EDITED_LINE = tc("test_an_edited_candidate_line_is_refused")
++MATCHED_ENTRY = tc("test_the_matched_entry_stands_under_its_row_and_a_confirms_it")
++DESTINATION = tc("test_an_entry_found_only_in_the_destination_is_an_e_line")
++OTHER_AMOUNT = tc("test_an_entry_of_another_amount_is_an_e_line_that_a_creates_over")
++IDENTICAL = tc("test_identical_entries_share_a_line_that_takes_no_m")
++AMBIGUOUS = tc("test_an_ambiguous_line_takes_no_m")
++SEEN_AGAIN = tc("test_a_match_seen_again_keeps_it_while_the_ledger_fits")
++SEEN_AGAIN_REFUSED = tc("test_a_match_seen_again_is_refused_once_the_ledger_no_longer_fits")
++LOST_GIVEN_UP = tc("test_a_lost_match_is_given_up_before_the_row_is_approved")
++GIVING_UP = tc("test_giving_a_lost_match_up_outdates_every_older_review")
++M_CONFIRMS = tc("test_m_confirms_an_offered_match")
++OFFERED_SHOWN = tc("test_an_offered_match_is_shown_with_how_to_confirm_it")
++EACH_OFFER = tf("test_each_offer_and_what_the_review_records_for_it")
++SPECIAL_ROWS = tf("test_candidate_lines_and_comments_of_the_special_rows")
++PRE_MARKED = tf("test_m_is_pre_marked_only_for_a_recorded_chosen_or_rebound_match")
++COMMAND = tf("test_the_command_writes_the_pending_queue_and_records_the_review")
++GOLDEN = tf("test_a_typed_batch_renders_the_golden_file")
++KEEPS = tn("test_each_offer_keeps_its_other_statuses")
++X_REFUSED = tn("test_x_is_refused_and_the_advice_of_the_refusal_holds")
++EDIT_UNVERIFIED = tn("test_an_edit_on_an_unverified_row_is_refused")
++COPY_HIDES = tn("test_a_copy_hides_the_m_that_gives_the_entry_of_a_no_create_row_up")
++HELD_UNVERIFIED = tn(
++    "test_the_comment_of_an_unverified_row_names_the_one_way_to_give_its_match_up"
++)
++REJECTED_ROW = tn("test_a_rejected_row_is_in_no_review_whatever_its_candidates")
++
++
++CASES: dict[str, dict[str, Cover]] = {
++    "C1": {
++        "two `m` on one entry, EUR and GBP: chosen matches": tc(
++            "test_the_two_lines_of_a_conversion_each_take_its_entry"
++        ),
++    },
++    "C2": {
++        "two `m` on one entry in one currency: exit 5": td(
++            "test_two_m_on_one_entry_in_one_account_and_currency_abort"
++        )
++        + tc("test_two_m_on_one_entry_are_refused_and_a_released_claim_is_free"),
++    },
++    "C3": {"`m` on the row line: exit 5": ABORTS},
++    "C4": {"an unknown candidate ID: exit 5": CANDIDATE_LINES},
++    "C5": {
++        "date edited: exit 5": EDITED_LINE,
++        "amount edited: exit 5": EDITED_LINE,
++        "account edited: exit 5": EDITED_LINE,
++        "currency edited: exit 5": X,
++    },
++    "C6": {"`a` on an automatic trade match: a `search` match": TRADE_MATCH},
++    "C7": {
++        "`u` on the proposed line: decoded as a create": TRADE_MATCH,
++        "the create recorded, `matched_entry` cleared": JUDGEMENT,
++    },
++    "C8": {
++        "`s` with `u` on the proposed line: exit 5": ex(
++            "test_c8_s_with_u_on_the_proposed_match_is_refused"
++        ),
++    },
++    "C9": {
++        "`-` written on the proposed match's line": SPECIAL_ROWS,
++        "`a` records a `search` match, not a create": TRADE_MATCH,
++    },
++    "C10": {
++        "one line of kind `m` for an entry two searches find": X,
++        "`lines` holds it once, `shown` in both screens": X,
++    },
++    "C11": {"the amount column shows the movement in the row's currency": X},
++    "C13": {
++        "F1 saved again: exit 3": NOT_CURRENT,
++        "F6 written: offer `full`, `held_match` null, R's line": X,
++        "F6 saved with `?`: unchanged": STAGING_ONLY,
++        "F6 without the row: unchanged": STAGING_ONLY,
++        "F6 with `s`: unchanged": STAGING_ONLY,
++        "F6 with `a`: the create reapproved": STAGING_ONLY,
++        "F6 with `m` on R: exit 5": ex("test_c13_an_unverified_create_takes_no_m"),
++    },
++    "C14": {
++        "retry of the create: nothing changes": APPLIED,
++        "retry of the confirm and the match: nothing changes": ex(
++            "test_c14_a_confirm_and_a_match_seen_again_on_applied_rows"
++        ),
++        "the create typed over: exit 5": ex(
++            "test_c14_an_applied_create_takes_no_typed_account"
++        ),
++        "`s` on an applied row: exit 5": APPLIED,
++        "`m` on another entry: exit 5": ex("test_c14_an_applied_match_takes_no_other_entry"),
++        "after P and Q are edited the first file is accepted": ex(
++            "test_c14_an_applied_row_is_not_judged_by_the_ledger"
++        ),
++    },
++    "C16": {"two identical entries: one line with the number 2": IDENTICAL},
++    "C17": {"`m` on that line: exit 5": td("test_identical_entries_take_no_m")},
++    "C18": {
++        "offer `no_create_multi` and its comment": EACH_OFFER + SPECIAL_ROWS,
++        "one candidate line with the number 2": IDENTICAL,
++        "`entries` holds two identities, each with `count` 1": X,
++    },
++    "C19": {"`m` on a line of two identities: exit 5": IDENTICAL},
++    "C20": {"`m` on a destination-only line: exit 5": DESTINATION},
++    "C21": {
++        "an approved create": DESTINATION,
++        "the entry is in `shown.exact` under the destination": DESTINATION,
++    },
++    "C22": {"`a` on a trade line without candidate: create over an empty `shown.exact`": X},
++    "C23": {"the same row at `?`: `approved` null": X},
++    "C24": {
++        "row `?`, `m` on Q, `-` on R, `held_match` chosen": PRE_MARKED + EACH_OFFER,
++        "the offer of that approved row is `full`": X,
++        "the pending row: both lines `-`, `held_match` null": X,
++    },
++    "C25": {
++        "F7 saved as written keeps the match": SEEN_AGAIN,
++        "the approval moves to F7's record": tc("test_at_most_one_review_holds_an_approval"),
++    },
++    "C26": {"the `m` cleared: withdrawn and released": CHOSEN_CLEARED},
++    "C27": {"the next review marks `m`, `held_match` chosen": PRE_MARKED},
++    "C28": {
++        "saved as written: a row keeps its match and takes the approval": SEEN_AGAIN,
++        "both rows of the conversion keep theirs": X,
++    },
++    "C32": {
++        "written: one line, no `m`, the held form of `held_match`": EACH_OFFER + SPECIAL_ROWS,
++        "saved as written: accepted, the approval moves": SEEN_AGAIN,
++        "without the row: the same": tc("test_a_held_match_is_approved_again_without_its_row"),
++        "`u` on the line: exit 5": X,
++        "`apply` queues the row": WRITER,
++    },
++    "C33": {
++        "a `search` match: no `m`, `held_match` search": PRE_MARKED,
++        "an applied row: lines `-`, `held_match` null": PRE_MARKED,
++    },
++    "C34": {
++        "the first review with `m`: a chosen match": COPY_HIDES
++        + td("test_an_m_is_recorded_as_a_chosen_match"),
++        "G with `m` cleared and `u` on N: withdrawn, N judged": JUDGEMENT,
++        "G saved as written: exit 5": OLDER_REVIEW,
++        "the first review's `m` again: chosen again": X,
++        "N stays covered after it": JUDGEMENT,
++        "H saved as written: approval and judgement unchanged": JUDGEMENT,
++        "H with `m` cleared: the match withdrawn": COPY_HIDES + CHOSEN_CLEARED,
++        "H with `m` cleared: the judgement kept": JUDGEMENT,
++        "J with `u` cleared: the judgement ended": JUDGEMENT,
++    },
++    "C36": {"`u` recorded under `unrelated`, status unchanged": JUDGEMENT},
++    "C39": {"a second copy of the judged entry shares its line, `-`": JUDGEMENT},
++    "C44": {
++        "U1 saved as written, creates: nothing recorded": STAGING_ONLY + HELD_UNVERIFIED,
++        "U1 saved as written, rows with a `chosen` match: accepted": PRE_MARK,
++    },
++    "C45": {
++        "`m` on the chosen match of X: reapproval": REASSERT,
++        "`a` on the create: reapproval": STAGING_ONLY,
++        "`m` on X and on M: both reapproved": REASSERT,
++    },
++    "C46": {
++        "`s` and a deleted row: nothing recorded": STAGING_ONLY,
++        "a changed gate result: the row left out and reported": ex(
++            "test_c46_an_unverified_create_whose_gate_result_changed_is_left_out"
++        ),
++    },
++    "C48": {"V saved after `resolve --reject`: exit 3": NOT_CURRENT},
++    "C49": {"never `a`, a no-create comment, the offers": EACH_OFFER},
++    "C50": {"`a` on a `no_create` row: exit 5": KEEPS},
++    "C51": {
++        "`a` with a typed account on a rule-excluded row: exit 5": ex(
++            "test_c51_a_typed_account_opens_no_create_on_a_rule_excluded_row"
++        ),
++    },
++    "C52": {
++        "`a` with a typed account on an `out_of_scope` row: exit 5": ex(
++            "test_c52_a_typed_account_opens_no_create_on_a_multi_currency_row"
++        ),
++    },
++    "C53": {
++        "a create over the empty set": ex(
++            "test_c53_a_multi_currency_row_without_a_candidate_is_created"
++        ),
++    },
++    "C54": {"`m` on a `no_create` row: a chosen match": COPY_HIDES},
++    "C55": {
++        "EUR and GBP rows both take one entry": tc(
++            "test_the_two_lines_of_a_conversion_each_take_its_entry"
++        ),
++    },
++    "C57": {"`s` on a `no_create` row: exit 5": KEEPS},
++    "C59": {
++        "`s` on a `no_create_multi` row: skipped": tn(
++            "test_an_approved_row_gives_up_the_entry_an_undo_would_remove"
++        ),
++    },
++    "C60": {
++        "the offer is the record's, not the comment's": ex(
++            "test_c60_the_offer_is_the_records_not_the_comments"
++        ),
++    },
++    "C62": {
++        "offer `full` for an ordinary multi-currency row": tc(
++            "test_m_chooses_a_candidate_of_a_multi_currency_line"
++        ),
++    },
++    "C63": {
++        "the ID of an `m` line": MATCHED_ENTRY,
++        "the ID of an `e` line": DESTINATION,
++    },
++    "C64": {
++        "`(split)` and every posting in order": tc(
++            "test_an_entry_that_one_account_does_not_tell_shows_its_postings"
++        ),
++    },
++    "C65": {"an edited candidate description is not compared": X},
++    "C66": {"an edited posting-line amount: exit 5": CANDIDATE_LINES},
++    "C67": {
++        "`a` with two `u`: exit 5": ex("test_c67_a_create_over_a_trade_match_takes_one_u"),
++    },
++    "C68": {
++        "`a` with `u` on another entry only: exit 5": ex(
++            "test_c68_u_on_another_entry_alone_does_not_go_with_a"
++        ),
++    },
++    "C70": {"an `e` line in GBP, in `shown.settlement`": JUDGEMENT},
++    "C71": {"`m` on an `e` line: exit 5": DESTINATION + OTHER_AMOUNT},
++    "C72": {"`lines` holds the GBP movement": JUDGEMENT},
++    "C73": {
++        "written: `(split)` amount, posting lines, null in `lines`": tf(
++            "test_units_and_a_split_amount_are_written_as_the_specification_says"
++        ),
++        "computed from the ledger for the settlement row": JUDGEMENT,
++    },
++    "C74": {"one record object, `approved` and `unrelated` null": EACH_OFFER},
++    "C75": {
++        "`shown.exact` present and empty": tc(
++            "test_a_line_of_zero_is_shown_and_decided_like_any_other"
++        ),
++        "`shown` has no `settlement` member": X,
++    },
++    "C76": {
++        "`units` is a string, no float": tf(
++            "test_units_and_a_split_amount_are_written_as_the_specification_says",
++            "test_money_is_integer_cents_and_a_split_sums_exactly",
++        ),
++    },
++    "C77": {
++        "offer `no_create` and its comment": EACH_OFFER,
++        "the fee entry in `shown.settlement`": JUDGEMENT,
++    },
++    "C78": {"`a` on that row: exit 5": KEEPS},
++    "C79": {"`u` recorded, status unchanged": JUDGEMENT},
++    "C80": {"`s` with `u` on evidence: skipped, judged": JUDGEMENT},
++    "C81": {"an amount typed over `(split)`: exit 5": X},
++    "C82": {"the settlement entry's line and `shown`": JUDGEMENT},
++    "C83": {"`u` recorded under the settlement account": JUDGEMENT},
++    "C84": {
++        "an `e` line, in `lines` and `shown.transfer`": OTHER_AMOUNT,
++        "offer `no_chosen_match`": X,
++    },
++    "C85": {
++        "a record holding an entry no line shows: exit 5": ex(
++            "test_c85_an_entry_the_record_holds_and_no_line_shows_is_not_approved"
++        ),
++    },
++    "C86": {"the evidence line holds `units` `0.1260`": X},
++    "C87": {"two candidate lines, offer `no_chosen_match`": AMBIGUOUS},
++    "C88": {"`m` where none is offered: exit 5": AMBIGUOUS},
++    "C89": {
++        "one `e` line, its comment, amount and `shown.exact`": tc(
++            "test_an_entry_that_two_destination_searches_find_names_both"
++        ),
++        "offer `no_chosen_match` and the fields of `lines`": X,
++    },
++    "C90": {
++        "`a`: a create bound under both destinations": ex(
++            "test_c90_a_create_is_bound_to_an_entry_two_destination_searches_found"
++        ),
++        "that line's amount edited: exit 5": ex(
++            "test_c90_the_amount_of_that_line_is_read_only"
++        ),
++    },
++    "C91": {
++        "an unsearched own account typed over: queued, edit kept": tc(
++            "test_an_account_that_was_not_searched_keeps_the_edit_and_says_so"
++        ),
++    },
++    "C92": {
++        "an occurrence no line shows: exit 5": ex(
++            "test_c92_an_occurrence_no_line_shows_is_not_approved"
++        ),
++    },
++    "C93": {
++        "counts that agree: a create": ex("test_c93_the_occurrence_the_line_shows_is_approved"),
++    },
++    "C94": {"a candidate line twice: exit 5": EDITED_LINE},
++    "C95": {"a posting line twice: exit 5": X},
++    "C96": {
++        "split accounts exchanged: queued, both edits kept": ex(
++            "test_c96_exchanged_accounts_of_a_split_are_not_approved"
++        ),
++    },
++    "C97": {"offer `fx_confirmation`, `fx_offered`, no comment": EACH_OFFER + OFFERED_SHOWN},
++    "C98": {"`m`: a chosen match": M_CONFIRMS},
++    "C99": {"`u` recorded under `unrelated`": JUDGEMENT},
++    "C100": {"the next review: `no_chosen_match`, judgement kept": JUDGEMENT},
++    "C101": {
++        "saved as written: accepted, the row stays queued": MATCHED_ENTRY,
++        "the judgement stays in force": JUDGEMENT,
++    },
++    "C102": {"`u` under `no_chosen_match`: exit 5": X},
++    "C103": {"what is written for a price-balanced entry": X},
++    "C104": {
++        "`m` on a line not offered: exit 5": ex(
++            "test_c104_fx_confirmation_takes_no_m_on_a_plain_line"
++        ),
++    },
++    "C105": {"`m` on the offered line: a chosen match": M_CONFIRMS},
++    "C106": {
++        "`a`: a create over all three entries": ex(
++            "test_c106_a_create_under_fx_confirmation_is_bound_to_every_candidate"
++        ),
++    },
++    "C107": {
++        "offer `full`, `fx_offered` false": tc(
++            "test_m_confirms_the_entry_of_a_row_the_fx_gate_holds"
++        ),
++        "`a` with the account unchanged aborts": ex(
++            "test_c107_a_possible_fx_leg_with_a_candidate_cannot_be_created"
++        ),
++    },
++    "C108": {"the judgement still covers P and F": JUDGEMENT},
++    "C109": {"F's `u` cleared: covers P only": JUDGEMENT},
++    "C110": {"`a` on a no-create row: exit 5": KEEPS},
++    "C111": {"`a` with a kept `u`: exit 5": ex("test_c111_a_goes_with_no_judgement")},
++    "C112": {
++        "the `u` cleared: an approved create": DESTINATION,
++        "the judgement ends, `unrelated` null": JUDGEMENT,
++    },
++    "C113": {"what is written for the transfer into a multi-currency account": X},
++    "C114": {"`m` on that line: a chosen match": tr("test_c375_m_on_the_entry_is_a_match")},
++    "C115": {
++        "`m` under `full` with `fx_offered` false: a chosen match": tc(
++            "test_m_confirms_the_entry_of_a_row_the_fx_gate_holds"
++        ),
++    },
++    "C116": {"offers and `held_match` of F1's rows": X},
++    "C117": {
++        "F1 saved as written: a confirm": MATCHED_ENTRY,
++        "`apply --from` reads the same confirm": WRITER,
++    },
++    "C119": {
++        "`s`, then `m`: skipped, then a chosen match": ex(
++            "test_c119_an_m_after_an_s_takes_the_claim_again"
++        ),
++    },
++    "C120": {
++        "Q claimed since: exit 5": tc("test_an_entry_another_row_claimed_since_is_refused"),
++    },
++    "C122": {
++        "`s` over the lost match: skipped, cleared": GIVING_UP
++        + tn("test_s_gives_the_entry_up_with_the_m_cleared_or_hidden"),
++        "`a` over it: exit 5": ex("test_c122_no_create_over_a_lost_chosen_match"),
++        "`m` on R over it: exit 5": LOST_GIVEN_UP,
++        "`?` over it: pending, cleared": LOST_GIVEN_UP,
++    },
++    "C124": {
++        "a copy of Q: the whole file refused": ex(
++            "test_c124_a_copy_of_one_match_refuses_the_whole_file"
++        ),
++        "P2 booked since: a confirm of P": ex(
++            "test_c124_an_entry_booked_beside_the_match_does_not_stop_its_confirm"
++        ),
++        "`apply` queues the row later": WRITER,
++    },
++    "C125": {
++        "one row releases Q, another takes it": tc(
++            "test_two_m_on_one_entry_are_refused_and_a_released_claim_is_free"
++        ),
++    },
++    "C126": {
++        "`a`, then `m` on Q: the create replaced": ex("test_c126_an_m_replaces_the_create"),
++        "`m` on Q again: seen again": SEEN_AGAIN,
++        "`m` on R: Q released": ex("test_c126_an_m_on_another_entry_releases_the_first"),
++        "`a`: a create, R released": CHOSEN_CLEARED,
++        "`?`: pending, no approval": td(
++            "test_an_approved_row_the_file_omits_or_no_longer_marks_is_withdrawn"
++        ),
++    },
++    "C127": {
++        "written while pending: `?`, one `-` line with 2": tc(
++            "test_a_match_with_a_copy_is_said_not_to_be_confirmed_by_a"
++        ),
++        "pending, saved as written: unchanged": ex(
++            "test_c127_the_review_with_the_copy_changes_nothing_on_the_pending_row"
++        ),
++        "pending, `a`: exit 5": tc("test_a_is_refused_over_a_match_that_is_not_offered"),
++        "approved, saved as written: withdrawn, match kept": ex(
++            "test_c127_a_copy_withdraws_the_confirm_and_keeps_the_match"
++        ),
++        "approved, `a`: exit 5": X,
++    },
++    "C128": {
++        "`s`, then `a`: a create, the match cleared": tc(
++            "test_an_older_review_creates_over_a_row_that_was_only_skipped"
++        ),
++    },
++    "C129": {
++        "an own account typed over: queued, edit kept": tr(
++            "test_c364_an_edit_that_changes_a_search_is_kept_and_creates_nothing"
++        ),
++        "an expense typed over: a create": tr(
++            "test_c129_a_over_a_match_shown_as_an_ordinary_one_is_a_create"
++        ),
++        "over F1's held match: a create, not a confirm": td(
++            "test_a_on_an_account_typed_over_creates_to_it_and_confirms_no_match"
++        ),
++    },
++    "C132": {
++        "`m` on the confirmed match: chosen": ex(
++            "test_c132_an_m_on_the_confirmed_entry_makes_it_chosen"
++        ),
++    },
++    "C134": {
++        "`?` or no row: the confirm withdrawn, match kept": ex(
++            "test_c134_a_confirm_is_withdrawn_and_the_match_stays"
++        ),
++        "after P is edited: the same, no new revision": ex(
++            "test_c134_a_lost_search_match_is_withdrawn_without_a_new_revision"
++        ),
++    },
++    "C136": {
++        "a copy joins the held match: exit 5": SEEN_AGAIN_REFUSED,
++        "Autobook's entry edited: exit 5": tc(
++            "test_an_entry_autobook_created_and_the_user_edited_is_refused"
++        ),
++    },
++    "C141": {
++        "`s` on b8d1c4, twice: released, then nothing": ex(
++            "test_c141_an_s_releases_the_search_match_and_a_second_changes_nothing"
++        ),
++        "`s` on c9e2d5: skipped": td("test_a_and_s_record_the_decision_and_the_correction"),
++        "that `s` again: nothing changes": X,
++        "`s` after C117: released": ex("test_c141_an_s_releases_a_confirmed_match"),
++    },
++    "C142": {
++        "a closed account typed over: exit 5": ABORTS,
++        "a closed clearing account: that row queued": td(
++            "test_a_trade_line_whose_clearing_account_closed_is_queued_alone"
++        ),
++    },
++    "C143": {
++        "F1 after the `s`: a confirm again": ex(
++            "test_c143_the_file_saved_after_an_s_confirms_again"
++        ),
++        "C7's file with `u` cleared: a confirm": JUDGEMENT,
++    },
++    "C144": {
++        "after C117, typed over: queued, match stays": ex(
++            "test_c144_an_account_typed_over_a_confirm_is_kept_and_the_match_stays"
++        ),
++        "after the `s`: queued, match cleared": ex(
++            "test_c144_an_account_typed_over_after_an_s_is_kept_without_a_match"
++        ),
++    },
++    "C150": {
++        "F4's `a` on the applied confirm: exit 5": ex(
++            "test_c150_a_file_with_no_held_match_cannot_create_an_applied_confirm"
++        ),
++    },
++    "C151": {
++        "C7's file again: nothing changes": JUDGEMENT,
++        "C6's file: exit 5": ex("test_c151_a_confirm_of_an_applied_create_is_refused"),
++    },
++    "C152": {
++        "F1 without the two rows: unchanged": APPLIED,
++        "F1 with `?`: unchanged": X,
++        "F1 with `s`: exit 5": APPLIED,
++        "the later review: lines `-`, `held_match` null": PRE_MARKED,
++        "the later review saved as written: unchanged": X,
++        "its `a`: exit 5": X,
++        "its `s`: exit 5": APPLIED,
++        "its `m` on Q': exit 5": X,
++        "the next `apply` returns the rows": WRITER,
++    },
++    "C168": {
++        "`a` over a match the later review did not show: exit 5": ex(
++            "test_c168_a_create_over_a_match_confirmed_after_the_review_is_refused"
++        ),
++    },
++    "C174": {
++        "an own account typed over, `a`, `s` or `?`: exit 5": ex(
++            "test_c174_an_unverified_row_takes_no_own_account_typed_over"
++        ),
++    },
++    "C175": {
++        "an expense typed over, `?` or `a`: exit 5": EDIT_UNVERIFIED
++        + td("test_an_unverified_row_is_reapproved_only_as_it_stands"),
++        "with `s`: exit 5": ex(
++            "test_c175_an_unverified_row_takes_no_s_with_an_expense_typed_over"
++        ),
++        "`m` on X with another row typed over: exit 5": ex(
++            "test_c175_an_m_does_not_go_with_an_account_typed_over_another_row"
++        ),
++    },
++    "C177": {
++        "`m` on another candidate: exit 5": ex(
++            "test_c177_an_unverified_row_takes_no_other_candidate"
++        ),
++        "`a` over the match: exit 5": ex(
++            "test_c177_an_unverified_match_is_not_replaced_by_a_create"
++        ),
++        "`m` on a line the record does not name: exit 5": ex(
++            "test_c177_an_unverified_row_takes_no_m_on_a_line_its_record_does_not_name"
++        ),
++    },
++    "C179": {
++        "`m` on a `search` match: reapproved as chosen": ex(
++            "test_c179_m_on_the_search_match_reapproves_it_as_chosen"
++        ),
++        "`a`: the confirm reapproved": ex("test_c179_a_reapproves_the_confirmed_search_match"),
++        "after T is edited: exit 5": ex("test_c179_a_reapproval_needs_the_matched_entry"),
++        "a stale confirm: exit 5": ex(
++            "test_c179_a_stale_confirm_is_not_the_match_the_row_holds"
++        ),
++    },
++    "C180": {
++        "`m` on the edited X: exit 5 under G2": Defect(
++            "`decide` refuses every `m` on an `unverified` row's `chosen` match before G2"
++            " looks at the entry, so G2's refusal of an edited one is never made."
++        ),
++        "`m` on Y after the edit: exit 5": X,
++        "saved as written or with `s`: nothing recorded": X,
++        "`a` after the edit of X: exit 5": X,
++        "`a` after the edit of T: exit 5": ex("test_c179_a_reapproval_needs_the_matched_entry"),
++    },
++    "C187": {
++        "U1 and U2: every candidate line `-`": PRE_MARK,
++        "`held_match` of each row": PRE_MARKED,
++        "U2 saved as written: nothing recorded": PRE_MARK,
++        "U2 without the row: nothing recorded": td(
++            "test_an_omitted_rejected_skipped_or_unverified_row_is_untouched"
++        ),
++    },
++    "C188": {
++        "U2 after the row is proposed again: exit 3": NOT_CURRENT,
++        "U5 written: both lines `-`": PRE_MARK,
++        "U5 `held_match` names M": PRE_MARKED,
++        "U5 saved as written: nothing recorded": PRE_MARK,
++        "U5 without the row: nothing recorded": td(
++            "test_an_omitted_rejected_skipped_or_unverified_row_is_untouched"
++        ),
++    },
++    "C189": {
++        "`m` on M: reapproved": REASSERT,
++        "`apply --from` records the same": WRITER,
++    },
++    "C190": {
++        "with a copy: one line with 2, `-`, its comment": HELD_UNVERIFIED,
++        "with a copy, saved as written or without the row": X,
++        "`m` on that line: exit 5": HELD_UNVERIFIED,
++        "copy removed: both lines `-`": PRE_MARK,
++        "copy removed, saved as written: nothing recorded": PRE_MARK,
++        "copy removed, `m` on M: reapproved": REASSERT,
++    },
++    "C191": {"judgements on an `unverified` row over later reviews": JUDGEMENT},
++    "C192": {
++        "written with a copy: one line, `-`, `held_match` null": X,
++        "`u` on it and the reviews after": JUDGEMENT,
++    },
++    "C193": {"`u` on the row's own entry: exit 5": JUDGEMENT},
++    "C194": {"`u` beside an own entry, on D and on Z": JUDGEMENT},
++    "C195": {"`u` after the `autobook-id` is removed": JUDGEMENT},
++    "C196": {"`u` after the own entry is edited": JUDGEMENT},
++    "C197": {"`m` on M: a fresh reapproval": REASSERT},
++    "C198": {
++        "`a` on the chosen match: exit 5": ex(
++            "test_c198_a_on_an_unverified_chosen_match_is_refused"
++        ),
++        "`a` with `m`: exit 5": CANDIDATE_LINES,
++        "`m`: approved again": REASSERT,
++    },
++    "C199": {
++        "`m` on the edited M: exit 5 under G2": Defect(
++            "`decide` refuses every `m` on an `unverified` row's `chosen` match before G2"
++            " looks at the entry, so G2's refusal of an edited one is never made."
++        ),
++        "the review written after the edit": X,
++        "it saved as written: nothing recorded": X,
++        "`m` on M': exit 5": X,
++        "Autobook's M: its line `-`, `held_match` chosen": PRE_MARK,
++        "Autobook's M: `m` reapproves it": REASSERT,
++    },
++    "C200": {
++        "a second copy of Q: exit 5": SEEN_AGAIN_REFUSED,
++        "Q edited, saved as written: exit 5": SEEN_AGAIN_REFUSED,
++        "Q edited, without the row: exit 5": X,
++        "Q deleted, saved as written: exit 5": SEEN_AGAIN_REFUSED,
++        "Q deleted, without the row: exit 5": X,
++    },
++    "C204": {
++        "written: offer `no_create`, one line, the held comment": SPECIAL_ROWS + COPY_HIDES,
++        "`u` on another line under a held match: exit 5": X,
++        "copy removed, `m` cleared: withdrawn": COPY_HIDES,
++    },
++    "C205": {
++        "F10 after R is chosen: exit 5": OLDER_REVIEW,
++        "F10 without the row after R: exit 5": tc(
++            "test_a_held_match_given_up_since_does_not_come_back_without_its_row"
++        ),
++        "after `s` or `?`: exit 5": OLDER_REVIEW,
++    },
++    "C206": {
++        "`m` moved to R, then F7: exit 5": OLDER_REVIEW,
++        "F7 twice: accepted": SEEN_AGAIN,
++        "F7 again on the applied row: nothing changes": ex(
++            "test_c14_a_confirm_and_a_match_seen_again_on_applied_rows"
++        ),
++        "`apply --from` books the match": WRITER,
++    },
++    "C209": {
++        "written: one line with 2, the held form of `held_match`": X,
++        "saved as written: the match kept": tc(
++            "test_a_held_match_stands_beside_a_like_entry_another_row_claims"
++        ),
++        "after a copy of A: exit 5": X,
++    },
++    "C210": {
++        "written: offer `fx_confirmation`, `held_match` chosen": X,
++        "`m` on M: reapproved": X,
++        "`m` on N: exit 5": X,
++        "`m` on the new entry: exit 5": X,
++    },
++    "C211": {
++        "with a copy: three `-` lines, `held_match` null": X,
++        "saved as written: nothing recorded": X,
++        "with `m` on M: exit 5": X,
++        "copy without the id: `held_match` chosen": X,
++        "then `m` on M: reapproved": X,
++    },
++    "C212": {"judgement over T and its copy": JUDGEMENT},
++    "C213": {"judgement kept while its entries are gone": JUDGEMENT},
++    "C214": {"judgement over T, its copy and a fee": JUDGEMENT},
++    "C221": {
++        "pending, P edited, `a`: exit 5": tc("test_a_match_is_refused_once_its_entry_changed"),
++        "confirmed, P edited, saved again: exit 5": ex(
++            "test_c221_a_confirm_is_not_repeated_once_its_entry_was_edited"
++        ),
++        "pending, Q edited, `m`: exit 5": tc("test_a_match_is_refused_once_its_entry_changed"),
++        "chosen, Q edited, saved again: exit 5": SEEN_AGAIN_REFUSED,
++        "chosen, Q deleted, saved again: exit 5": SEEN_AGAIN_REFUSED,
++    },
++    "C222": {
++        "written after the edit: Q' and R `-`, `held_match` null": tf(
++            "test_a_match_no_line_stands_for_is_not_marked"
++        ),
++        "saved as written or without the row: withdrawn": LOST_GIVEN_UP,
++        "`m` on Q': exit 5": LOST_GIVEN_UP,
++        "written after the deletion: R alone": X,
++    },
++    "C223": {
++        "`m` recorded: a chosen match": td("test_an_m_is_recorded_as_a_chosen_match"),
++        "the later review: `m` pre-marked, `held_match` chosen": PRE_MARKED,
++        "saved as written: approved again": X,
++        "`m` moved: exit 5": X,
++        "`s`, then saved as written: exit 5": OLDER_REVIEW,
++    },
++    "C224": {
++        "written: offer `fx_confirmation`, `m` pre-marked": X,
++        "saved as written: approved again": X,
++        "`m` on a line not offered: exit 5": X,
++        "`m` on the offered line, then as written: exit 5": X,
++    },
++    "C225": {
++        "written: P' `-`, `?`, `no_chosen_match`, null": tc(
++            "test_a_lost_match_is_not_said_to_be_in_the_ledger"
++        ),
++        "pending, saved as written: unchanged": X,
++        "pending, `a`: exit 5": tc("test_a_create_over_a_lost_match_is_refused"),
++        "pending, `m`: exit 5": AMBIGUOUS,
++        "after C117: the same lines and record": X,
++        "after C117, saved as written: withdrawn, match kept": X,
++        "after C117, `a`: exit 5": X,
++        "after C117, `m`: exit 5": X,
++        "an expense typed over: exit 5": X,
++        "an own account typed over: queued, match kept": tc(
++            "test_an_account_typed_over_that_is_searched_is_kept_over_a_lost_match"
++        ),
++        "`s`, then `a`: skipped, then exit 3": GIVING_UP,
++        "after `propose`: a confirm of P'": X,
++        "P moved: offer `fx_confirmation`, `fx_offered`": X,
++        "P moved, saved as written: unchanged": X,
++        "P moved, `m`: exit 5": tc(
++            "test_a_lost_search_match_bars_a_choice_until_the_next_propose"
++        ),
++        "P moved, `a`: exit 5": X,
++        "with a copy of P: two lines, `held_match` search": X,
++        "with a copy, `a`: a confirm of the copy": X,
++        "with a copy, `m` on the edited: chosen": X,
++        "P deleted: no line, saved as written unchanged": X,
++    },
++    "C226": {
++        "written: A and A2 `-`, `held_match` null": X,
++        "saved as written: withdrawn": X,
++        "`m` on either line: exit 5": X,
++        "A2's date moved, saved as written: exit 5": X,
++        "with `m` cleared: withdrawn": X,
++    },
++    "C227": {
++        "saved as written: withdrawn": LOST_GIVEN_UP,
++        "saved again, three ways: exit 3": LOST_GIVEN_UP,
++        "with an unknown row ID above: exit 5": X,
++        "without the row, `a` on d3f1a8: created": td(
++            "test_a_re_proposed_row_the_file_omits_is_not_decided"
++        ),
++        "`apply --from`, with and without a change": WRITER,
++        "the later review: `m` on Q' chosen": tc(
++            "test_a_lost_search_match_bars_a_choice_until_the_next_propose"
++        ),
++    },
++    "C228": {
++        "`s`, then `m`: skipped and cleared, then exit 3": GIVING_UP
++        + tn("test_s_gives_the_entry_up_with_the_m_cleared_or_hidden"),
++        "after `propose`: `m` on Q' chosen": X,
++        "`a` in the later review: exit 5": ex(
++            "test_c228_a_review_written_after_the_edit_cannot_create_over_the_lost_match"
++        ),
++        "with a copy of R, `a`: exit 5": X,
++        "typed over to an own account: queued, cleared": tc(
++            "test_an_account_typed_over_that_is_searched_is_kept_over_a_lost_match"
++        ),
++        "then `m`: exit 3": X,
++        "pending: saved as written unchanged": X,
++        "pending: `m` exit 5": X,
++        "pending: `s` clears the match": PENDING_SKIP,
++        "claim already gone: `s` clears the match": PENDING_SKIP,
++        "C6: `m` on S, then `a`: exit 5": ex(
++            "test_c228_a_lost_chosen_match_bars_the_confirm_of_another_entry"
++        ),
++    },
++    "C229": {
++        "trade line: offer `full`, `held_match` null": X,
++        "`m` on P': exit 5": X,
++        "saved as written: unchanged": X,
++        "`s`: skipped, then `m` exit 3": X,
++        "C7's file after the edit: exit 5": JUDGEMENT,
++        "after `propose`: exit 3, then `m` chosen": X,
++    },
++    "C230": {
++        "written: split line, `?`, comment, `fx_confirmation`": OFFERED_SHOWN
++        + tc("test_the_comment_of_an_offered_match_says_what_a_does"),
++        "`a` on both rows: both created": tc(
++            "test_a_creates_over_an_offered_match_it_did_not_show_as_proposed"
++        ),
++        "the same without comments": X,
++        "saved as written: unchanged": X,
++        "`m` on G: chosen": M_CONFIRMS,
++        "approved: the same lines and record": X,
++        "approved: `a` creates": X,
++        "approved, as written: the approval withdrawn": tr(
++            "test_c365_a_after_a_confirm_is_refused"
++        ),
++        "approved, as written: match and claim kept": X,
++        "approved: `m` chosen": X,
++        "applied: what is written": X,
++        "applied, `a`: exit 5": X,
++    },
++    "C231": {
++        "written: the line, `fx_confirmation`, the comment": OFFERED_SHOWN
++        + tr("test_c371_the_comment_asks_for_an_account_where_the_column_shows_none"),
++        "`a`: a create, the match released": X,
++        "own account proposed: offer `full`, `a` exit 5": X,
++        "an expense typed over there: queued": X,
++        "no account proposed: `(none)`, `a` exit 5": X,
++        "then an expense typed: created": X,
++        "then Sparbuch typed: queued": X,
++        "split proposed: written, `a` exit 5": X,
++        "split, the part typed over: queued": X,
++        "split, `(split)` typed over: exit 5": X,
++    },
++    "C232": {
++        "written for the edited H'": X,
++        "`a`, pending or approved: exit 5": X,
++    },
++    "C233": {
++        "identical copy: one line, a create": tc(
++            "test_the_exception_holds_on_a_line_that_the_match_shares"
++        ),
++        "narration differs: two offered lines, a create": X,
++        "unedited copy: `a` exit 5": tc(
++            "test_the_exception_needs_every_m_line_of_the_match_offered"
++        ),
++        "other amounts, an `e` line: a create": tc(
++            "test_the_exception_needs_every_m_line_of_the_match_offered"
++        ),
++        "Sparbuch copy: `a` exit 5 (G5)": tr(
++            "test_c233_one_offered_entry_that_is_a_regular_match_is_enough"
++        ),
++        "copy outside the window: a create": X,
++        "copy without the id: a create": X,
++        "`m` on a line the copy shares: exit 5": IDENTICAL,
++        "`m` on G, the copy elsewhere: exit 5": tc(
++            "test_m_is_not_promised_for_an_entry_with_a_copy_elsewhere"
++        ),
++    },
++    "C234": {
++        "the edit undone and confirmed: `a` creates": tr(
++            "test_c234_a_beside_an_entry_changed_since_the_review_is_a_create"
++        ),
++        "G deleted: exit 5": X,
++    },
++    "C235": {
++        "written: no line, `held_match` null": X,
++        "`a`: exit 5": ex("test_c235_no_create_once_the_matched_entry_left_the_window"),
++        "with J: one line, `fx_confirmation`, `a` exit 5": X,
++        "from `approved`: the same": X,
++    },
++    "C236": {
++        "a confirm, then the old `a`: exit 5 under G5": X,
++        "with the version gate: exit 3": VERSION_GATE,
++    },
++    "C237": {
++        "written: G offered, K not": X,
++        "`a`, pending or approved: a create": X,
++    },
++    "C238": {
++        "written: the line offered": tr(
++            "test_c238_a_beside_an_entry_still_only_offered_is_a_create"
++        ),
++        "written: offer, comment, `held_match` null": X,
++        "`a` while still offered: a create": tr(
++            "test_c238_a_beside_an_entry_still_only_offered_is_a_create"
++        ),
++        "`a` once regular again: exit 5": tc(
++            "test_the_exception_ends_once_section_7_no_longer_only_offers"
++        ),
++        "after a confirm from a new review: exit 5": tr(
++            "test_c365_a_after_a_confirm_is_refused"
++        ),
++        "the same where the directive names no currency": X,
++    },
++    "C239": {
++        "written: offer `full` for a queued trade candidate": JUDGEMENT,
++        "`a`: a create over it": JUDGEMENT,
++        "`a` with `u`: exit 5": JUDGEMENT,
++        "trade line with a judged fee: written and decided": JUDGEMENT,
++        "`(none)`: written": JUDGEMENT,
++        "`(none)`, `a`: exit 5": JUDGEMENT,
++        "`(none)`, an account typed over it: exit 5": TRADE_NONE,
++        "`(none)`, `m` on T: chosen": JUDGEMENT,
++    },
++    "C240": {
++        "`x` under each offer: exit 5": X_REFUSED + tn("test_one_x_refuses_the_whole_file"),
++    },
++    "C241": {"`x` on approved, skipped and applied: exit 5": X_REFUSED},
++    "C242": {"`x` on unverified rows: exit 5": X_REFUSED},
++    "C243": {"an edit on an unverified row: exit 5": EDIT_UNVERIFIED},
++    "C244": {
++        "a rejected row is in no review": REJECTED_ROW,
++        "nor after the next `propose`": REJECTED_ROW,
++    },
++    "C245": {"an earlier review's `?` withdraws the match": CHOSEN_CLEARED},
++    "C246": {"a rejected row's next reviews": WRITER},
++    "C247": {"a rejected multi-currency or held row's next reviews": WRITER},
++    "C248": {"a booked create proposed again": WRITER},
++    "C249": {"a batch journal at `decide`": WRITER},
++    "C250": {"the version gate's place in the order of checks": VERSION_GATE},
++    "C251": {"`u` in reviews older than the lost own entry": JUDGEMENT},
++    "C252": {"an unverified create without an entry": WRITER},
++    "C253": {"a booked destination that the gate holds": WRITER},
++    "C254": {"a booked destination that became a source": WRITER},
++    "C255": {
++        "a new gate result: that row left out, the rest recorded": tg(
++            "test_a_row_whose_result_changed_since_the_review_is_left_as_it_was"
++        ),
++    },
++    "C256": {
++        "the first file: approved, skipped or split": tg(
++            "test_an_approved_row_whose_result_changed_says_how_to_withdraw_it",
++            "test_an_approved_split_goes_only_where_the_file_books_another",
++        ),
++        "the second: nothing recorded where approved": tg(
++            "test_an_approved_row_whose_result_changed_says_how_to_withdraw_it"
++        ),
++        "where skipped: it stays skipped": tg(
++            "test_a_skipped_row_whose_result_changed_is_not_sent_to_a_new_review"
++        ),
++        "where split differs: withdrawn": tg(
++            "test_an_approved_split_goes_only_where_the_file_books_another"
++        ),
++    },
++    "C300": {
++        "each framing fault: exit 5": ABUSES,
++        "the number of the line at fault": X,
++    },
++    "C301": {"a line and a file at the exact limits": X},
++    "C302": {"a long name is cut and read back": td("test_a_long_description_round_trips")},
++    "C303": {
++        "a file over 4 MiB: exit 2": td("test_a_review_too_large_to_read_back_is_not_written"),
++        "a rule ID too long for its comment: exit 2": X,
++    },
++    "C304": {
++        "no line 1 or an unrecorded review: exit 3": NOT_CURRENT,
++        "a malformed line 1 or an empty file: exit 3": X,
++    },
++    "C305": {"spaces after the ULID, or no line 2": X},
++    "C306": {"line 1, line 2 and a NULL `version_tuple`": COMMAND + GOLDEN},
++    "C307": {
++        "lines in reverse order": td(
++            "test_reordered_and_deleted_rows_parse_to_the_same_decisions_by_id"
++        ),
++    },
++    "C308": {
++        "IDs lengthened to 7 characters": tf(
++            "test_row_ids_are_lengthened_until_they_tell_the_rows_apart"
++        ),
++        "that file saved and decided": X,
++    },
++    "C309": {
++        "malformed IDs: exit 5": ABUSES,
++        "unknown IDs: exit 5": ABORTS,
++        "a longer ending: unknown": X,
++    },
++    "C310": {"a line twice or without its parent: exit 5": ABORTS},
++    "C311": {"a row not in the review, or proposed again: exit 3": NOT_CURRENT},
++    "C312": {
++        "an omitted re-proposed row": td(
++            "test_a_re_proposed_row_the_file_omits_is_not_decided"
++        ),
++    },
++    "C313": {
++        "E7 character by character, in any order": GOLDEN,
++        "an empty name ends the line with `(none)`": X,
++    },
++    "C314": {"the order of candidate lines": X},
++    "C315": {"spacing, blank lines and comments do not matter": X},
++    "C316": {
++        "a no-break space: exit 5": ABUSES,
++        "a space before `#`: exit 5": X,
++    },
++    "C317": {"malformed money or a trailing word: exit 5": X},
++    "C318": {
++        "a split the user writes": td("test_a_split_the_user_writes_is_recorded_as_saved"),
++        "malformed part amounts: exit 5": X,
++    },
++    "C319": {
++        "a memo with an injected row stays one row": td(
++            "test_a_memo_with_an_injected_row_round_trips_as_one_row"
++        ),
++    },
++    "C320": {
++        "a homoglyph account at `a`: exit 5": ABUSES,
++        "at `?`: exit 5": ABORTS,
++        "at `s`: exit 5": X,
++    },
++    "C321": {"U+202E in the column and in `knn:`": X},
++    "C322": {
++        "such a destination is never `a`": tf(
++            "test_a_row_that_failed_a_gate_is_never_pre_marked"
++        ),
++    },
++    "C323": {
++        "a staged account left as shown": td(
++            "test_an_untouched_account_column_records_the_staged_account"
++        ),
++    },
++    "C324": {
++        "the split as proposed, then the user's": tr(
++            "test_c324_an_untouched_part_of_an_edited_split_keeps_its_staged_account",
++            "test_c324_the_ledger_opens_the_account_of_an_untouched_part",
++        ),
++    },
++    "C325": {
++        "`(none)` at `?`: undecided": X,
++        "`(none)` at `a`: exit 5": ABORTS,
++        "`(none)` on a part: exit 5": tr(
++            "test_c325_none_typed_over_the_account_of_a_part_still_aborts"
++        ),
++        "an account over `(split)`: exit 5": ABORTS,
++    },
++    "C326": {
++        "the comments above a rule's row": X,
++        "with a no-create offer": X,
++        "with an offered match": X,
++    },
++    "C327": {"both notes on one annotation line": X},
++    "C328": {
++        "`knn:` keeps the order given": X,
++        "one account with score 1": X,
++    },
++    "C329": {"the document hint": DOC_HINT},
++    "C330": {"comment lines are not read": X},
++    "C331": {"a line number and a fixed reason, nothing quoted": ABUSES + ABORTS},
++    "C332": {"which of two faults is reported": X},
++    "C333": {
++        "no row to list: exit 1": tf("test_with_no_pending_rows_there_is_nothing_to_do"),
++        "a row that cannot be shown: exit 2": tf(
++            "test_a_row_that_cannot_be_shown_records_nothing_and_names_nothing",
++            "test_a_row_that_cannot_be_shown_is_named_by_its_proposal_id",
++        ),
++    },
++    "C334": {"a row line longer than 4096 bytes": X},
++    "C335": {
++        "the source account at `a`: exit 5": ABORTS + WRITTEN_ABORTS,
++        "typed at `?` or `s`: exit 5": X,
++        "a proposed source account: undecided, `a` exit 5": X,
++    },
++    "C336": {
++        "wrong posting lines of a split: exit 5": ABORTS,
++        "`(split)` without a posting line: exit 5": X,
++    },
++    "C337": {"standard output fails part-way": X},
++    "C338": {"an ID that also ends an unlisted row's": X},
++    "C339": {
++        "one proposed part: accepted, as written or typed over": ex(
++            "test_c339_a_proposed_split_of_one_part_is_accepted"
++        ),
++        "changed amounts need two parts": ex(
++            "test_c339_changed_amounts_make_it_the_users_split_of_two_parts_or_more"
++        ),
++    },
++    "C340": {
++        "left as written at `?` and `s`: accepted": tr(
++            "test_c340_a_split_left_as_written_is_refused_only_at_a"
++        ),
++        "amounts changed, or at `a`: exit 5": tr(
++            "test_c340_an_untouched_part_of_an_edited_split_is_checked_at_every_status",
++            "test_c340_a_split_left_as_written_is_refused_only_at_a",
++        ),
++    },
++    "C341": {
++        "an account gone: exit 5, at `?` and `s` accepted": tr(
++            "test_c340_a_split_left_as_written_is_refused_only_at_a"
++        ),
++        "applied: the create seen again is a no-op": APPLIED,
++    },
++    "C342": {
++        "a written split under `fx_confirmation`: exit 5": tg(
++            "test_an_fx_gated_row_takes_no_split_of_the_users"
++        ),
++        "under `no_create_multi`: exit 5": X,
++        "on a trade line: exit 5": X,
++        "with `m`: exit 5": CANDIDATE_LINES,
++        "with `a` beside a candidate: accepted": tg(
++            "test_a_row_with_another_ground_for_a_match_takes_a_split"
++        ),
++        "on a queued FX leg: approved": tg(
++            "test_a_split_written_on_a_row_the_gate_queued_is_approved"
++        ),
++        "a search falls away: kept, not approved": tg(
++            "test_a_split_written_beside_a_shown_candidate_is_kept_and_not_approved"
++        ),
++        "a part into two currencies: exit 5": tg(
++            "test_a_part_into_an_account_of_two_currencies_refuses_the_file"
++        ),
++        "a part of unknown currency: not approved": tg(
++            "test_a_part_of_unknown_currency_on_a_possible_fx_leg_approves_nothing"
++        ),
++    },
++    "C344": {
++        "saved as written: undecided": X,
++        "another account typed over at `a` or `?`: exit 5": ABORTS,
++        "another account at `s`: exit 5": X,
++        "`(none)` typed over: exit 5": X,
++    },
++    "C345": {"a line that ends before its account: exit 5": X},
++    "C346": {
++        "a source account that cannot book: rows queued": td(
++            "test_a_create_whose_source_account_changed_since_staging_is_queued"
++        ),
++    },
++    "C347": {
++        "a long split part is written whole and read": td(
++            "test_a_split_to_a_very_long_account_round_trips"
++        ),
++        "a candidate's long posting line": td(
++            "test_a_candidates_long_posting_line_is_not_marked_as_cut"
++        ),
++        "a long line without a description": td(
++            "test_a_long_line_without_a_description_is_not_marked_as_cut"
++        ),
++    },
++    "C348": {
++        "`.0` with another amount: exit 5": ABORTS,
++        "`.0` with another account: exit 5": ABORTS,
++        "`.0` with another currency: exit 5": X,
++    },
++    "C349": {"a part of zero: exit 5": WRITTEN_ABORTS},
++    "C350": {"parts one cent off: exit 5": WRITTEN_ABORTS},
++    "C351": {
++        "a part closed or not of the currency: exit 5": ex(
++            "test_c351_a_part_the_ledger_cannot_book_refuses_the_file"
++        ),
++    },
++    "C352": {"what is written for a previous split": PREVIOUS_SPLIT},
++    "C353": {"parts that do not balance: exit 5": PREVIOUS_SPLIT},
++    "C354": {"the previous split edited or deleted": PREVIOUS_SPLIT},
++    "C355": {"the previous split accepted unchanged": PREVIOUS_SPLIT},
++    "C356": {"when no previous split is shown": PREVIOUS_SPLIT},
++    "C357": {"two parts to one account edited": PREVIOUS_SPLIT},
++    "C358": {
++        "parts left as written keep their accounts": tr(
++            "test_c358_an_untouched_part_keeps_its_staged_account_beside_an_added_one",
++            "test_c358_an_account_typed_on_a_part_of_an_edited_split_is_judged_as_typed",
++        ),
++    },
++    "C359": {
++        "parts shown alike are read as text": tr(
++            "test_c359_parts_shown_alike_are_read_as_text"
++        ),
++        "alike and one account: accepted": tr(
++            "test_c359_parts_shown_alike_of_one_account_keep_it"
++        ),
++    },
++    "C360": {
++        "a placeholder name shows `(none)`": tr(
++            "test_c360_a_row_whose_account_reads_as_a_placeholder_shows_none"
++        ),
++    },
++    "C361": {
++        "the same on a part": tr(
++            "test_c361_a_part_whose_account_reads_as_a_placeholder_shows_none"
++        ),
++    },
++    "C362": {
++        "9999 parts: written and accepted": tr(
++            "test_c362_a_split_of_10000_posting_lines_is_written_and_read"
++        ),
++        "10000 parts: exit 2": tr("test_c362_a_split_of_10001_posting_lines_is_not_written"),
++    },
++    "C363": {
++        "10000 postings: written and accepted": tr(
++            "test_c363_a_candidate_of_10000_posting_lines_is_written_and_read"
++        ),
++        "10001 postings: exit 2": tr(
++            "test_c363_a_candidate_of_10001_posting_lines_is_not_written"
++        ),
++    },
++    "C364": {
++        "`a` with an expense typed over: exit 5": tr(
++            "test_c364_a_with_an_account_typed_over_is_refused"
++        ),
++        "with an own account: kept, nothing created": tr(
++            "test_c364_an_edit_that_changes_a_search_is_kept_and_creates_nothing"
++        ),
++    },
++    "C365": {"`a` after a confirm: exit 5": tr("test_c365_a_after_a_confirm_is_refused")},
++    "C366": {"`a` after `s`: exit 5": tr("test_c366_a_after_s_is_refused")},
++    "C367": {
++        "a create is not recorded again: exit 5": tr(
++            "test_c367_a_create_recorded_while_offered_is_not_recorded_again"
++        ),
++    },
++    "C368": {
++        "`a` after the match was given up: exit 5": tr(
++            "test_c368_a_after_the_match_was_given_up_is_refused"
++        ),
++    },
++    "C369": {
++        "`a` that would only queue: exit 5": tr(
++            "test_c369_a_that_would_only_queue_the_row_is_refused"
++        ),
++    },
++    "C370": {
++        "`a` beside an entry not matched: exit 5": tr(
++            "test_c370_a_beside_an_offered_entry_the_row_was_not_matched_to_is_refused"
++        ),
++        "with H deleted: a create": tr(
++            "test_c370_a_beside_an_offered_entry_that_is_gone_is_a_create"
++        ),
++    },
++    "C371": {
++        "the comment where the column shows `(none)`": tr(
++            "test_c371_the_comment_asks_for_an_account_where_the_column_shows_none"
++        ),
++        "the comment on a split": tr("test_c371_the_comment_tells_the_parts_of_a_split_apart"),
++        "the comment where the entry has a copy": tr(
++            "test_c371_the_comment_of_a_match_with_a_copy_asks_for_an_account"
++        ),
++    },
++    "C372": {
++        "a review that shows the name itself": tr(
++            "test_c372_a_review_that_shows_the_placeholder_name_itself_is_still_read"
++        ),
++    },
++    "C373": {
++        "a part under another number: exit 5": tr(
++            "test_c373_a_part_under_another_number_is_read_as_text"
++        ),
++    },
++    "C374": {
++        "a split written on a row named `(split)`": tr(
++            "test_c374_a_split_written_on_a_row_whose_account_is_named_split_is_read"
++        ),
++    },
++    "C375": {
++        "nothing created: recorded": tr(
++            "test_c375_a_decision_that_creates_nothing_is_recorded"
++        ),
++        "a new gate result: left out, then kept": tr(
++            "test_c375_an_a_whose_gate_result_is_new_is_recorded"
++        ),
++        "an applied or unverified row": tr(
++            "test_c375_an_a_on_a_row_already_booked_is_recorded"
++        ),
++        "a search that cannot be answered: exit 2": tr(
++            "test_c375_an_a_that_would_create_is_not_recorded_unsearched"
++        ),
++        "`m` on H: chosen": tr("test_c375_m_on_the_entry_is_a_match"),
++        "`a` that confirms another entry": tr(
++            "test_c375_an_a_that_confirms_another_entry_is_a_confirm"
++        ),
++    },
++    "C376": {
++        "each entry of a line counts for G5": tr(
++            "test_c376_each_entry_of_an_offered_line_counts"
++        ),
++        "G5 where G3 refuses too": tr("test_c376_g5_is_reported_where_g3_refuses_too"),
++        "G4 where G5 refuses too": tr("test_c376_g4_is_reported_where_g5_refuses_too"),
++    },
++}
+diff --git a/tests/test_review_file_cases.py b/tests/test_review_file_cases.py
+new file mode 100644
+index 0000000..e24ab72
+--- /dev/null
++++ b/tests/test_review_file_cases.py
+@@ -0,0 +1,182 @@
++"""The cases of the review-file specification and the tests that cover them stay together.
++
++*Conformance* of ``docs/design/specs/review-file/v1.md`` holds the cases;
++``review_file_cases.py`` says for every part of each which test covers it, or why none
++does. :func:`failures` compares the two. It reads no test: whether a named test does cover
++its part is judged when the name is written.
++"""
++
++from __future__ import annotations
++
++import ast
++import re
++from collections.abc import Mapping, Set
++from pathlib import Path
++
++import pytest
++
++from tests.review_file_cases import (
++    CASES,
++    NO_ISSUE,
++    TO_FILE,
++    Defect,
++    Unbuilt,
++    Untested,
++)
++
++TESTS = Path(__file__).parent
++SPEC = TESTS.parent / "docs" / "design" / "specs" / "review-file" / "v1.md"
++
++# The cases of the previous split, which v1 calls not built and no issue builds.
++WITHOUT_ISSUE = frozenset(f"C{number}" for number in range(352, 358))
++
++_ISSUE = re.compile(r"#[1-9][0-9]*")
++
++
++def spec_cases(spec: str) -> set[str]:
++    """The case IDs of the table in *Conformance*."""
++    _, _, after = spec.partition("\n## Conformance\n")
++    section, _, _ = after.partition("\n## ")
++    return set(re.findall(r"(?m)^\| (C[0-9]+) \|", section))
++
++
++def test_names(directory: Path) -> set[str]:
++    """``module.py::name`` of every test function at the top of a module of ``directory``."""
++    return {
++        f"{path.relative_to(directory).as_posix()}::{node.name}"
++        for path in directory.rglob("test_*.py")
++        for node in ast.parse(path.read_text(encoding="utf-8")).body
++        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
++        and node.name.startswith("test_")
++    }
++
++
++test_names.__test__ = False  # type: ignore[attr-defined]  # a helper, not a test
++
++
++def _wrong(case: str, cover: object, tests: Set[str]) -> str | None:
++    """What is wrong with what a part says covers it."""
++    match cover:
++        case Untested():
++            return None
++        case Unbuilt(issue):
++            named = _ISSUE.fullmatch(issue) or (issue == NO_ISSUE and case in WITHOUT_ISSUE)
++            return None if named else "`unbuilt` names no issue"
++        case Defect(sentence, issue):
++            if not sentence.strip():
++                return "`defect` without its sentence"
++            named = _ISSUE.fullmatch(issue) or issue == TO_FILE
++            return None if named else "`defect` names no issue and is not to file"
++        case (_, *_) if isinstance(cover, tuple) and all(isinstance(n, str) for n in cover):
++            missing = [name for name in cover if name not in tests]
++            return f"no test {', '.join(missing)}" if missing else None
++        case _:
++            return "neither a test nor a reason that is allowed"
++
++
++def failures(
++    spec: str, listed: Mapping[str, Mapping[str, object]], tests: Set[str]
++) -> list[str]:
++    """Where the list and the specification's cases or the tests disagree."""
++    cases = spec_cases(spec)
++    found = [f"{case}: not in the list" for case in sorted(cases - listed.keys())]
++    found += [f"{case}: not a case of v1" for case in sorted(listed.keys() - cases)]
++    for case, parts in listed.items():
++        if not parts:
++            found.append(f"{case}: no part")
++        for label, cover in parts.items():
++            wrong = _wrong(case, cover, tests)
++            if wrong is not None:
++                found.append(f"{case}, {label}: {wrong}")
++    return found
++
++
++def test_every_case_of_the_specification_is_tested_or_on_record_why_not() -> None:
++    spec = SPEC.read_text(encoding="utf-8")
++    assert spec_cases(spec), "no case found in *Conformance*"
++
++    assert failures(spec, CASES, test_names(TESTS)) == []
++
++
++# --- each way the comparison fails, on invented input ----------------------------------------
++
++SPECIMEN = """# A specification
++
++## Conformance
++
++| ID | Rule | Case | Outcome |
++|---|---|---|---|
++| C1 | R1 | a file | accepted |
++| C2 | R1 | another | exit 5 |
++
++## Open questions
++
++| C9 | a row of another table |
++"""
++NAMES = frozenset({"test_a.py::test_one"})
++COVERED = {"accepted": ("test_a.py::test_one",)}
++
++
++def _compared(second: Mapping[str, object]) -> list[str]:
++    return failures(SPECIMEN, {"C1": COVERED, "C2": second}, NAMES)
++
++
++def test_a_list_that_agrees_with_the_cases_and_the_tests_passes() -> None:
++    reasons = {
++        "tested": ("test_a.py::test_one",),
++        "unbuilt": Unbuilt("#38"),
++        "defect to file": Defect("The code takes it."),
++        "defect with its issue": Defect("The code takes it.", "#12"),
++        "untested": Untested(),
++    }
++
++    assert _compared(reasons) == []
++
++
++def test_a_case_that_is_not_in_the_list_fails() -> None:
++    assert failures(SPECIMEN, {"C1": COVERED}, NAMES) == ["C2: not in the list"]
++
++
++def test_a_listed_case_that_the_specification_does_not_have_fails() -> None:
++    listed = {"C1": COVERED, "C2": COVERED, "C9": COVERED}
++
++    assert failures(SPECIMEN, listed, NAMES) == ["C9: not a case of v1"]
++
++
++def test_a_case_without_a_part_fails() -> None:
++    assert _compared({}) == ["C2: no part"]
++
++
++def test_a_named_test_that_does_not_exist_fails() -> None:
++    cover = ("test_a.py::test_one", "test_a.py::test_two")
++
++    assert _compared({"refused": cover}) == ["C2, refused: no test test_a.py::test_two"]
++
++
++@pytest.mark.parametrize(
++    "cover",
++    [
++        "approved",
++        (),
++        None,
++        Unbuilt(""),
++        Unbuilt("later"),
++        Unbuilt(NO_ISSUE),  # C2 is no case of the previous split
++        Defect("", "#12"),
++        Defect("The code takes it.", ""),
++    ],
++    ids=[
++        "another word",
++        "no test",
++        "nothing",
++        "unbuilt without an issue",
++        "unbuilt with no number",
++        "no issue outside the previous split",
++        "defect without a sentence",
++        "defect without an issue",
++    ],
++)
++def test_a_reason_that_is_not_allowed_or_lacks_what_it_needs_fails(cover: object) -> None:
++    (found,) = _compared({"refused": cover})
++
++    assert found.startswith("C2, refused: ")
+diff --git a/tests/test_review_file_examples.py b/tests/test_review_file_examples.py
+new file mode 100644
+index 0000000..372e272
+--- /dev/null
++++ b/tests/test_review_file_examples.py
+@@ -0,0 +1,1157 @@
++"""Parts of the review-file specification's cases that no other test covered.
++
++The cases are those of *Conformance* in ``docs/design/specs/review-file/v1.md``;
++``review_file_cases.py`` says which part each test here covers. Of the parts that lacked a
++test, these are some where a wrong result would book, approve, release or withdraw
++something; the list marks the others ``untested``.
++
++A case that rests on an example of the specification runs here over a ledger and lines of
++the same shape, not over the example's own figures. Everything is invented. Where no
++command reaches a state yet (a row ``applied`` or ``unverified``, or a review of an
++``approved`` row), the status is set by hand and the file is the renderer's.
++
++The worlds are those of ``test_decide`` (:class:`~tests.test_decide.World`) and of
++``test_review_candidates`` (:class:`~tests.test_review_candidates.Books`): A =
++``Assets:Checking`` and B = ``Assets:Savings`` are EUR sources, M = ``Assets:Pound`` a
++source of EUR and GBP.
++
++Nothing of Autobook is imported at module scope or in a fixture: a missing name must fail a
++test, not the collection.
++"""
++
++from __future__ import annotations
++
++import dataclasses
++import datetime
++import importlib
++import json
++import os
++import re
++from collections.abc import Iterator
++from pathlib import Path
++from typing import Any, NamedTuple
++
++import pytest
++
++from tests.test_decide import (
++    CHECKING,
++    CLEARING,
++    HOUSEHOLD,
++    LIABILITY,
++    World,
++    _candidate,
++    _edit,
++    _id,
++    _line_id,
++    _number,
++    _parse,
++    _rf,
++    _screen,
++    _stage_split,
++    _typed_row,
++    _written,
++)
++from tests.test_propose_classify import rule
++from tests.test_review_candidates import (
++    CREATE,
++    DAY,
++    DEPOSIT,
++    EXCLUDED,
++    FOOD,
++    FUN,
++    INCOME,
++    KEPT,
++    LOST,
++    NOT_OFFERED,
++    UNSHOWN,
++    A,
++    B,
++    Books,
++    M,
++    _autobook_id,
++    _entry,
++    _match,
++    _offered,
++    _review_of_parts,
++    _shown,
++    _without_rows,
++)
++
++# Fixed texts of `decide`.
++UNDO = "autobook undo"
++NOT_SHOWN = "the review records an entry that no line shows"
++NOT_OFFERED_STATUS = "the review did not offer this status for the row"
++A_WITH_U = "`a` with `u`"
++NO_EDIT = "an unverified row takes no edit"
++
++ONE, TWO, THREE = "SHOP ONE", "SHOP TWO", "SHOP THREE"
++
++
++@pytest.fixture(autouse=True)
++def descriptor_1_restored() -> Iterator[None]:
++    """The commands leave descriptor 1 on standard error; put it back."""
++    saved = os.dup(1)
++    try:
++        yield
++    finally:
++        os.dup2(saved, 1)
++        os.close(saved)
++
++
++def _home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
++    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
++    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
++    monkeypatch.setenv("HOME", str(tmp_path / "home"))
++
++
++@pytest.fixture
++def world(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
++) -> World:
++    _home(tmp_path, monkeypatch)
++    return World(tmp_path, capsys)
++
++
++@pytest.fixture
++def books(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
++) -> Books:
++    _home(tmp_path, monkeypatch)
++    return Books(tmp_path, capsys)
++
++
++# --- rows the command does not list ---------------------------------------------------------
++
++
++class Row(NamedTuple):
++    """A staged row of -10.00 EUR of 5 January, as the renderer is handed it."""
++
++    memo: str
++    status: str
++    source: str
++    entries: tuple[str, ...] = ()  # the narrations of the entries under it
++    match: tuple[str, str] | None = None  # the narration of its match, and the source
++    destination: str = FOOD
++
++
++def _rendered(books: Books, *rows: Row) -> str:
++    """The renderer's file of ``rows``, its review recorded: `review-file` lists only
++    ``pending`` rows."""
++    review_file = importlib.import_module("autobook.pipeline.review_file")
++    staging = importlib.import_module("autobook.staging")
++    handed = []
++    for row in rows:
++        found = {n: books.content_hash(n) for n in row.entries}
++        entries = tuple(review_file.Entry(h, h) for h in found.values())
++        match = None
++        if row.match is not None:
++            match = review_file.Match(found[row.match[0]], row.match[1])
++        searched = [row.source]
++        if row.destination == DEPOSIT:
++            searched.append(DEPOSIT)
++        screens = tuple(
++            review_file.Screen(name, account, entries if account == row.source else ())
++            for account in searched
++            for name in ("exact", "transfer")
++        )
++        handed.append(
++            review_file.ReviewRow(
++                proposal_id=books.proposal(row.memo),
++                date=datetime.date(2026, 1, 5),
++                amount=-1000,
++                currency="EUR",
++                source_account=row.source,
++                description=row.memo,
++                status=row.status,
++                multi_currency=row.source == M,
++                destination=row.destination,
++                match=match,
++                candidates=tuple(
++                    review_file.Candidate(
++                        "m",
++                        DAY,
++                        (review_file.Entry(h, h),),
++                        -1000,
++                        "EUR",
++                        FOOD,
++                        narration=narration,
++                    )
++                    for narration, h in found.items()
++                ),
++                screens=screens,
++            )
++        )
++    review = review_file.write_review_file(staging.new_ulid(), handed)
++    revisions = {
++        books.proposal(row.memo): {
++            "row_id": review.row_ids[books.proposal(row.memo)],
++            "revision": books.row(row.memo)["revision"],
++        }
++        for row in rows
++    }
++    store = staging.open_store()
++    try:
++        with store.transaction():
++            store.record_review(
++                review.review_id, revisions, review.gate_results, review.baselines
++            )
++    finally:
++        store.close()
++    return str(review.text)
++
++
++# --- E6: decisions over time ----------------------------------------------------------------
++
++
++def _e6(books: Books) -> str:
++    """The file F1 of the specification's E6, in shape: SHOP ONE, a line of A matched
++    (`search`) to P; SHOP TWO and SHOP THREE, lines of M proposed to FUN, each beside Q and
++    R."""
++    books.paid("P")
++    books.paid("Q", M)
++    books.paid("R", M)
++    books.spent(ONE)
++    books.spent(TWO, THREE, source=M)
++    for memo in (TWO, THREE):
++        books.set(memo, proposed_account=FUN)
++    return books.review()
++
++
++def _confirm(books: Books, text: str) -> str:
++    return books.mark(text, ONE, "a")
++
++
++def _nothing_of(books: Books, saved: str) -> None:
++    """``saved`` is accepted and leaves every table as it was."""
++    before = books.snapshot()
++    books.accepted(saved)
++    assert books.snapshot() == before
++
++
++def _applied(books: Books, f1: str) -> str:
++    """The file with SHOP ONE's confirm and SHOP TWO's match on Q, recorded and applied."""
++    saved = books.choose(_confirm(books, f1), TWO, "Q")
++    books.accepted(saved)
++    for memo in (ONE, TWO):
++        books.set(memo, status="applied")
++    return saved
++
++
++def test_c14_a_confirm_and_a_match_seen_again_on_applied_rows(books: Books) -> None:
++    saved = _applied(books, _e6(books))
++
++    _nothing_of(books, saved)
++
++
++def test_c14_an_applied_create_takes_no_typed_account(books: Books) -> None:
++    f1 = _e6(books)
++    saved = books.mark(f1, THREE, "a")
++    books.accepted(saved)
++    books.set(THREE, status="applied")
++
++    books.refused(books.mark(f1, THREE, "a", FOOD), UNDO)
++
++
++def test_c14_an_applied_match_takes_no_other_entry(books: Books) -> None:
++    f1 = _e6(books)
++    _applied(books, f1)
++
++    books.refused(books.choose(f1, TWO, "R"), UNDO)
++
++
++def test_c14_an_applied_row_is_not_judged_by_the_ledger(books: Books) -> None:
++    """P and Q are edited, so neither identity resolves any more."""
++    saved = _applied(books, _e6(books))
++    books.edit(0, "P edited", f"{A}  -10.00 EUR", f"{FOOD}  10.00 EUR")
++    books.edit(1, "Q edited", f"{M}  -10.00 EUR", f"{FOOD}  10.00 EUR")
++
++    _nothing_of(books, saved)
++
++
++def test_c119_an_m_after_an_s_takes_the_claim_again(books: Books) -> None:
++    f1 = _e6(books)
++    books.accepted(books.mark(f1, TWO, "s"))
++    assert books.state(TWO)[0] == "skipped"
++    assert books.approvals(TWO) == {}
++
++    books.accepted(books.choose(f1, TWO, "Q"))
++
++    assert books.state(TWO)[:3] == ("approved", books.content_hash("Q"), "chosen")
++
++
++def test_c122_no_create_over_a_lost_chosen_match(books: Books) -> None:
++    f1 = _e6(books)
++    books.accepted(books.choose(f1, TWO, "Q"))
++    books.edit(1, "Q edited", f"{M}  -10.00 EUR", f"{FOOD}  10.00 EUR")
++
++    books.refused(books.mark(f1, TWO, "a"), LOST)
++
++
++def test_c124_a_copy_of_one_match_refuses_the_whole_file(books: Books) -> None:
++    f1 = _e6(books)
++    saved = books.choose(_confirm(books, f1), TWO, "Q")
++    books.copy(1)
++
++    books.refused(saved, "the ledger no longer holds the matched entry")
++
++    assert books.approvals(ONE) == {}
++
++
++def test_c124_an_entry_booked_beside_the_match_does_not_stop_its_confirm(
++    books: Books,
++) -> None:
++    saved = _confirm(books, _e6(books))
++    books.paid("P2")
++
++    books.accepted(saved)
++
++    assert books.state(ONE) == ("approved", books.content_hash("P"), "search", None)
++
++
++def test_c126_an_m_replaces_the_create(books: Books) -> None:
++    f1 = _e6(books)
++    books.accepted(books.mark(f1, TWO, "a"))
++    assert books.state(TWO) == ("approved", None, None, FUN)
++
++    books.accepted(books.choose(f1, TWO, "Q"))
++
++    q = books.content_hash("Q")
++    assert books.state(TWO) == ("approved", q, "chosen", None)
++    assert books.approvals(TWO) == {f1.split()[2]: _match(q)}
++
++
++def test_c126_an_m_on_another_entry_releases_the_first(books: Books) -> None:
++    f1 = _e6(books)
++    books.accepted(books.choose(f1, TWO, "Q"))
++
++    books.accepted(books.choose(f1, TWO, "R"))
++
++    assert books.state(TWO)[:3] == ("approved", books.content_hash("R"), "chosen")
++    # SHOP THREE may now take Q, which it could not while SHOP TWO claimed it.
++    books.accepted(books.choose(books.review(), THREE, "Q"))
++
++
++def test_c127_the_review_with_the_copy_changes_nothing_on_the_pending_row(
++    books: Books,
++) -> None:
++    _e6(books)
++    books.copy(0)
++
++    _nothing_of(books, books.review())
++
++
++def test_c127_a_copy_withdraws_the_confirm_and_keeps_the_match(books: Books) -> None:
++    """F4 is written while P has a copy, so it names no line as the match."""
++    f1 = _e6(books)
++    books.copy(0)
++    f4 = books.review()
++    books.delete_last()
++    books.accepted(_confirm(books, f1))
++    books.copy(0)
++
++    books.accepted(f4)
++
++    assert books.state(ONE) == ("pending", books.content_hash_of_all("P"), "search", None)
++    assert books.approvals(ONE) == {}
++
++
++@pytest.mark.parametrize("left_out", [False, True], ids=["?", "left out"])
++def test_c134_a_confirm_is_withdrawn_and_the_match_stays(books: Books, left_out: bool) -> None:
++    f1 = _e6(books)
++    books.accepted(_confirm(books, f1))
++    matched = books.row(ONE)["matched_entry"]
++
++    books.accepted(_without_rows(f1) if left_out else f1)
++
++    assert books.state(ONE) == ("pending", matched, "search", None)
++    assert books.approvals(ONE) == {}
++
++
++def test_c134_a_lost_search_match_is_withdrawn_without_a_new_revision(books: Books) -> None:
++    f1 = _e6(books)
++    books.accepted(_confirm(books, f1))
++    matched, revision = books.row(ONE)["matched_entry"], books.row(ONE)["revision"]
++    books.edit(0, "P edited", f"{A}  -10.00 EUR", f"{FOOD}  10.00 EUR")
++
++    books.accepted(f1)
++
++    assert books.state(ONE) == ("pending", matched, "search", None)
++    assert books.row(ONE)["revision"] == revision
++
++
++def _claims(books: Books, memo: str) -> bool:
++    """Whether the row of ``memo`` claims an entry."""
++    store = importlib.import_module("autobook.staging").open_store()
++    try:
++        return books.proposal(memo) in {claim[3] for claim in store.claims()}
++    finally:
++        store.close()
++
++
++def test_c141_an_s_releases_the_search_match_and_a_second_changes_nothing(
++    books: Books,
++) -> None:
++    skip = books.mark(_e6(books), ONE, "s")
++
++    books.accepted(skip)
++
++    assert books.state(ONE) == ("skipped", books.content_hash("P"), "search", None)
++    assert not _claims(books, ONE)
++    _nothing_of(books, skip)
++
++
++def test_c141_an_s_releases_a_confirmed_match(books: Books) -> None:
++    f1 = _e6(books)
++    books.accepted(_confirm(books, f1))
++
++    assert _claims(books, ONE)
++
++    books.accepted(books.mark(f1, ONE, "s"))
++
++    assert books.state(ONE) == ("skipped", books.content_hash("P"), "search", None)
++    assert books.approvals(ONE) == {}
++    assert not _claims(books, ONE)
++
++
++def test_c143_the_file_saved_after_an_s_confirms_again(books: Books) -> None:
++    f1 = _e6(books)
++    books.accepted(books.mark(f1, ONE, "s"))
++
++    books.accepted(_confirm(books, f1))
++
++    assert books.state(ONE) == ("approved", books.content_hash("P"), "search", None)
++
++
++def test_c144_an_account_typed_over_a_confirm_is_kept_and_the_match_stays(
++    books: Books,
++) -> None:
++    f1 = _e6(books)
++    books.accepted(_confirm(books, f1))
++    matched = books.row(ONE)["matched_entry"]
++
++    said = books.accepted(books.mark(f1, ONE, "a", B))
++
++    assert KEPT in said
++    assert books.state(ONE) == ("pending", matched, "search", None)
++    assert books.approvals(ONE) == {}
++
++
++def test_c144_an_account_typed_over_after_an_s_is_kept_without_a_match(books: Books) -> None:
++    f1 = _e6(books)
++    books.accepted(_confirm(books, f1))
++    books.accepted(books.mark(f1, ONE, "s"))
++
++    said = books.accepted(books.mark(f1, ONE, "a", B))
++
++    assert KEPT in said
++    assert books.state(ONE) == ("pending", None, None, None)
++
++
++def test_c150_a_file_with_no_held_match_cannot_create_an_applied_confirm(
++    books: Books,
++) -> None:
++    f1 = _e6(books)
++    books.copy(0)
++    f4 = books.review()
++    books.delete_last()
++    books.accepted(_confirm(books, f1))
++    books.set(ONE, status="applied")
++
++    books.refused(books.mark(f4, ONE, "a"), UNDO)
++
++
++def test_c151_a_confirm_of_an_applied_create_is_refused(books: Books) -> None:
++    f1 = _e6(books)
++    books.set(
++        ONE, status="applied", matched_entry=None, match_source=None, approved_account=FOOD
++    )
++
++    books.refused(_confirm(books, f1), UNDO)
++
++
++def test_c221_a_confirm_is_not_repeated_once_its_entry_was_edited(books: Books) -> None:
++    saved = _confirm(books, _e6(books))
++    books.accepted(saved)
++    books.edit(0, "P edited", f"{A}  -10.00 EUR", f"{FOOD}  10.00 EUR")
++
++    books.refused(saved, LOST)
++
++
++def test_c228_a_lost_chosen_match_bars_the_confirm_of_another_entry(books: Books) -> None:
++    books.paid("P")
++    books.spent(ONE)
++    second = books.paid("S")
++    text = _offering_m_on(books, "S")
++    books.accepted(books.choose(text, ONE, "S"))
++    books.edit(second, "S edited", f"{A}  -10.00 EUR", f"{FOOD}  10.00 EUR")
++
++    books.refused(_confirm(books, text), LOST)
++
++
++def _offering_m_on(books: Books, narration: str) -> str:
++    """A review of the pending SHOP ONE under which `m` is offered beside its `search`
++    match, on P's line and on that of ``narration``."""
++    review_file = importlib.import_module("autobook.pipeline.review_file")
++    staging = importlib.import_module("autobook.staging")
++    hashes = {n: books.content_hash(n) for n in ("P", narration)}
++    found = tuple(review_file.Entry(h, h) for h in hashes.values())
++    row = review_file.ReviewRow(
++        proposal_id=books.proposal(ONE),
++        date=datetime.date(2026, 1, 5),
++        amount=-1000,
++        currency="EUR",
++        source_account=A,
++        description=ONE,
++        multi_currency=False,
++        fx_ground=True,
++        destination=FOOD,
++        match=review_file.Match(hashes["P"], "search"),
++        candidates=tuple(
++            review_file.Candidate(
++                "m", DAY, (review_file.Entry(h, h),), -1000, "EUR", FOOD, narration=n
++            )
++            for n, h in hashes.items()
++        ),
++        screens=(
++            review_file.Screen("exact", A, found),
++            review_file.Screen("transfer", A),
++        ),
++    )
++    review = review_file.write_review_file(staging.new_ulid(), [row])
++    store = staging.open_store()
++    try:
++        with store.transaction():
++            store.record_review(
++                review.review_id,
++                {
++                    row.proposal_id: {
++                        "row_id": review.row_ids[row.proposal_id],
++                        "revision": books.row(ONE)["revision"],
++                    }
++                },
++                review.gate_results,
++                review.baselines,
++            )
++    finally:
++        store.close()
++    return str(review.text)
++
++
++def test_c228_a_review_written_after_the_edit_cannot_create_over_the_lost_match(
++    books: Books,
++) -> None:
++    books.paid("P")
++    books.paid("Q", M)
++    books.paid("R", M)
++    books.spent(TWO, source=M)
++    books.set(TWO, proposed_account=FUN)
++    books.accepted(books.choose(books.review(), TWO, "Q"))
++    books.edit(1, "Q edited", f"{M}  -10.00 EUR", f"{FOOD}  10.00 EUR")
++    later = _rendered(books, Row(TWO, "approved", M, ("Q edited", "R"), destination=FUN))
++
++    books.refused(books.mark(later, TWO, "a"), LOST)
++
++
++# --- E4: unverified rows --------------------------------------------------------------------
++
++
++def _unverified(books: Books, *rows: Row) -> str:
++    """A review of ``rows``, as staging then holds them, every candidate line `-` as the
++    specification writes it: the renderer marks a `chosen` match `m` all the same."""
++    for row in rows:
++        # The destination the file shows is the one staged: anything else is an edit.
++        columns: dict[str, object] = {
++            "status": "unverified",
++            "proposed_account": row.destination,
++        }
++        if row.match is None:
++            columns |= {"approved_account": row.destination}
++        else:
++            entry = books.content_hash(row.match[0])
++            columns |= {"matched_entry": entry, "match_source": row.match[1]}
++        books.set(row.memo, **columns)
++    text = _rendered(books, *rows)
++    return re.sub(r"(?m)^(\S+\.m[0-9a-f]{12} +)m ", r"\1- ", text)
++
++
++# Lines of A take `no_chosen_match`, lines of M `full`.
++CHOSEN_A = Row(ONE, "unverified", A, ("M", "N"), ("M", "chosen"))
++CHOSEN_M = Row(TWO, "unverified", M, ("X", "Y"), ("X", "chosen"))
++SEARCH_M = Row(THREE, "unverified", M, ("T",), ("T", "search"))
++CREATED_ROW = Row("GROCER ONE", "unverified", A)
++
++
++def _e4(books: Books) -> None:
++    books.paid("M")
++    books.paid("N")
++    books.paid("X", M)
++    books.paid("Y", M)
++    books.paid("T", M)
++    books.spent(ONE, "GROCER ONE")
++    books.spent(TWO, THREE, source=M)
++
++
++def _reapproved(books: Books, row: Row, text: str, narration: str, how: str) -> None:
++    """The row keeps its match and stays unverified; the review holds its approval."""
++    entry = books.content_hash(narration)
++    assert books.state(row.memo) == ("unverified", entry, how, None)
++    assert books.approvals(row.memo) == {text.split()[2]: _match(entry)}
++
++
++def test_c13_an_unverified_create_takes_no_m(books: Books) -> None:
++    books.paid("Q", M)
++    books.spent(ONE, source=M)
++    row = Row(ONE, "unverified", M, ("Q",), destination=FUN)
++    u1 = _unverified(books, row)
++
++    books.refused(books.choose(u1, ONE, "Q"), "never both matched and created")
++
++
++def test_c46_an_unverified_create_whose_gate_result_changed_is_left_out(
++    books: Books,
++) -> None:
++    books.spent("GROCER ONE")
++    books.reopen(DEPOSIT, "EUR")
++    u1 = _unverified(books, CREATED_ROW._replace(destination=DEPOSIT))
++    before = books.row("GROCER ONE")
++    books.reopen(DEPOSIT, "")
++
++    said = books.accepted(books.mark(u1, "GROCER ONE", "a"))
++
++    assert "since the FX-leg gate's result is not the one the review showed" in said
++
++    assert books.row("GROCER ONE") == before
++
++
++@pytest.mark.parametrize("status", ["a", "s", "?"])
++def test_c174_an_unverified_row_takes_no_own_account_typed_over(
++    books: Books, status: str
++) -> None:
++    _e4(books)
++    u1 = _unverified(books, CREATED_ROW)
++    books.accepted(books.mark(u1, "GROCER ONE", "?"))  # as written, it is no edit
++
++    books.refused(books.mark(u1, "GROCER ONE", status, B), NO_EDIT)
++
++
++def test_c175_an_unverified_row_takes_no_s_with_an_expense_typed_over(books: Books) -> None:
++    _e4(books)
++    u1 = _unverified(books, CREATED_ROW)
++    books.accepted(books.mark(u1, "GROCER ONE", "s"))  # without the account, accepted
++
++    books.refused(books.mark(u1, "GROCER ONE", "s", FUN), NO_EDIT)
++
++
++def test_c175_an_m_does_not_go_with_an_account_typed_over_another_row(
++    books: Books,
++) -> None:
++    _e4(books)
++    u1 = _unverified(books, CHOSEN_M, CHOSEN_A)
++
++    books.refused(books.mark(books.choose(u1, TWO, "X"), ONE, "?", FUN), NO_EDIT)
++
++
++def test_c177_an_unverified_row_takes_no_other_candidate(books: Books) -> None:
++    _e4(books)
++    u1 = _unverified(books, CHOSEN_M)
++
++    books.refused(books.choose(u1, TWO, "Y"), "reapproved only as it stands")
++
++
++def test_c177_an_unverified_match_is_not_replaced_by_a_create(books: Books) -> None:
++    _e4(books)
++    u1 = _unverified(books, CHOSEN_M._replace(destination=FUN))
++
++    books.refused(books.mark(u1, TWO, "a"), "reapproved only as it stands")
++
++
++def test_c177_an_unverified_row_takes_no_m_on_a_line_its_record_does_not_name(
++    books: Books,
++) -> None:
++    _e4(books)
++    u1 = _unverified(books, CHOSEN_A)
++
++    books.refused(books.choose(u1, ONE, "N"), NOT_OFFERED)
++
++
++def test_c198_a_on_an_unverified_chosen_match_is_refused(books: Books) -> None:
++    _e4(books)
++    u1 = _unverified(books, CHOSEN_A)
++
++    books.refused(books.mark(u1, ONE, "a"), "reapproved only as it stands")
++
++
++def test_c179_m_on_the_search_match_reapproves_it_as_chosen(books: Books) -> None:
++    _e4(books)
++    u1 = _unverified(books, SEARCH_M)
++
++    books.accepted(books.choose(u1, THREE, "T"))
++
++    _reapproved(books, SEARCH_M, u1, "T", "chosen")
++
++
++def test_c179_a_reapproves_the_confirmed_search_match(books: Books) -> None:
++    _e4(books)
++    u1 = _unverified(books, SEARCH_M)
++
++    books.accepted(books.mark(u1, THREE, "a"))
++
++    _reapproved(books, SEARCH_M, u1, "T", "search")
++
++
++def test_c179_a_reapproval_needs_the_matched_entry(books: Books) -> None:
++    _e4(books)
++    u1 = _unverified(books, SEARCH_M)
++    books.edit(4, "T edited", f"{M}  -10.00 EUR", f"{FOOD}  10.00 EUR")
++
++    books.refused(books.mark(u1, THREE, "a"), "the matched entry")
++
++
++def test_c179_a_stale_confirm_is_not_the_match_the_row_holds(books: Books) -> None:
++    _e4(books)
++    u1 = _unverified(books, SEARCH_M)
++    w1 = _unverified(books, SEARCH_M)
++    books.accepted(books.choose(u1, THREE, "T"))
++
++    books.refused(books.mark(w1, THREE, "a"), "reapproved only as it stands")
++
++
++# --- marks the offer or the record does not allow -------------------------------------------
++
++
++def _booked(world: World) -> str:
++    """Book a trade's settlement by hand; the entry's content hash."""
++    ledger = world.root / "ledger.beancount"
++    entry = f'2026-07-14 * "Zeta Markt"\n  {CHECKING}  -42.90 EUR\n  {CLEARING}  42.90 EUR\n'
++    ledger.write_text(ledger.read_text(encoding="utf-8") + entry, encoding="utf-8")
++    reader = importlib.import_module("autobook.book.reader")
++    identity = importlib.import_module("autobook.book.identity")
++    entries, errors, _ = reader.load(ledger)
++    assert not errors
++    (found,) = [e for e in entries if getattr(e, "narration", None) == "Zeta Markt"]
++    return str(identity.content_hash(found))
++
++
++def _trade_match(world: World) -> tuple[str, str, Any, Any]:
++    """A trade line with its automatic match: the file, the proposal's ID, the candidate
++    line and the row as the renderer is handed it."""
++    world.sql(
++        "INSERT INTO clearing_accounts (account, source_account, currency, state)"
++        " VALUES (?, ?, 'EUR', 'active')",
++        CLEARING,
++        CHECKING,
++    )
++    entry = _booked(world)
++    proposal = world.stage(proposed_account=CLEARING)
++    world.update(proposal, matched_entry=entry, match_source="search")
++    line = _candidate("dd", entries=(_rf().Entry(entry, entry),))
++    row = _typed_row(
++        proposal,
++        trade_match=True,
++        destination=CLEARING,
++        match=_rf().Match(entry, "search"),
++        candidates=(line,),
++        screens=(_screen(line),),
++    )
++    return world.record(row), proposal, line, row
++
++
++def _held(world: World, proposal: str) -> tuple[str, str]:
++    row = world.row(proposal)
++    return row["status"], row["match_source"]
++
++
++def test_c132_an_m_on_the_confirmed_entry_makes_it_chosen(world: World) -> None:
++    text, proposal, line, _ = _trade_match(world)
++    row_id = _id(text, proposal)
++    assert world.decide(_edit(text, row_id, status="a")) == (0, "")
++    assert _held(world, proposal) == ("approved", "search")
++    chosen = _edit(_edit(text, row_id, status="?"), _line_id(row_id, line), status="m")
++
++    assert world.decide(chosen) == (0, "")
++
++    assert _held(world, proposal) == ("approved", "chosen")
++    (review,) = world.sql("SELECT baselines FROM reviews")
++    assert json.loads(review["baselines"])[proposal]["approved"]["decision"] == "match"
++
++
++def test_c168_a_create_over_a_match_confirmed_after_the_review_is_refused(
++    world: World,
++) -> None:
++    """The later review marks `m` for the `chosen` match; the row is matched by `search`
++    again by the time it is saved."""
++    text, proposal, line, row = _trade_match(world)
++    confirm = _edit(text, _id(text, proposal), status="a")
++    assert world.decide(confirm) == (0, "")
++    world.update(proposal, match_source="chosen")
++    held = row.match.entry
++    later = world.record(
++        dataclasses.replace(row, status="approved", match=_rf().Match(held, "chosen"))
++    )
++    assert world.decide(confirm) == (0, "")
++    assert _held(world, proposal) == ("approved", "search")
++    row_id = _id(later, proposal)
++    cleared = _edit(later, _line_id(row_id, line), status="-")
++
++    assert UNSHOWN in world.refused(_edit(cleared, row_id, status="a"))
++
++
++def _trade_row(world: World) -> tuple[str, str, str, str]:
++    """A trade line's automatic match P beside an evidence line Z, both in the settlement
++    evidence: the file, and the IDs of the row, P's line and Z's."""
++    world.sql(
++        "INSERT INTO clearing_accounts (account, source_account, currency, state)"
++        " VALUES (?, ?, 'EUR', 'active')",
++        CLEARING,
++        CHECKING,
++    )
++    proposal = world.stage(proposed_account=CLEARING)
++    p, z = _candidate("dd"), _candidate("ee", kind="e", amount=-150)
++    text = world.record(
++        _typed_row(
++            proposal,
++            trade_match=True,
++            destination=CLEARING,
++            match=_rf().Match(p.entries[0].identity, "search"),
++            candidates=(p, z),
++            screens=(_screen(p), _screen(p, z, name="settlement")),
++        )
++    )
++    row_id = _id(text, proposal)
++    return text, row_id, _line_id(row_id, p), _line_id(row_id, z)
++
++
++def test_c8_s_with_u_on_the_proposed_match_is_refused(world: World) -> None:
++    text, row_id, p, _ = _trade_row(world)
++
++    err = world.refused(_edit(_edit(text, row_id, status="s"), p, status="u"))
++
++    assert "`u` is not offered on this line" in err
++
++
++def test_c67_a_create_over_a_trade_match_takes_one_u(world: World) -> None:
++    text, row_id, p, z = _trade_row(world)
++    saved = _edit(_edit(_edit(text, row_id, status="a"), p, status="u"), z, status="u")
++
++    assert A_WITH_U in world.refused(saved)
++
++
++def test_c68_u_on_another_entry_alone_does_not_go_with_a(world: World) -> None:
++    text, row_id, _, z = _trade_row(world)
++
++    assert A_WITH_U in world.refused(_edit(_edit(text, row_id, status="a"), z, status="u"))
++
++
++def test_c111_a_goes_with_no_judgement(world: World) -> None:
++    proposal = world.stage(proposed_account=FOOD)
++    z = _candidate("ee", kind="e", amount=-150, unrelated=True)
++    text = world.record(
++        _typed_row(
++            proposal,
++            destination=FOOD,
++            deferring_evidence=True,
++            candidates=(z,),
++            screens=(_screen(z, name="settlement"),),
++        )
++    )
++    row_id = _id(text, proposal)
++    assert re.search(rf"(?m)^{re.escape(_line_id(row_id, z))} +u ", text)
++
++    assert A_WITH_U in world.refused(_edit(text, row_id, status="a"))
++
++
++def _no_create(world: World, *, multi: bool) -> tuple[str, str]:
++    """A no-create row with one candidate: the file and the row's ID."""
++    proposal = world.stage(proposed_account=FOOD)
++    line = _candidate("aa")
++    text = world.record(
++        _typed_row(
++            proposal,
++            destination=FOOD,
++            out_of_scope=True,
++            multi_currency=multi,
++            candidates=(line,),
++            screens=(_screen(line),),
++        )
++    )
++    return text, _id(text, proposal)
++
++
++def test_c51_a_typed_account_opens_no_create_on_a_rule_excluded_row(world: World) -> None:
++    text, row_id = _no_create(world, multi=False)
++
++    saved = _edit(text, row_id, status="a", account="Expenses:Fun")
++
++    assert NOT_OFFERED_STATUS in world.refused(saved)
++
++
++def test_c52_a_typed_account_opens_no_create_on_a_multi_currency_row(world: World) -> None:
++    text, row_id = _no_create(world, multi=True)
++
++    saved = _edit(text, row_id, status="a", account="Expenses:Fun")
++
++    assert NOT_OFFERED_STATUS in world.refused(saved)
++
++
++def test_c60_the_offer_is_the_records_not_the_comments(world: World) -> None:
++    text, row_id = _no_create(world, multi=False)
++    bare = "\n".join(line for line in text.split("\n") if not line.startswith("#   "))
++    assert bare != text
++
++    assert NOT_OFFERED_STATUS in world.refused(_edit(bare, row_id, status="s"))
++
++
++def _screened(world: World, count: int) -> str:
++    """A row with one candidate whose record's transfer screen holds it ``count`` times,
++    set in the record by hand: the file, its row marked `a`."""
++    proposal = world.stage(proposed_account=FOOD)
++    line = _candidate("aa")
++    text = world.record(
++        _typed_row(
++            proposal,
++            destination=FOOD,
++            candidates=(line,),
++            screens=(_screen(line, name="transfer"),),
++        )
++    )
++    (review,) = world.sql("SELECT review_id, baselines FROM reviews")
++    baselines = json.loads(review["baselines"])
++    ((held,),) = [searched["entries"] for searched in baselines[proposal]["shown"]["transfer"]]
++    held["count"] = count
++    world.sql(
++        "UPDATE reviews SET baselines = ? WHERE review_id = ?",
++        json.dumps(baselines),
++        review["review_id"],
++    )
++    return _edit(text, _id(text, proposal), status="a")
++
++
++def test_c85_an_entry_the_record_holds_and_no_line_shows_is_not_approved(
++    world: World,
++) -> None:
++    saved = _screened(world, 1)
++    (review,) = world.sql("SELECT review_id, baselines FROM reviews")
++    baselines = json.loads(review["baselines"])
++    (record,) = baselines.values()
++    record["lines"] = []
++    world.sql(
++        "UPDATE reviews SET baselines = ? WHERE review_id = ?",
++        json.dumps(baselines),
++        review["review_id"],
++    )
++    without = "\n".join(line for line in saved.split("\n") if "." not in line.split(" ", 1)[0])
++
++    assert NOT_SHOWN in world.refused(without)
++
++
++def test_c92_an_occurrence_no_line_shows_is_not_approved(world: World) -> None:
++    assert NOT_SHOWN in world.refused(_screened(world, 2))
++
++
++def test_c93_the_occurrence_the_line_shows_is_approved(world: World) -> None:
++    saved = _screened(world, 1)
++
++    assert world.decide(saved) == (0, "")
++
++    (row,) = world.sql("SELECT status, approved_account FROM proposals")
++    assert (row["status"], row["approved_account"]) == ("approved", FOOD)
++    (review,) = world.sql("SELECT baselines FROM reviews")
++    (record,) = json.loads(review["baselines"]).values()
++    assert record["approved"] == CREATE
++
++
++# --- splits ---------------------------------------------------------------------------------
++
++
++@pytest.mark.parametrize(
++    "change",
++    [
++        "2026-06-30 close {account}\n",
++        None,
++    ],
++    ids=["closed", "another currency"],
++)
++def test_c351_a_part_the_ledger_cannot_book_refuses_the_file(
++    world: World, change: str | None
++) -> None:
++    proposal = world.stage(proposed_account=FOOD)
++    text = world.review()
++    row_id = _id(text, proposal)
++    saved = _written(text, row_id, "30,00 EUR  Expenses:Food", f"12,90 EUR  {HOUSEHOLD}")
++    ledger = world.root / "ledger.beancount"
++    before = ledger.read_text(encoding="utf-8")
++    if change is None:
++        opening = f"open {HOUSEHOLD}\n"
++        assert opening in before
++        ledger.write_text(before.replace(opening, f"open {HOUSEHOLD} USD\n"), "utf-8")
++    else:
++        ledger.write_text(before + change.format(account=HOUSEHOLD), "utf-8")
++
++    err = world.refused(saved)
++
++    assert f"review file line {_number(saved, row_id)}: " in err
++
++
++def _single_part(world: World) -> tuple[str, str, str]:
++    """A row a rule proposes with a split of one part: the renderer's file, the row's
++    proposal ID and row ID."""
++    proposal = _stage_split(world)
++    part = [{"account": LIABILITY.split(":"), "amount_cents": 8900}]
++    world.update(proposal, proposed_splits=json.dumps(part))
++    rf = _rf()
++    text = world.record(
++        _typed_row(
++            proposal,
++            amount=-8900,
++            date=datetime.date(2026, 7, 14),
++            method="rule",
++            gates=rf.Gates(batch=True, fx_leg=True, auto=True, unambiguous=True, unqueued=True),
++            splits=(rf.Posting(LIABILITY, 8900, "EUR"),),
++        )
++    )
++    row_id = _id(text, proposal)
++    assert re.search(rf"(?m)^{row_id} +a ", text)
++    return text, proposal, row_id
++
++
++@pytest.mark.parametrize("account", [None, HOUSEHOLD], ids=["as written", "typed over"])
++def test_c339_a_proposed_split_of_one_part_is_accepted(
++    world: World, account: str | None
++) -> None:
++    text, proposal, row_id = _single_part(world)
++    if account is not None:
++        text = _edit(text, f"{row_id}.1", account=account)
++
++    assert world.decide(text) == (0, "")
++
++    stored = json.loads(world.row(proposal)["approved_splits"])
++    assert [part["account"] for part in stored] == [(account or LIABILITY).split(":")]
++
++
++def test_c339_changed_amounts_make_it_the_users_split_of_two_parts_or_more(
++    world: World,
++) -> None:
++    text, proposal, row_id = _single_part(world)
++
++    err = world.refused(_edit(text, f"{row_id}.1", amount="89,01"))
++    assert f"review file line {_number(text, row_id)}: " in err
++
++    two = _edit(text, f"{row_id}.1", amount="30,00")
++    two = two.rstrip("\n") + f"\n{row_id}.2  >  59,00  EUR  {HOUSEHOLD}\n"
++    assert _parse(world, two)[proposal].kind == "create"
++    assert world.decide(two) == (0, "")
++    stored = json.loads(world.row(proposal)["approved_splits"])
++    assert [part["amount_cents"] for part in stored] == [3000, 5900]
++
++
++def _two_destinations(books: Books) -> tuple[str, str]:
++    """PARTS ONE splits into B and DEPOSIT, and one entry from elsewhere moves both: the
++    file, its row marked `a`, and the ID of the entry's line."""
++    books.write("arrived", f"{B}  6.00 EUR", f"{DEPOSIT}  3.00 EUR", f"{INCOME}  -9.00 EUR")
++    text = _review_of_parts(books, (B, 600), (DEPOSIT, 300))
++    line_id = books.line(text, "PARTS ONE", "arrived")
++    return books.mark(text, "PARTS ONE", "a"), line_id
++
++
++def test_c90_a_create_is_bound_to_an_entry_two_destination_searches_found(
++    books: Books,
++) -> None:
++    saved, _ = _two_destinations(books)
++
++    books.accepted(saved)
++
++    entry = books.content_hash("arrived")
++    assert books.approvals("PARTS ONE") == {saved.split()[2]: CREATE}
++    exact = _shown(books.baseline(saved, "PARTS ONE"), "exact")
++    assert exact == {A: [], B: [entry], DEPOSIT: [entry]}
++
++
++def test_c90_the_amount_of_that_line_is_read_only(books: Books) -> None:
++    saved, line_id = _two_destinations(books)
++    altered, found = re.subn(
++        rf"(?m)^({re.escape(line_id)} .*?) 6,00 EUR", r"\1 3,00 EUR", saved
++    )
++    assert found == 1
++
++    books.refused(altered, "the amount or currency differs from the review")
++
++
++def test_c96_exchanged_accounts_of_a_split_are_not_approved(books: Books) -> None:
++    saved, _ = _two_destinations(books)
++    exchanged = books.type_part(saved, "PARTS ONE", 1, DEPOSIT)
++    exchanged = books.type_part(exchanged, "PARTS ONE", 2, B)
++
++    assert KEPT in books.accepted(exchanged)
++
++    assert books.state("PARTS ONE") == ("pending", None, None, None)
++    assert books.approvals("PARTS ONE") == {}
++
++
++# --- multi-currency and possible FX legs ----------------------------------------------------
++
++
++def test_c53_a_multi_currency_row_without_a_candidate_is_created(books: Books) -> None:
++    books.spent(ONE, source=M)
++    books.set(ONE, proposed_account=FOOD)
++    text = books.review()
++
++    books.accepted(books.mark(text, ONE, "a"))
++
++    assert books.state(ONE) == ("approved", None, None, FOOD)
++    assert books.approvals(ONE) == {text.split()[2]: CREATE}
++    assert _shown(books.baseline(text, ONE), "exact") == {M: []}
++
++
++def _conversion_beside_two(books: Books) -> str:
++    """Two entries in one currency and one in two fit SHOP ONE, a line of A: the offer is
++    `fx_confirmation`."""
++    books.paid("first")
++    books.paid("second")
++    books.write("two currencies", f"{A}  -10.00 EUR @@ 9.00 GBP", f"{M}  9.00 GBP")
++    books.spent(ONE)
++    books.set(ONE, proposed_account=FOOD)
++    text = books.review()
++    assert books.baseline(text, ONE)["offer"] == "fx_confirmation"
++    return text
++
++
++def test_c104_fx_confirmation_takes_no_m_on_a_plain_line(books: Books) -> None:
++    text = _conversion_beside_two(books)
++
++    books.refused(books.choose(text, ONE, "first"), NOT_OFFERED)
++
++
++def test_c106_a_create_under_fx_confirmation_is_bound_to_every_candidate(
++    books: Books,
++) -> None:
++    text = _conversion_beside_two(books)
++
++    books.accepted(books.mark(text, ONE, "a"))
++
++    assert books.state(ONE) == ("approved", None, None, FOOD)
++    assert books.approvals(ONE) == {text.split()[2]: CREATE}
++    entries = ("first", "second", "two currencies")
++    exact = _shown(books.baseline(text, ONE), "exact")
++    assert exact == {A: sorted(books.content_hash(n) for n in entries)}
++
++
++def test_c107_a_possible_fx_leg_with_a_candidate_cannot_be_created(books: Books) -> None:
++    books.rules(rule("shop", "SHOP", M) + "auto = false\n")
++    books.spent(ONE)
++    books.paid("by hand")
++    text = books.review()
++    assert books.baseline(text, ONE)["offer"] == "full"
++
++    books.refused(books.mark(text, ONE, "a"), EXCLUDED)
++
++
++def test_c235_no_create_once_the_matched_entry_left_the_window(books: Books) -> None:
++    """The ID still resolves, so the match is not lost: G3 refuses the create."""
++    _offered(books, account=FOOD)
++    postings = (f"{A}  -10.00 EUR", f"{FOOD}  10.00 EUR")
++    books.entries[0] = _entry("by hand", postings, _autobook_id("A"), "2026-03-06")
++    books.write_ledger()
++    text = books.review()
++    assert books.under(text, ONE) == {}
++
++    books.refused(books.mark(text, ONE, "a"), UNSHOWN)

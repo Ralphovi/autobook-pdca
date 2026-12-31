@@ -1,0 +1,24 @@
+# Adversarial review: apply-in / apply-out specification (iteration 9)
+
+**Result: attempted to refute the four carry-forward fixes, the conformance examples and the gate evidence; could not.** There is no NEEDS-HUMAN finding. Three small defects in the text are listed below. None changes what a writer built from this document does, so none is worth another build round on its own. They can be corrected at sign-off.
+
+## Minor findings
+
+- `docs/design/specs/apply-in/v1.md:4265-4267`: **the stated consequence contradicts the document's own rule.** The text says that if `autobook resolve` had looked in the ledger, "it would have found none, and the row would book the payment a second time". By `:325-330`, a row with no record has `null` in both fields and may not get `[]`. The Checking line then waits, as the very next example shows (`:4269` on). The double booking follows only if `[]` is written, or if the entry as it now stands is taken for something else. Suggested wording: "Had it put `[]` there, the row would book the payment a second time."
+- `docs/design/specs/apply-in/v1.md:4170`: **the new C16 vector tests nothing new for the writer.** Its `apply-in` is identical, value for value, to the third C16 case at `:3960`. An implementation passes or fails both together. What the case is about, `resolve` copying from the journal and not from the ledger, cannot be seen in `apply-in`; only a test of `resolve` under #302 can show it. The example was asked for and is correct as an illustration. It should not be counted as test evidence for the capture rule at `:310-314`.
+- `docs/design/specs/apply-in/v1.md:675`, `:677`, `:679`: **`unrelated` is now in Reads of W68, W70 and W72, but by the definitions it cannot change their result.** Outstanding (`:918-919`), counterpart (`:920`) and unevidenced (`:932`) depend only on whether an *applied* line accounts for the entry. The paragraph at `:927-931` says a judgement does not change that. So the entry is harmless, but it does not fit "names every source of a check, and only these" (`:588`). The addition was requested at sign-off, and I do not suggest removing it.
+
+## What I checked
+
+- **Gate C4-ci (red).** The only failure in `gate-logs/C4-ci.log` is `docs/design/specs/README.md:22: broken link: apply-in/v1.md`. I copied the target's docs, sources, tests and tools into a scratch repository with the new file tracked: `docs_links.py` reports 0 broken links, `lint_docs.py` is OK, and `typos` on `docs/design/specs` passes. This supports the brief's statement that the red is false. I did not re-run the full `nox -s gate`; the frozen log shows its other sessions passing.
+- **Gate C4-verify (unverifiable).** The patch changes two files under `docs/` and ships no test, so there is no red→green proof to refute. The brief expects this.
+- **Patch and target agree.** The new file in `patch.diff` is identical to `docs/design/specs/apply-in/v1.md` in the target.
+- **Examples.** With a script of my own I checked every JSON block for: valid JSON; exactly the fields of its table; `null` only where allowed; and basic types. In each `apply-in` I also checked that: every `line_keys` entry has a line; rows, lines and claims agree; `postings` sum to zero; `postings` and `moved_accounts` are `null` together; and `rows` are in order. No errors. Enumerated string values were not checked by the script.
+- **Quotes and links.** All 81 quotations of 0005 that the script could pair with a section link occur in 0005. All in-page links resolve. The IDs W01 to W78 are all present, each once.
+- **Fix 1, evidence of a lost match** (`:300-330`, `:829-846`). It is captured from ledger 1 before the exchange, copied by `resolve`, and `null` is distinct from `[]`. I looked for another check that would read a `null` `postings`: W37 to W40 take only `pending` and `approved` objects of `other_rows`, so none does. In the `null` example the line of 8 July waits and the line of 28 July is outside every window, as stated.
+- **Fix 2, evidence of an `unverified` create** (`:305-309`, example from `:4685`). Both rules named there hold the Savings line of +198.00: the transfer screen on 10 July, and `moved_accounts`. The proposed postings would trigger neither.
+- **Fix 3, `unrelated`** (`:673-681`). W66 and W67 had it, and W68, W70 and W72 now do. W69 and W71 turn only on applied lines. W73 and W74 read the result of step 7. I found no missing input.
+- **Fix 4, C15** (`:3443` on). `from` is 2026-07-01 in both runs, and `:392-395` says the bookmark bounds the check. This agrees with 0005 §11.3, which sets `coverage_start` to the day after the bookmark only when a straddling statement is admitted. The balances add up: 1,500.00 - 25.00 - 42.90 = 1,432.10, and 1,432.10 - 12.00 - 20.00 = 1,400.10.
+- **Settled points.** I did not reopen open questions 13, 22 and 29, or the rule that every currency must be confirmed.
+
+<!-- pdca:leaf-complete -->

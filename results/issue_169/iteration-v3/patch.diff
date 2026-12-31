@@ -1,0 +1,90 @@
+diff --git a/docs/design/architecture/06-runtime-view.md b/docs/design/architecture/06-runtime-view.md
+index 0e3fc75..7a1d4fe 100644
+--- a/docs/design/architecture/06-runtime-view.md
++++ b/docs/design/architecture/06-runtime-view.md
+@@ -367,8 +367,11 @@ stays in staging only.
+ `autobook apply --from FILE` first opens and checks the review file (proposal
+ 0005 §12: a refusal there is exit 5 and touches nothing; the file is read
+ later, under the lock, and refused if it changed since), then takes the writer lock (step 0), recovers any
+-journal and checks the kept pre-images (see *Recovery*), and only then does what
+-`decide` does (6.1, step 5) and books the approved rows (§10.3). A run that
++journal and checks the kept pre-images (see *Recovery*), then parses the saved
++file strictly and makes the version gate and current-review checks (§10.3),
++reads the ledger (step 1), runs the FX-leg gate once more on that snapshot
++(§7), and only then records the decisions to staging (6.1, step 5) and goes on
++with steps 2 to 8, which book the approved rows. A run that
+ cannot take the lock, or refuses in recovery or the pre-image check, changes
+ nothing, staging included. A batch is booked
+ whole or not at all.
+@@ -383,6 +386,22 @@ whole or not at all.
+    the main file's, and every kept pre-image must still have its recorded hash
+    (a changed one is a displaced save). Otherwise: exit code 4, nothing
+    written.
++   After a good read the ledger package hands the commands the `coa` and
++   `existing` contracts (proposal 0005 §4.4), `existing` with every loaded
++   file's SHA-256; the ledger's text stays in the ledger package. They are
++   for the FX-leg gate, which runs on this step 1 snapshot before any
++   decision is recorded. Proposal 0005 §7 says what each result does. The whole
++   file is refused (exit code 5, nothing recorded) if the gate excludes a row in
++   which the user typed over a posting, or if an `a` stands on a row queued as
++   a "possible FX leg" with its account unchanged. Short of that, the gate holds
++   back single rows, and the rest of the batch goes on. A row is left out and
++   reported, until a new review shows it, if its gate result on the proposed
++   postings is not the one the review showed, whether the gate now excludes it
++   or only finds its destination currency unknown (for example, the `open`
++   directive of an unimported destination changed). A row is queued with the
++   edit kept if only the user's edit makes the destination currency unknown.
++   Then the decisions are recorded, and the writer gets the gate's per-leg
++   results in `apply-in` (§4.4) and goes on with step 2.
+ 2. **Filter.** Drop `create` rows whose proposal ID is already in the ledger.
+    Only a value in `autobook-id` that matches the proposal-ID pattern counts.
+    Drop `match_existing` rows that already have an `applied_entry` still
+diff --git a/docs/design/architecture/diagrams/booking-run-sequence.mermaid b/docs/design/architecture/diagrams/booking-run-sequence.mermaid
+index da7d2b6..8836d69 100644
+--- a/docs/design/architecture/diagrams/booking-run-sequence.mermaid
++++ b/docs/design/architecture/diagrams/booking-run-sequence.mermaid
+@@ -68,7 +68,7 @@ sequenceDiagram
+         else created rows
+             L->>L: 4 render the entries
+             L->>F: 5 compare all hashes<br/>and kept pre-images<br/>(a change is exit 4),<br/>write the journal and<br/>the temporary file,<br/>compare again, checked<br/>atomic exchange with<br/>the owned file
+-            L->>F: 6 read back, every created ID<br/>exactly once as approved,<br/>every matched entry<br/>still the only candidate
++            L->>F: 6 read back, every created ID<br/>exactly once as approved,<br/>every matched row's recorded<br/>identity on just one entry<br/>in the whole ledger, that entry<br/>still the only candidate<br/>(a chosen match instead: it still<br/>passes the match predicate,<br/>no other row of its source<br/>account claims it (in its<br/>currency, if that account has<br/>several), same review fingerprint<br/>as shown, other candidates<br/>may remain),<br/>trade-screen rows by the<br/>counts of 0005 §18.1
+         end
+         L->>L: 7 assert (no new load error,<br/>nothing else changed,<br/>balances moved by the postings<br/>written, each stated closing<br/>balance unless deferred,<br/>kept pre-images unchanged)
+         alt the owned file was saved after the exchange
+diff --git a/docs/design/architecture/diagrams/c4-container.mermaid b/docs/design/architecture/diagrams/c4-container.mermaid
+index 8f16fcd..f42ea6b 100644
+--- a/docs/design/architecture/diagrams/c4-container.mermaid
++++ b/docs/design/architecture/diagrams/c4-container.mermaid
+@@ -13,10 +13,12 @@ graph TB
+ 
+         subgraph pipeline["Pipeline — never imports beancount"]
+             norm["Normaliser<br/>(profile per source account)"]
+-            corr["Correlator<br/>(match_existing search before classification;<br/>transfer pairing incl. transfers_pending after the FX-leg gate;<br/>payment providers per mode)"]
++            corr["Correlator: match_existing search<br/>(in the source account,<br/>provisional until the FX-leg gate;<br/>payment providers per mode)"]
+             docs["Bill matcher<br/>(exact amount, confirmed correspondent, batch-wide)"]
+             cls["Classifier<br/>rules → kNN → LLM (one precedence table)"]
+             adapter["Model adapter<br/>(redaction boundary, account indices,<br/>local by default)"]
++            fxgate["FX-leg gate<br/>(checks the proposed postings and a matched entry's;<br/>decides which rows may be paired)"]
++            pair["Correlator: transfer pairing<br/>(side choice and reservations,<br/>incl. transfers_pending)"]
+             disp["Disposition<br/>create · create_split · match_existing · out_of_scope · queue"]
+             gate["Batch gate<br/>(drift, version tuple)"]
+             review["Review file<br/>pre-marked a / ?, save = approval, strict parse"]
+@@ -38,7 +40,7 @@ graph TB
+ 
+     driver --> cli
+     cli --> ofx
+-    ofx --> adm --> norm --> corr --> docs --> cls --> disp --> gate --> staging
++    ofx --> adm --> norm --> corr --> docs --> cls --> fxgate --> pair --> disp --> gate --> staging
+     cls --> adapter
+     staging --> review
+     review --> staging
+@@ -49,6 +51,8 @@ graph TB
+     reader -->|"corpus"| cls
+     reader -->|"corpus"| trial
+     reader -->|"existing"| corr
++    reader -->|"coa, existing"| fxgate
++    reader -->|"existing"| pair
+     staging -->|"apply-in: approved rows"| writer
+     writer -->|"apply-out: proposal_id, entry, status;<br/>assertion results"| staging
+     writer -->|"read-back and assertions"| reader

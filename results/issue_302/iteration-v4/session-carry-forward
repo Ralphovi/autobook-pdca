@@ -1,0 +1,15 @@
+The slice is too big: four attempts, and each round finds new gaps in a 1564-line document. Split it at Plan. The brief names the natural cut: criteria 7 (automatic-recovery table) and 8 (`autobook resolve`), with their share of criterion 9, apart from criteria 1 to 6. Reuse the current draft (patch.diff); do not start over.
+
+Defects the next briefs must carry (line numbers of recovery/v1.md, attempt 4):
+1. R8 :856 - `resolve` fsyncs only the owned file and its directory. An edit in another ledger file that the decision depends on (RS13, duplicate deleted in hand.bean) can be lost in a power cut after the row is `applied`. Require durability for those too, with a test.
+2. R8 :876-890, RS24 - `resolve` must name every version it records, and say when one holds a save the ledger does not contain; also for `--dry-run` and undo. Assert it in RS24.
+3. R7.1 :807 - a `left_out` row queued for `the entry has an identical copy` stays `approved` with its match, claim and revision (apply-in R7); `match_changed` is missing too (apply-in R12). Refer to those rules and add both to the tests.
+4. R4/R6 :427, :556, :601 - a row's own uniquely resolved entry must not let another row's lost entry hold it (0005:3721-3725). Add a test across two source accounts.
+5. R7.1 :810, R8.2 :982 - an undo clears `applied_hash` together with `applied_entry` (apply-in R4). Check it in T12a-undo.
+6. :717, :1309 - M09, M11, M13 and M15 have a required fallback but no test.
+
+Open for the human to decide at Plan (NOT decided at sign-off; the suggestions are the sign-off assistant's):
+- Open question 6: how widely a lost match holds. The draft (wide) contradicts apply-in W23, so FP2, FP3 and the R6 Observable cannot pass. Suggested: keep wide, and mark those three pending until W23 is widened.
+- Open question 10: whether an undo that never reached the ledger still releases its matched rows (RS30), and whether an undo may end the hold of an unresolved match. Suggested: no to both; matched rows follow only where a created row was undone or the batch had none.
+
+Not a defect of the patch: C4-ci is red only because the harness does not index new files (pdca-harness#1119). At sign-off the full `nox -s gate` passed, all 8 sessions, in a scratch clone with the file indexed. Do not send the work back to Do for this.

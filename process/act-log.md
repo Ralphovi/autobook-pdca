@@ -485,3 +485,100 @@ other 48 were reviewed on 12-02, 12-06, 12-09, 12-14 and 12-21.
 - The `approval_policy` criterion is met (7 cycles, no codex no-verdict), and so is the
   #252–#273 triage criterion. Criteria from earlier reviews still stand for #575, #642,
   #692, #719, #761, #1093, #1094, #1095, #1119 and #1241.
+
+# Act review — 2026-12-26 — cycles considered: issue_36, issue_128, issue_129, issue_169, issue_196, issue_197, issue_206, issue_208, issue_211, issue_215, issue_224, issue_230, issue_231, issue_232, issue_237, issue_238, issue_279, issue_292, issue_293, issue_294, issue_297, issue_298, issue_299, issue_300, issue_301, issue_302, issue_303, issue_309, issue_317, issue_318, issue_319, issue_320, issue_321, issue_322, issue_341, issue_342, issue_343
+
+New since the 2026-12-22 review: the 37 cycles above. The index lists 92 frozen cycles; the
+other 55 were reviewed on 12-02, 12-06, 12-09, 12-14, 12-21 and 12-22. The session ran on
+2026-12-30. For issue_294 and every cycle after it in the index, only §7, §10 and the sizing
+were read in full; §6 was skimmed.
+
+## What the cycles' records exposed
+- **New spec files turned C4-ci red in every round of 4 cycles** (issue_300, 301, 302, 321;
+  24 of 24 gate results, each red in the first run and in the confirming one).
+  `docs_links.py` reads `git ls-files`, and the driver leaves a file the patch adds untracked
+  (upstream #1119, open, no milestone; first seen in issue_92). The red was among the findings
+  handed to auto-iterate, and each of the 4 used all 3 of its automatic rounds, although no
+  rebuild can clear it.
+- **§10 follow-ups went unfiled for the 7th review in a row** (#1095 open): 62 notes in 32
+  cycles. Checked against the newest stacked tree (`a271932`, PR #347), many were already
+  fixed by a later slice.
+- **One flake in 5 cycles** (issue_169, 196, 301 and 302, and issue_177 from the last review). A traceback of a local test
+  server on 127.0.0.1 lands in the standard error another test captures, in
+  `tests/test_review_file.py` or `test_review_file_privacy.py`. The source is the server in
+  `tests/test_paperless.py`: in its "timeout" cases the handler writes after the client has
+  gone. Reproduced 3 times out of 3 with a probe test.
+- **Problems already routed keep recurring, as expected while upstream is pending:**
+  - T5/C1 prior art (#575) and carried-forward §6 items (#642) are closed upstream for
+    0.61.0, which is not released. The instance is on v0.60.0.
+  - 12 cycles have no `notes.json` or `sources/` (#761), all of them split children.
+  - Briefs depended on work that was only `PLANNED` or had no bundle (issue_36, 197, 299,
+    317, 321, 322, 342) (#1093), and on rulings with no link (issue_230, 279, 342) (#1094).
+  - An expected exit 77 on a docs-only patch triggered an auto-iterate (issue_206); upstream
+    #691 covers it.
+- **T2's path list (#65)** is still open. It hid nothing this time: every cycle that changed
+  `src/autobook/**` also updated the threat model.
+- **Host:** a full `/tmp` broke one round each of issue_196 and issue_215 (#62 open). One
+  leaf was killed at the 6G cap (issue_343); seen once, no delta.
+
+## Process deltas
+- Gate (instance wrapper, so this repo): before it runs nox, `engine/nox.sh` marks the
+  untracked files of the driver's own worktree as intent-to-add, so `git ls-files` lists them.
+  It never does so in a human's checkout. Remove it once #1119 is fixed.
+  `engine/nox.sh:56-76`; tests in `engine/tests/test_nox_wrapper.py`. The new test fails on
+  the old script. On issue_301's base and patch the link check goes from 1 broken link to 0.
+  Status: agreed by the human, committed in beb69f3 and its follow-up on
+  `chore/seventh-act-review`, not merged.
+- No delta for the recurring signals already routed (#575, #642, #691, #761, #1093, #1094,
+  #1095). Asking again adds nothing.
+
+## Follow-ups routed (not process deltas — work handed to an owner)
+- Bugs and open points in Autobook, §10 follow-ups grouped by the issue they block (filed in
+  Ralphovi/autobook, human approved):
+  - (a) blocks #38 (writer), also #39 and #274: https://github.com/Ralphovi/autobook/issues/348
+  - (b) blocks #37, `apply-in` spec: https://github.com/Ralphovi/autobook/issues/349
+  - (c) blocks #344, code against the review-file spec:
+    https://github.com/Ralphovi/autobook/issues/350
+  - (d) blocks #344, the tests the case audit left over:
+    https://github.com/Ralphovi/autobook/issues/351
+  - (e) blocks #344, points to settle in the spec text:
+    https://github.com/Ralphovi/autobook/issues/352
+  - (f) blocks #127, an account typed over a trade line:
+    https://github.com/Ralphovi/autobook/issues/353
+  - (g) blocks #344, the previous split is not built:
+    https://github.com/Ralphovi/autobook/issues/354
+  - (h) blocks nothing: the first-statement check https://github.com/Ralphovi/autobook/issues/355,
+    the FX-leg gate https://github.com/Ralphovi/autobook/issues/356, the 4 MiB review file
+    https://github.com/Ralphovi/autobook/issues/357, the withdrawn orphan code
+    https://github.com/Ralphovi/autobook/issues/358, stale design docs
+    https://github.com/Ralphovi/autobook/issues/359
+  - #308 widened to the in-transit exception (issue_36):
+    https://github.com/Ralphovi/autobook/issues/308#issuecomment-8232408547
+- Not filed, with the reason:
+  - Already tracked: the date-window overflow (issue_36) is #316; linking the spec from #32
+    and #33 (issue_197) is in #197's scope.
+  - Fixed by a later slice, by reading the newest tree: the rest of the notes of issue_196,
+    206, 208, 211, 215, 224, 230, 292, 293, 297, 298, 301 and 341; the notes on #299 and #279
+    in issue_128; issue_319's hold, which #128's gate replaced.
+  - issue_238's Python 3.11 failure: Autobook's CI passes that leg (PR #307).
+  - Merge-order notes, for the human: close #302 once PRs #326 and #328 merge (issue_302);
+    merge PR #339 before #340 (issue_309) and #333 before #338 (issue_299).
+- Closed without action (human decision): the review-file design phase, open since 12-14.
+- Bug in Autobook, the flake above (filed, human approved):
+  https://github.com/Ralphovi/autobook/issues/360
+- Harness evidence (upstream, human approved): commented the four cycles and the workaround on
+  eduralph/pdca-harness#1119:
+  https://github.com/eduralph/pdca-harness/issues/1119#issuecomment-8232473337
+- Open Act item, owner Eduard: merge `chore/seventh-act-review` (the `engine/nox.sh` change,
+  this entry and the 37 bundles). Also carried: the codex reviewer still loads personal MCP servers (from 12-21), and
+  T2 (#65).
+
+## How effectiveness will be judged
+- After the `engine/nox.sh` change: in the next cycles whose patch adds a file under `docs/`,
+  C4-ci reports no broken link to that file, and no auto-iterate round names one.
+- The next Act review finds #348–#360 triaged. Any §10 follow-up still unfiled counts against
+  #1095.
+- After the 0.61.0 update: no T5/C1 prior-art item in §6 that only repeats the missing history.
+- The #285–#289 criterion is met: all five carry severity, area and priority labels. Criteria
+  from earlier reviews still stand for #575, #642, #692, #719, #761, #1093, #1094, #1095,
+  #1119 and #1241, and for T2 (#65).

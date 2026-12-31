@@ -1,0 +1,28 @@
+Review #317 so that `autobook propose` reuses a saved destination edit, rechecks it against the ledger, and lets the user approve it in the next review.
+
+| Item | Verdict | Basis |
+|------|---------|-------|
+| C1 Spec | NEEDS-HUMAN | Confirm the prior-art search in merged and closed or rejected work for the four affected implementation paths. The brief records that search and names #225 and #251, and the disposable target has one base commit and no remote for independent confirmation (`brief.md:65`). |
+| C2 Reproduction (red pre-fix) | PASS | With the production patch stashed, all 72 cases failed in their test bodies. The main CLI case reproduced the original expense destination returning in place of the typed savings account (`tests/test_propose_typed_over.py:276`, `gate-logs/C4-verify.log:32`). |
+| C3 Change | PASS | The scope fits the existing proposal, decision, and review flow. The correction goes through the staging transaction that already binds fresh proposals to their reviews (`src/autobook/cli.py:547`, `src/autobook/staging.py:1423`). |
+| C4 Verification (red→green) | PASS | The independent rerun went from 72 failed to 72 passed after restoring the patch. The frozen full gate passed 4,233 tests and the container collected 4,245 tests (`gate-logs/C4-verify.log:1944`, `gate-logs/C4-ci.log:138`, `gate-logs/C4-testenv-collect.log:41`). |
+| C5 Causal adequacy | NEEDS-HUMAN [impl] | Preserve the matching result for a split with offsetting postings and surface ledger candidates after a source is removed from configuration. Both omissions leave an already-booked movement open to another approval (`src/autobook/pipeline/disposition.py:366`, `src/autobook/pipeline/disposition.py:819`). |
+| T1 Structure | PASS | The CLI still binds proposal changes to the existing staging transaction, and the correction history feeds the existing index path (`src/autobook/cli.py:547`, `src/autobook/pipeline/decide.py:788`). |
+| T2 Shape | PASS | The threat model covers the changed staging and review behavior, including the duplicate-booking exposure and fixed-text queue reasons. The touch check independently found the tracked threat-model change alongside the affected paths (`.oss-scanner/threat_model.md:623`, `.oss-scanner/threat_model.md:630`, `gate-logs/T2-threat-model.log:10`). |
+| T3 Runtime | PASS | The CLI rerun confirmed stable repeat proposals after rule changes or removal and one reservation for a typed transfer with both statement lines present (`tests/test_propose_typed_over.py:319`, `tests/test_propose_typed_over.py:335`). |
+| T4 Contribution | N/A | The contribution artifacts are drafted after Check. The contribution audit runs again at publish (`gate-logs/T4-contribution.log:10`). |
+| T5 Judgment | NEEDS-HUMAN | Confirm that the settled exception to the single-match rule is acceptable until candidate display and apply-time rechecks land. An operator can approve a second booking beside an incompatible entry even when warned (`brief.md:114`, `brief.md:130`, `.oss-scanner/threat_model.md:633`). |
+| Validation — fitness-to-purpose | NEEDS-HUMAN | Confirm that the next-review workflow meets operator needs. The CLI rerun showed the saved account with `?`, refused the old review with exit 3, and approved the new one with the original correction count intact (`tests/test_propose_typed_over.py:276`). |
+
+## Implementation findings
+
+- **An offsetting split can miss the existing booking.** I kept a EUR 10 split with EUR +4 and −4 in Savings and +10 in Fun, then added the existing EUR 10 Checking-to-Fun booking and ran `propose`. The row queued with “does not move the typed account” instead of matching. The candidate side uses net movement, but the typed side includes every posting account, so Savings incorrectly becomes a requirement. Use nonzero net movements for the kept split too (`src/autobook/pipeline/disposition.py:360`, `docs/design/architecture/05-building-block-view.md:1705`).
+- **Removing a source can hide an existing booking from the next review.** I kept a Checking-to-Savings edit, removed Checking from configuration while leaving its EUR account open, and ran `propose` with a matching EUR transfer already in the ledger. The review only reported “the source account is not configured,” `match_held` was unset, and marking the unchanged destination `a` stored an approval. Adding a second same-amount expense entry in the window produced the same approval without the “ambiguous match” reason required in case 6. The fallback search sees the entries, but the queue reason reaches staging only for a candidate that misses the typed account. Preserve the existing-booking hold or warning for a compatible candidate and the ambiguity warning for several candidates, while leaving entries available to other rows (`src/autobook/pipeline/disposition.py:783`, `src/autobook/pipeline/disposition.py:814`, `src/autobook/pipeline/disposition.py:593`, `src/autobook/pipeline/review_parser.py:958`, `brief.md:27`).
+
+## Gate evidence
+
+The target contained the applied patch and matched the bundle after the stash was restored. The local host collected 4,248 tests. The container rerun was blocked by Docker socket permissions, so the Docker build and collection are grounded in the frozen log (`gate-logs/C4-testenv-collect.log:10`).
+
+Local `nox -s gate` passed formatting, lint, types, licences, spelling, and docs. Its test session passed 4,115 cases and hit 118 socket permission failures in Paperless tests. The frozen host ran those tests successfully as part of the 4,233 passes (`gate-logs/C4-ci.log:100`, `gate-logs/C4-ci.log:138`).
+
+<!-- pdca:leaf-complete -->

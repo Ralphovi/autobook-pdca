@@ -1,0 +1,22 @@
+fix: accept unchanged review files and refuse a double booking
+
+`decide` refused some files that `review-file` had written, although nothing in
+them was changed. A staged account named like a placeholder, such as `(split)`,
+is now shown as `(none)`, so the saved file is accepted. A row that would need
+more than 10,000 posting lines is now reported by `review-file` instead of being
+written to a file that `decide` cannot read.
+
+In a proposed split, changing amounts or adding a part no longer breaks the
+accounts that were left alone. An untouched part keeps its staged account even
+where the file cannot show the name exactly.
+
+An older review could still create a line beside an existing ledger entry that
+had meanwhile become a regular match for it, booking the payment twice.
+`decide` now refuses such an `a` and says how to go on.
+
+The review-file specification, the architecture chapter and the threat model
+state the same rules.
+
+Signed-off-by: Eduard R. <eduard@ralphovi.net>
+
+Fixes #342

@@ -1,0 +1,10 @@
+Re-brief as the "unmarked path only" (the brief's "cheaper cut"): `review-file` never pre-marks an `m` on an `unverified` row.
+
+Why rejected: the pre-mark keeps producing gaps. It ignores a correction hold and a changed trade recognition (0005:2340-2342), so an unchanged save reapproves an invalidated match. Its "never pre-marked" exclusions are not listed, so FX rows are ambiguous. A stale pre-marked file can replace a newer typed approval. It also needs "no settlement screen" to count as an empty evidence set, against resolution 1. It reaches few rows, and question 33 says dropping it loses nothing.
+
+Change next:
+- Drop the pre-mark, its conditions, its `#` comment (R12 list entry and wording row) and the cases and case parts that exist only for it (see build-notes.md, "Decisions to confirm", item 1). Restate resolution 1, (S), (C), (D) and E4's U2 to match; (D)'s required cases must still make sense without a pre-mark.
+- Keep the typed path: row line `?`, `-` on every candidate line, `held_match` naming the `chosen` line, a typed `m` there as the fresh reapproval, G2 accepting `unverified`, the R5 sentences, the shared-line rule and L4.
+- Fix L4 for a create's own entry whose `autobook-id` the user removed: the `applied_entry` branch cannot help (0005:2700-2701), and the hold must survive a removed ID (0005:1482-1486). State the outcome where the entry can no longer be identified, or refuse `u` there, and add a case.
+
+Already verified at sign-off on 3e067b0 plus this patch: (T), (K), (R) both runs, (P), (P2), (D) and (8) pass. No unmerged PR among the last 300 closed touches v1.md.

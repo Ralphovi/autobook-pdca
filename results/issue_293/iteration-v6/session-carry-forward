@@ -1,0 +1,13 @@
+Keep G3's exception, its three conditions and cases C230 to C239: the core rule was not refuted. Start from this attempt's patch.diff and change only the points below. Do not redesign the rest. The ID range C230 to C239 is used up, so put new outcomes into the existing cases.
+
+1. The comment of an offered match (R4, v1.md:1385-1402, and R12's example wordings) was fixed one case at a time and still recommends edits that are refused. State the general rule: the comment must never recommend an edit that `decide` refuses. Two instances to cover:
+   - Where the review pre-marks a `u` on the row (R5), both `a` and `m` are refused while it stands (review_parser.py, `_check_u` and `_check_m`). The comment says to clear that `u` first. Add the variant to C239.
+   - On a recognised trade line that shows `(none)`, the account is fixed and typing one over it exits 5 (v1.md:1906, C344). The comment says that the row cannot be created as shown, and how `m` confirms the entry; it does not say that `a` works once an account is given. Add it to an existing case.
+
+2. G3's "An older review" (v1.md:1121-1137) and question 57: limit "G3 refuses the `a`, and the confirm stays" to a match that is still `search`. Where the user confirmed the entry with `m`, the match is `chosen`, G3 does not reach the row, and the older review's `a` can book the line beside the entry. Name this in question 57 as a second known gap. Change no rule.
+
+3. Questions 57 and 58: say plainly that `propose` stores no account on a row it matches (disposition.py:399-407), so the row shows `(none)`, the user has to type an account, and the typed-over gap is the usual route today, not a corner case. It stays open here, for a follow-up before or with #299. Name that in the hand-over to #299 in build-notes.md.
+
+4. Complete the Cases column of the decide table: the `confirm` cell lacks C234, C236 and C238; the `applied` cell for another decision lacks C230.
+
+Docs only, with no executable test, is not a reason to rebuild: C4-verify exit 77 is expected, and #299 builds and tests the cases.

@@ -1,0 +1,12 @@
+{
+  "mode": "new-pr",
+  "branch": "enhancement/211-review-file-unverified-rendering-and-reapproval",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/306",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-24",
+  "id_pending": false,
+  "patch_digest": "a973bd3c3e5d25d693151a395a82b8f2d8f630390e27a6dcd6f78226c4ccc861",
+  "cut_from": "3e067b0cc4c08ea260b42c469692695289e97d26"
+}

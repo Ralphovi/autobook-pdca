@@ -1,0 +1,15 @@
+feat(propose): bring skipped lines back and match hand-booked ones
+
+A bank line marked `s` in a review never came back, so it could neither be
+booked through Autobook nor be matched to an entry you had written for it
+yourself.
+
+The next `propose` now makes every skipped line pending again and searches,
+classifies and pairs it like any other. If you booked it by hand meanwhile,
+that entry is proposed as its match where the usual matching rules allow.
+An account or split you typed over the line with the `s` comes back with it.
+
+Because a returned line has changed, `decide` refuses an older review file
+while it still holds that line. Rejected lines are not brought back.
+
+Fixes #279

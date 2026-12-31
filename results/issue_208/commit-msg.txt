@@ -1,0 +1,17 @@
+docs(0005): keep a held match at decide when a copy appears
+
+After the user has chosen a match, an identical copy of the ledger entry can
+appear. The next review shows both on one line, so the user cannot mark the
+match again. The review-file specification keeps the match in that case, but
+proposal 0005 did not know it and said that an unchanged re-review either
+withdraws the choice or is refused.
+
+Proposal 0005 now names the one exception, at decide only: a match held this
+way is kept when the row is saved as written or left out, as long as the
+ledger holds no more copies than the review showed, each unchanged. It stays
+in the apply batch and is queued while an identical copy exists. Apply, the
+read-back, recovery and autobook resolve still require exactly one entry.
+
+The threat model states the same exception.
+
+Fixes #208

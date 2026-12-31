@@ -1,0 +1,13 @@
+{
+  "mode": "stacked-pr",
+  "branch": "enhancement/343-review-file-case-audit",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/347",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-26",
+  "id_pending": false,
+  "patch_digest": "6d23dd6c8a6aaf1a395048bb79ccfb7fb4becf57e58adc5121feea6db50f57e3",
+  "cut_from": "381c998f367161752319fa1e6ae526ada5098823",
+  "stacks_on": []
+}

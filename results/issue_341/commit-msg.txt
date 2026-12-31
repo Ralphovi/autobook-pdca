@@ -1,0 +1,21 @@
+docs: settle the review-file rules open before v1 is stable
+
+A stable specification cannot be edited, so the review-file rules that were
+out of date or undecided have to be settled first.
+
+The specification now agrees with the recovery specification: where the entry
+an interrupted row wrote can no longer be found, `u` is refused only on lines
+that could show that entry, and such a row is shown as it was booked, even
+after it has been proposed again.
+
+The order of the checks `decide` makes is fixed, so a file with several faults
+has one exit code. The form of the document hint is left to a document that
+comes with D3. An account typed over a proposed match creates to that account
+instead of confirming the match and dropping what the user typed.
+
+Text calling built things missing is corrected, and the places where the code
+is still behind are recorded with the issue that builds them. No code changes.
+
+Signed-off-by: Eduard R. <eduard@ralphovi.net>
+
+Fixes #341

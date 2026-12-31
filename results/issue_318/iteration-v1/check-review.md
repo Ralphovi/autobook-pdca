@@ -1,0 +1,21 @@
+Review of the transfer screen’s bookmark handling and the exact-match search at both ends of the calendar.
+
+| Item | Verdict | Basis |
+|------|---------|-------|
+| C1 Spec | PASS | The merged screen rule identifies the searched account’s bookmark and the evidence required to trust it. The brief gives concrete cases for both calendar bounds. `docs/design/specs/apply-in/v1.md:699`, `brief.md:22` |
+| C2 Reproduction (red pre-fix) | PASS | With the production changes stashed and the regression tests retained, a reconciled transfer still queued and both calendar-edge searches raised `OverflowError`. `tests/test_transfer_screen.py:784`, `tests/test_match_existing.py:1291` |
+| C3 Change | PASS | The patch stays within the screen, calendar window, and supporting evidence contract. The screen remains a read-only decision over reader and staging facts. `src/autobook/pipeline/correlator.py:230`, `src/autobook/pipeline/correlator.py:551` |
+| C4 Verification (red→green) | PASS | I reproduced 34 failures with the production changes stashed and 380 passes after restoring them. The frozen logs show a green full suite and successful container collection. `gate-logs/C4-verify.log:17`, `gate-logs/C4-verify.log:1377`, `gate-logs/C4-ci.log:126`, `gate-logs/C4-testenv-collect.log:41` |
+| C5 Causal adequacy | NEEDS-HUMAN [impl] | Reject a screen occurrence whose date conflicts with the entry it identifies. The parser accepts that conflict, and an earlier date can suppress a transfer finding and allow a duplicate booking. `src/autobook/contracts.py:754`, `src/autobook/pipeline/correlator.py:661` |
+| T1 Structure | PASS | Ledger facts, staging status, and the decision to trust a bookmark belong to the reader, store, and correlator respectively. `src/autobook/book/reader.py:1328`, `src/autobook/staging.py:883`, `src/autobook/pipeline/correlator.py:271` |
+| T2 Shape | PASS | The version bump makes the new date and balance fields explicit, and the threat model records when the bookmark can suppress a finding and what happens when evidence is missing. `src/autobook/contracts.py:117`, `.oss-scanner/threat_model.md:427`, `gate-logs/T2-threat-model.log:10` |
+| T3 Runtime | PASS | The focused rerun covered a real Beancount load with padding, exact-cent evidence, both date bounds, destination-leg bookmarks, and hard holds. `tests/test_transfer_screen.py:885`, `tests/test_transfer_screen.py:903`, `tests/test_transfer_screen.py:945`, `tests/test_match_existing.py:1291` |
+| T4 Contribution | N/A | The contribution artifacts are drafted after Check. The gate runs the substantive audit at publish. `gate-logs/T4-contribution.log:10` |
+| T5 Judgment | NEEDS-HUMAN | Confirm prior art by affected file path before sign-off. The target has one snapshot and no remote, and the brief records a source inspection and an open-PR check, leaving merged and closed or rejected work unverified. `brief.md:43` |
+| Validation — fitness-to-purpose | NEEDS-HUMAN | Sign off on the evidence required to suppress a transfer finding. A balanced bookmark can still omit an in-transit posting, so trusting it affects the project’s rule that a transfer is booked once. `.oss-scanner/threat_model.md:432`, `brief.md:65` |
+
+I reproduced the contract issue using the synthetic ledger and real staging fixture. The reader gave the occurrence and its matching `ids` entry the date 2026-03-11, one day after the bookmark, and the screen returned `transfer amounts disagree`. Changing only `screen[0].occurrences[0].date` to 2026-03-10 kept it inside the requested window. The v4 parser accepted the document with the two conflicting dates, and the screen returned no queue reason. `src/autobook/contracts.py:1285`, `src/autobook/contracts.py:754`, `src/autobook/pipeline/correlator.py:661`
+
+The independent full `nox -s gate` run passed format, lint, types, licences, spelling, and docs. Its test session passed 3,452 cases and hit 118 socket permission failures in `tests/test_paperless.py`. Local collection found 3,585 tests with Fava installed. The sandbox denied access to Docker, and the frozen logs show 3,570 tests passing in the full gate and 3,582 tests collected in the container. `tests/test_paperless.py:116`, `tests/ledger/test_fava.py:30`, `gate-logs/C4-ci.log:126`, `gate-logs/C4-testenv-collect.log:41`
+
+<!-- pdca:leaf-complete -->

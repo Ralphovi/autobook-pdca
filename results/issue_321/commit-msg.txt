@@ -1,0 +1,20 @@
+docs(recovery): specify what an interrupted batch leaves behind
+
+If an apply or undo stops partway, the ledger and staging can disagree.
+Nothing said what must be kept for the next run, or which rows a crash or a
+later edit of the ledger may release. Without that, a release made in error
+could book a payment a second time. Proposal 0005 leaves these points to a
+recovery specification.
+
+Add it as a v1 draft. It defines the batch journal, the evidence kept on
+`unverified` rows, what a retry leaves out, which rows are decided together,
+what a reapproval replaces and what a hard hold covers once an entry is
+edited or lost, with conformance examples. Automatic recovery and
+`autobook resolve` are placeholders that #322 fills in.
+
+For `apply` and for recovery, the narrower hold of the apply-in
+specification governs until it is widened in #38.
+
+Documentation only; no code implements the document yet.
+
+Fixes #321

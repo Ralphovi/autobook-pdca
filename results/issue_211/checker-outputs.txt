@@ -1,0 +1,88 @@
+# BASE    = results/issue_211/base-v1.md (e10b9de308da19b93936d7641ace2159e67c1dda)
+# PATCHED = /home/eddie/development/autobook/autobook.pdca-wt-l0/docs/design/specs/review-file/v1.md (1a9a858c0cfebba0c2fa8aa75d3a2ab2a47fa267)
+
+## Precondition on BASE
+$ python3 -I results/issue_199/check-decision-table.py results/issue_211/base-v1.md
+76 rows, 3360 cells: 0 uncovered, 0 with more than one outcome
+exit=0
+
+$ python3 -I results/issue_203/check-pinned-cells.py --pins-from results/issue_205/brief.md results/issue_211/base-v1.md
+ok   `pin: Status=unverified; Match=none,search,chosen,rebound; Edited=yes; Decision=reject => record`  (32 cells, 0 wrong)
+ok   `pin: Status=unverified; Match=none,search,chosen,rebound; Offer=other; Edited=yes; Decision=create,confirm,match,skip,keep => exit 5`  (80 cells, 0 wrong)
+ok   `pin: Status=unverified; Match=none,search,chosen,rebound; Offer=other; Edited=no; Decision=skip,keep,omitted => no-op`  (48 cells, 0 wrong)
+ok   `pin: Status=unverified; Match=none,search,chosen,rebound; Edited=no; Decision=reject => record`  (32 cells, 0 wrong)
+ok   `pin: Status=unverified; Match=search,chosen,rebound; Orphaned=yes; Offer=other; Decision=confirm,match; Edited=no => exit 5`  (12 cells, 0 wrong)
+ok   `pin: Status=unverified; Match=search,chosen,rebound; Orphaned=no; Offer=other; Decision=confirm,match; Same=no; Edited=no => exit 5`  (6 cells, 0 wrong)
+ok   `pin: Status=unverified; Match=search,chosen,rebound; Orphaned=no; Offer=other; Decision=confirm,match; Same=yes; Edited=no => record`  (6 cells, 0 wrong)
+ok   `pin: Status=unverified; Match=none; Orphaned=no; Offer=other; Decision=match; Same=no; Edited=no => exit 5`  (1 cells, 0 wrong)
+ok   `pin: Status=unverified; Match=none; Orphaned=no; Offer=other; Decision=create; Same=yes; Edited=no => record`  (1 cells, 0 wrong)
+9 pins, 0 failing
+exit=0
+
+$ python3 -I results/issue_199/check-table-ownership.py --diff results/issue_211/base-v1.md results/issue_211/base-v1.md --own Status=unverified
+diff: 3360 cells, 560 owned (0 changed), 0 problems
+exit=0
+
+$ grep -c '#211' BASE
+3
+
+## Patched
+$ python3 -I results/issue_199/check-decision-table.py /home/eddie/development/autobook/autobook.pdca-wt-l0/docs/design/specs/review-file/v1.md
+76 rows, 3360 cells: 0 uncovered, 0 with more than one outcome
+exit=0
+
+$ python3 -I results/issue_203/check-pinned-cells.py --pins-from results/issue_205/brief.md /home/eddie/development/autobook/autobook.pdca-wt-l0/docs/design/specs/review-file/v1.md
+ok   `pin: Status=unverified; Match=none,search,chosen,rebound; Edited=yes; Decision=reject => record`  (32 cells, 0 wrong)
+ok   `pin: Status=unverified; Match=none,search,chosen,rebound; Offer=other; Edited=yes; Decision=create,confirm,match,skip,keep => exit 5`  (80 cells, 0 wrong)
+ok   `pin: Status=unverified; Match=none,search,chosen,rebound; Offer=other; Edited=no; Decision=skip,keep,omitted => no-op`  (48 cells, 0 wrong)
+ok   `pin: Status=unverified; Match=none,search,chosen,rebound; Edited=no; Decision=reject => record`  (32 cells, 0 wrong)
+ok   `pin: Status=unverified; Match=search,chosen,rebound; Orphaned=yes; Offer=other; Decision=confirm,match; Edited=no => exit 5`  (12 cells, 0 wrong)
+ok   `pin: Status=unverified; Match=search,chosen,rebound; Orphaned=no; Offer=other; Decision=confirm,match; Same=no; Edited=no => exit 5`  (6 cells, 0 wrong)
+ok   `pin: Status=unverified; Match=search,chosen,rebound; Orphaned=no; Offer=other; Decision=confirm,match; Same=yes; Edited=no => record`  (6 cells, 0 wrong)
+ok   `pin: Status=unverified; Match=none; Orphaned=no; Offer=other; Decision=match; Same=no; Edited=no => exit 5`  (1 cells, 0 wrong)
+ok   `pin: Status=unverified; Match=none; Orphaned=no; Offer=other; Decision=create; Same=yes; Edited=no => record`  (1 cells, 0 wrong)
+9 pins, 0 failing
+exit=0
+
+$ python3 -I results/issue_199/check-table-ownership.py --diff results/issue_211/base-v1.md /home/eddie/development/autobook/autobook.pdca-wt-l0/docs/design/specs/review-file/v1.md --own Status=unverified
+diff: 3360 cells, 560 owned (0 changed), 0 problems
+exit=0
+
+$ python3 -I results/issue_199/check-table-ownership.py --diff results/issue_211/base-v1.md /home/eddie/development/autobook/autobook.pdca-wt-l0/docs/design/specs/review-file/v1.md --own Status=pending
+diff: 3360 cells, 560 owned (0 changed), 0 problems
+exit=0
+
+$ python3 -I results/issue_198/check-0005-anchors.py /home/eddie/development/autobook/autobook.pdca-wt-l0/docs/design/specs/review-file/v1.md /home/eddie/development/autobook/autobook.pdca-wt-l0/docs/design/proposals/draft/0005-beancount-ledger.md
+14 fragments, 0 unresolved
+exit=0
+
+$ (P) grep -ciE '#199|i199|#204|i204|#205|i205|#211|i211|next revision|later revision|interim' BASE
+4
+
+$ (P) grep -ciE '#199|i199|#204|i204|#205|i205|#211|i211|next revision|later revision|interim' PATCHED
+0
+
+
+## Self-contained copies (iteration 3)
+# checkers/ holds byte-identical copies of the four harness scripts, in their issue_NNN layout, and
+# checkers/k-pins.md the nine (K) pins verbatim from results/issue_205/brief.md:33-41. Re-run (K) with:
+#   cd results/issue_211/checkers && python3 -I issue_203/check-pinned-cells.py --pins-from k-pins.md <v1.md>
+3faa8e0531ba634b079e2b3ce86caccd376af86ad8c196ec2a4a98248a83143b  issue_198/check-0005-anchors.py
+b47dccbe77ac05034df7179dcd25c54dd65a2434cc73abda82fa44f42a4644bf  issue_199/check-decision-table.py
+c0fa3fa12942981538bddef76492b0f86ab633a5e05ebf129c4650a9dcddd877  issue_199/check-table-ownership.py
+7b7c1789ed32750202738fc73f5f962336e5faef9a2d27f81affb4b4a1b3f2c6  issue_203/check-pinned-cells.py
+2d0e77485b7bb1d04022d68585df771a5bb792338dcae5ee28ae878ebb3078ca  k-pins.md
+sha256 of results/issue_205/brief.md: 9ea387f2682b1b2e3d1d4fc5936129771cea01f3bc03a8e9d2490055026f4146
+
+$ (K, bundled copy) on PATCHED
+ok   `pin: Status=unverified; Match=none,search,chosen,rebound; Edited=yes; Decision=reject => record`  (32 cells, 0 wrong)
+ok   `pin: Status=unverified; Match=none,search,chosen,rebound; Offer=other; Edited=yes; Decision=create,confirm,match,skip,keep => exit 5`  (80 cells, 0 wrong)
+ok   `pin: Status=unverified; Match=none,search,chosen,rebound; Offer=other; Edited=no; Decision=skip,keep,omitted => no-op`  (48 cells, 0 wrong)
+ok   `pin: Status=unverified; Match=none,search,chosen,rebound; Edited=no; Decision=reject => record`  (32 cells, 0 wrong)
+ok   `pin: Status=unverified; Match=search,chosen,rebound; Orphaned=yes; Offer=other; Decision=confirm,match; Edited=no => exit 5`  (12 cells, 0 wrong)
+ok   `pin: Status=unverified; Match=search,chosen,rebound; Orphaned=no; Offer=other; Decision=confirm,match; Same=no; Edited=no => exit 5`  (6 cells, 0 wrong)
+ok   `pin: Status=unverified; Match=search,chosen,rebound; Orphaned=no; Offer=other; Decision=confirm,match; Same=yes; Edited=no => record`  (6 cells, 0 wrong)
+ok   `pin: Status=unverified; Match=none; Orphaned=no; Offer=other; Decision=match; Same=no; Edited=no => exit 5`  (1 cells, 0 wrong)
+ok   `pin: Status=unverified; Match=none; Orphaned=no; Offer=other; Decision=create; Same=yes; Edited=no => record`  (1 cells, 0 wrong)
+9 pins, 0 failing
+exit=0

@@ -1,0 +1,23 @@
+Review #322’s completion of Recovery v1’s automatic recovery matrix and the `autobook resolve` command contract.
+
+| Item | Verdict | Basis |
+|------|---------|-------|
+| C1 Spec | NEEDS-HUMAN | Confirm prior art by the affected file path — the brief lists four archived attempts, and the target’s single synthetic commit only establishes the folded baseline. Sign-off still needs the merged-history and closed or rejected work check for `docs/design/specs/recovery/v1.md`. `brief.md:50` |
+| C2 Reproduction (red pre-fix) | PASS | Stashing the patch exposed only the R7 and R8 placeholders, with zero R7.1/R8.x subsections and no recovery matrix. This reproduced the specification gap on the folded #321 base. `docs/design/specs/recovery/v1.md:825`, `docs/design/specs/recovery/v1.md:1045` |
+| C3 Change | PASS | The patch applied cleanly to the supplied folded target, changes just the recovery spec, and preserves the R1–R6 rules while replacing forward references and adding recovery examples. `docs/design/specs/recovery/v1.md:38`, `docs/design/specs/recovery/v1.md:697` |
+| C4 Verification (red→green) | NEEDS-HUMAN | Decide whether specification evidence suffices for this slice — the structural red→green and local spelling and docs checks passed. The frozen full gate passed with 3,520 tests, but local package installation blocked a full rerun and the verifier exited 77 because the conformance cases are prose. `gate-logs/C4-ci.log:126`, `gate-logs/C4-ci.log:156`, `gate-logs/C4-verify.log:10` |
+| C5 Causal adequacy | NEEDS-HUMAN [impl] | Make the final durability check account for a same-byte replacement between `fsync` and the final comparison — a successful hash comparison can leave the staging decision relying on a replacement file and directory entry that were never synced. `docs/design/specs/recovery/v1.md:1092`, `docs/design/specs/recovery/v1.md:1117` |
+| T1 Structure | PASS | M00 is present and the matrix covers all 24 distinct owned-file, pre-image and journal combinations. R7.1 and R8.1–R8.6 give the writer separate places to resolve a matrix branch, interpret a command and handle interruption. `docs/design/specs/recovery/v1.md:876`, `docs/design/specs/recovery/v1.md:1473` |
+| T2 Shape | PASS | The changed-path check found no security-relevant implementation path, and the contract keeps financial values off both automatic recovery streams while requiring visible escapes for untrusted text. `gate-logs/T2-threat-model.log:10`, `docs/design/specs/recovery/v1.md:838`, `docs/design/specs/recovery/v1.md:1194` |
+| T3 Runtime | N/A | This slice specifies future behavior. The target CLI has no recovery command to exercise, and the test-environment gate found no dependency, test module or test-environment changes to collect. `src/autobook/cli.py:162`, `gate-logs/C4-testenv-collect.log:10` |
+| T4 Contribution | N/A | The PR description and commit message are drafted after Check. The contribution gate deferred its substantive audit to publish. `gate-logs/T4-contribution.log:10` |
+| T5 Judgment | NEEDS-HUMAN [impl] | Add a conformance case that replaces a live ledger file with identical bytes after the file and directory syncs — RS14 changes content or membership, and DT5–DT7b check sync order, so those cases can all pass with a final hash check that misses the replacement. `docs/design/specs/recovery/v1.md:1670`, `docs/design/specs/recovery/v1.md:1695` |
+| Validation — fitness-to-purpose | NEEDS-HUMAN | Approve the three v1 contract decisions before sign-off — which files and directories must be durable, what certainty the displayed version labels convey, and whether an undo preserves a match and its hold when no removal is verified or its entry was edited or lost. `docs/design/specs/recovery/v1.md:1845`, `docs/design/specs/recovery/v1.md:1878`, `docs/design/specs/recovery/v1.md:1786` |
+
+A synthetic file check reproduced the C5 and T5 condition. After syncing a file and its directory, I replaced the file with identical bytes. The final SHA-256 matched the snapshot while the inode differed from the one synced. This exercised the comparison condition. The recovery conformance cases remain prose.
+
+The local full gate reached all sessions. The sandbox could not install dependencies including Ruff, mypy, pytest and Hatchling. Both local docs and spelling sessions passed, and the frozen log records the full gate’s successful run.
+
+The archive and its comparison against the delivered text were unavailable in the review bundle. The prior-art check by path returned only the synthetic folded-base commit. The brief records four earlier drafts without evidence of a search of merged and closed or rejected work.
+
+<!-- pdca:leaf-complete -->

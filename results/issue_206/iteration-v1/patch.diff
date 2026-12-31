@@ -1,0 +1,45 @@
+diff --git a/docs/design/proposals/draft/0005-beancount-ledger.md b/docs/design/proposals/draft/0005-beancount-ledger.md
+index 84dd9e6..031ed90 100644
+--- a/docs/design/proposals/draft/0005-beancount-ledger.md
++++ b/docs/design/proposals/draft/0005-beancount-ledger.md
+@@ -1550,11 +1550,24 @@ and the first 12 hex digits of the entry's content hash
+ ```
+ 
+ This applies to a row the trade screens of §18.1 queued, to a row §7 offers
+-a candidate as its match because the candidate moves more than one currency
+-or the FX-leg gate holds the row back, and to a line of a multi-currency
+-source account (§7). `m` on exactly one candidate line is that row's match
+-decision, a **chosen match** (`match_source = chosen`). `decide`, under the
+-writer lock, runs the predicate again on the loaded ledger: the chosen entry
++a candidate as its match because the candidate moves more than one currency,
++the FX-leg gate would hold back the candidate's own postings, or the gate
++holds the row back, and to a line of a multi-currency source account (§7).
++`m` on exactly one candidate line is that row's match decision, a **chosen
++match** (`match_source = chosen`). Where §7 offers a candidate only because
++of the candidate itself — it moves more than one currency, or the gate would
++hold back its own postings, even where it moves a single currency — `m` is
++accepted on that candidate's line alone. The row's candidates that §7 does
++not offer this way keep the ordinary rules: a new choice by `m` on one of
++their lines aborts the parse (exit 5), like an `m` on any other row, while
++the same choice seen again stays a no-op or that row's approval (below), on
++whichever line it stands. A row the trade screens queued, a row the FX-leg
++gate holds back and a line of a multi-currency source account take `m` on
++any of their candidate lines, also where a candidate moves two currencies.
++Here the gate "holds the row back" by its verdict on the postings proposed
++for the row, not by its verdict on a candidate's (§7 runs it on both).
++`decide`, under the writer lock, runs the predicate again on the loaded
++ledger: the chosen entry
+ must still pass it, and its hash prefix must name exactly one candidate;
+ otherwise the parse aborts (exit 5) and nothing is recorded. On success
+ `matched_entry` becomes that entry's canonical identity, as for an ordinary
+@@ -3059,8 +3072,8 @@ never booked. The entry is read from the ledger, which leads: a statement
+ completed long ago still supplies it.
+ Status: `a` accept, `?` needs a decision, `s` skip, `x` reject (recorded as a
+ negative example), and `m` on a candidate line under a row the trade
+-screens queued, a §7 FX confirmation or any line of a multi-currency source
+-account (§7), which matches it
++screens queued, a §7 FX confirmation (only on the lines §8.2 names) or any
++line of a multi-currency source account (§7), which matches it
+ (§18.1; the review-file specification fixes the details); a row takes one
+ decision. Change an account by typing over it — except a recognised trade
+ line's clearing destination, which an edit aborts the parse for (§18.1). Rows that passed the

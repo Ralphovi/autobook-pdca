@@ -1,0 +1,23 @@
+docs(review-file): drop orphaned claims and rebinding from the spec
+
+The review-file spec still described orphaned claims, rebinding, orphan
+repair and the pause of matching in an account. Proposal 0005 no longer has
+any of these: the ledger leads, and a matched entry that the user edits sends
+its row back to pending for the next propose to search again. Anyone
+implementing from the spec would have built states that cannot occur.
+
+Remove the rules, record fields, rendering, examples, conformance cases and
+open questions that exist only for those states. The decide table keeps its
+columns, and the removed values are marked unreachable. No reachable row
+changes its kind of outcome. A saved review file about an edited match is now
+decided by those ordinary rows.
+
+Also say what re-review does when the user has copied a matched entry and
+changed the copy, leave the hold on a lone lost entry to the recovery
+specification, and record as open that a search match which becomes an FX
+offer makes "a" refuse the whole file.
+
+The split-line editing that proposal 0005 adds is not covered here, and the
+code still implements the removed states.
+
+Refs #215

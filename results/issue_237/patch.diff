@@ -1,0 +1,181 @@
+diff --git a/.oss-scanner/threat_model.md b/.oss-scanner/threat_model.md
+index 2dea1f2..11c7049 100644
+--- a/.oss-scanner/threat_model.md
++++ b/.oss-scanner/threat_model.md
+@@ -596,12 +596,15 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+   refused if its owner, mode, size, modification or change time differ or the path, not
+   followed, no longer names the same device and inode. Anything refused, including a file
+   whose check cannot be made (an `lstat`, open, ACL or type lookup that fails), exits 5
+-  with the reason, never parsed and never quoted. The one exception is a first `lstat`
+-  that fails with `ENOENT`, `ENOTDIR` or `ENAMETOOLONG`: that counts as no file handed
+-  back, and is exit 2. Tested in `tests/test_review_file_privacy.py`. The writer lock that
+-  §12 holds between the check and the read is not built (#38): until it is, nothing
+-  serialises the two steps against another `decide`. Where the driver keeps the file is
+-  the driver's duty (chapter 14 §14.5).
++  with the reason, never parsed and never quoted. For a type that is not accepted, the
++  reason names the accepted ones and says to save the file on one of them; it never shows
++  the type found, part of which whoever mounted a FUSE file system chose. The one
++  exception to exit 5 is a first `lstat` that fails with `ENOENT`, `ENOTDIR` or
++  `ENAMETOOLONG`: that counts as no file handed back, and is exit 2. Tested in
++  `tests/test_review_file_privacy.py`. The writer lock that §12 holds between the check
++  and the read is not built (#38): until it is, nothing serialises the two steps against
++  another `decide`. Where the driver keeps the file is the driver's duty (chapter 14
++  §14.5).
+ - **Ledger package** (`book/`; the only code that imports `beancount`): two parts.
+   - The **reader** (`book/reader`, built; `autobook export` in `cli.py`, built) loads
+     the ledger and never writes: it emits the chart of accounts, the corpus and
+diff --git a/docs/design/architecture/06-runtime-view.md b/docs/design/architecture/06-runtime-view.md
+index 0bc3519..0e3fc75 100644
+--- a/docs/design/architecture/06-runtime-view.md
++++ b/docs/design/architecture/06-runtime-view.md
+@@ -63,8 +63,12 @@ so that the shell keeps its umask:
+ one. For a file that exists already, run `chmod 600 FILE`; if others could write
+ to it, delete it and create it again. Keep the file in `$XDG_RUNTIME_DIR`. Where
+ that is unset, or on a file system `decide` refuses, first make a fresh directory
+-of the user's own with mode `0700`, on tmpfs, ext2/3/4, xfs or btrfs. This makes
+-one in `/dev/shm`, normally a tmpfs, and enters it:
++of the user's own with mode `0700`, on tmpfs, ext2/3/4, xfs or btrfs. That list
++is closed on purpose: saving the file is the approval, so a type is accepted only
++once it is established that the mode and the ACL describe its permissions. A type
++that is not on the list is refused, which does not mean that it is known to be
++unsafe. The command below makes such a directory in `/dev/shm`, normally a tmpfs,
++and enters it:
+ 
+ ```sh
+ DIR=$(mktemp -d /dev/shm/review.XXXXXX) && chmod 700 "$DIR" && cd "$DIR"
+diff --git a/src/autobook/pipeline/handback.py b/src/autobook/pipeline/handback.py
+index d87bbbd..fe481b5 100644
+--- a/src/autobook/pipeline/handback.py
++++ b/src/autobook/pipeline/handback.py
+@@ -201,7 +201,11 @@ def _checked(descriptor: int) -> os.stat_result:
+     if has_acl:
+         raise RefusedError("it has an access control list (ACL)")
+     if filesystem_type(descriptor) not in _ACCEPTED_TYPES:
+-        raise RefusedError("its file system is not tmpfs, ext2, ext3, ext4, xfs or btrfs")
++        # Without the type that was found: whoever mounted a FUSE file system chose its name.
++        raise RefusedError(
++            "its file system is not tmpfs, ext2, ext3, ext4, xfs or btrfs; save it on one "
++            "of them, for example under $XDG_RUNTIME_DIR if that is on one of them"
++        )
+     return info
+ 
+ 
+diff --git a/tests/test_review_file_privacy.py b/tests/test_review_file_privacy.py
+index 39dd1be..754f392 100644
+--- a/tests/test_review_file_privacy.py
++++ b/tests/test_review_file_privacy.py
+@@ -36,7 +36,18 @@ NO_ID = 0xFFFFFFFF
+ 
+ # File-system types, as /proc/self/mountinfo names them.
+ ACCEPTED_TYPES = ["tmpfs", "ext2", "ext3", "ext4", "xfs", "btrfs"]
+-REFUSED_TYPES = ["nfs4", "cifs", "overlay", "fuse.sshfs", "fuseblk", "zfs", "ramfs"]
++REFUSED_TYPES = [
++    "nfs4",
++    "cifs",
++    "overlay",
++    "fuse.sshfs",
++    "fuseblk",
++    "zfs",
++    "ramfs",
++    "f2fs",
++    "bcachefs",
++    "ecryptfs",
++]
+ 
+ 
+ descriptor_1_restored = base.descriptor_1_restored
+@@ -338,12 +349,57 @@ def test_anything_but_a_regular_file_is_refused_unopened(
+     assert handed.path not in opened, "it was opened"
+ 
+ 
++# What only the refusal for a file system without ACLs says.
++NO_ACLS = "does not report ACLs"
++
++
++def _assert_says_where_to_save(err: str) -> None:
++    assert "refused: its file system is not " in err  # the reason starts with it
++    assert not [accepted for accepted in ACCEPTED_TYPES if accepted not in err], err
++    assert "save it on one of them" in err
++    # Only an example, and only under the condition: it may be on a refused type too.
++    assert "for example under $XDG_RUNTIME_DIR if that is on one of them" in err
++    assert NO_ACLS not in err
++
++
++def _refused_by_rules_accept(handed: Handed) -> str:
++    """Hand the file to ``rules accept``, which must refuse it as a candidate file and
++    record nothing; what it wrote to standard error."""
++    cli = importlib.import_module("autobook.cli")
++    root = handed.world.root
++    rules = root / "rules.yaml"  # neither is made or read
++    coa = root / "coa.json"
++    before = handed.world.digest()
++    argv = ["rules", "accept", "--from", str(handed.path), "--coa", str(coa)]
++
++    code = cli.main([*argv, "--rules", str(rules)])
++
++    out, err = handed.world.capsys.readouterr()
++    assert (code, out, handed.world.digest()) == (5, "", before), err
++    assert "the candidate file is refused: " in err
++    assert "nothing was recorded" in err
++    assert "review file" not in err
++    assert not rules.exists()
++    return err
++
++
+ @pytest.mark.parametrize("found", REFUSED_TYPES)
+-def test_a_file_on_another_file_system_type_is_refused(
++def test_a_file_on_another_file_system_type_is_refused_saying_where_to_save(
+     handed: Handed, monkeypatch: pytest.MonkeyPatch, found: str
+ ) -> None:
+     _inject(monkeypatch, "filesystem_type", lambda descriptor: found)
+-    handed.refused("its file system is not")
++    err = handed.refused("its file system is not")
++    _assert_says_where_to_save(err)
++    assert found not in err  # whoever mounted a FUSE file system chose its name
++
++
++def test_rules_accept_says_where_to_save_on_another_file_system_type(
++    handed: Handed, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    _inject(monkeypatch, "filesystem_type", lambda descriptor: "zfs")
++    err = _refused_by_rules_accept(handed)
++    _assert_says_where_to_save(err)
++    assert "zfs" not in err
+ 
+ 
+ def test_a_file_whose_file_system_type_cannot_be_looked_up_is_refused(
+@@ -359,9 +415,6 @@ def test_a_file_whose_file_system_type_cannot_be_looked_up_is_refused(
+ # The two calls that read the ACL.
+ ACL_READS = ["listxattr", "getxattr"]
+ 
+-# What only the refusal for a file system without ACLs says.
+-NO_ACLS = "does not report ACLs"
+-
+ 
+ def _fail_the_acl_read(monkeypatch: pytest.MonkeyPatch, call: str, number: int) -> None:
+     """Make ``os.listxattr``, or the ``os.getxattr`` of the access ACL, fail."""
+@@ -396,23 +449,8 @@ def test_a_file_on_a_file_system_without_acls_is_refused_saying_what_to_change(
+ def test_rules_accept_says_what_to_change_on_a_file_system_without_acls(
+     handed: Handed, monkeypatch: pytest.MonkeyPatch
+ ) -> None:
+-    cli = importlib.import_module("autobook.cli")
+-    root = handed.world.root
+-    rules = root / "rules.yaml"  # neither is made or read
+-    coa = root / "coa.json"
+-    before = handed.world.digest()
+-    argv = ["rules", "accept", "--from", str(handed.path), "--coa", str(coa)]
+     _fail_the_acl_read(monkeypatch, "getxattr", errno.EOPNOTSUPP)
+-
+-    code = cli.main([*argv, "--rules", str(rules)])
+-
+-    out, err = handed.world.capsys.readouterr()
+-    assert (code, out, handed.world.digest()) == (5, "", before), err
+-    assert "the candidate file is refused: " in err
+-    _assert_says_what_to_change(err)
+-    assert "nothing was recorded" in err
+-    assert "review file" not in err
+-    assert not rules.exists()
++    _assert_says_what_to_change(_refused_by_rules_accept(handed))
+ 
+ 
+ @pytest.mark.parametrize("call", ACL_READS)

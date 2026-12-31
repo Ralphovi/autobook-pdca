@@ -1,0 +1,12 @@
+{
+  "mode": "new-pr",
+  "branch": "fix/237-refused-file-system-says-where-to-save",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/296",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-24",
+  "id_pending": false,
+  "patch_digest": "41d4bbba321e5414f6bdf970f4909e20aecf759d63988e9ba43bac5d2d5b0553",
+  "cut_from": "41f1e19050cceef5d4d0a2e211ca1311f5a6d389"
+}

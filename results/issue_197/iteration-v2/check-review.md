@@ -1,0 +1,20 @@
+Issue #197 would resolve the review-file v1 contract’s remaining decisions, pin its references, and promote the specification from draft to stable.
+
+| Item | Verdict | Basis |
+|------|---------|-------|
+| C1 Spec | NEEDS-HUMAN | Settle the recovery and open contract rulings before resuming the freeze — the target still contains the L4 stop phrase and unresolved parser and document-hint decisions (`docs/design/specs/review-file/v1.md:3246`, `docs/design/specs/review-file/v1.md:3161`, `brief.md:15`, `brief.md:56`). |
+| C2 Reproduction (red pre-fix) | PASS | Reproduced the draft state directly on the target. Both stable-marker assertions failed, six decision headings still say “to confirm,” and 15 link definitions point into the movable draft proposal (`docs/design/specs/review-file/v1.md:4`, `docs/design/specs/review-file/v1.md:2930`, `docs/design/specs/review-file/v1.md:3479`). |
+| C3 Change | FAIL | The zero-byte `patch.diff` leaves the requested stable contract undelivered. The specification and its index both still say draft (`docs/design/specs/review-file/v1.md:4`, `docs/design/specs/README.md:20`). |
+| C4 Verification (red→green) | FAIL | The frozen full gate passed on the baseline, and the verifier exited 77 before seeing a candidate. The documentation criteria therefore have baseline evidence only (`gate-logs/C4-ci.log:177`, `gate-logs/C4-verify.log:10`, `gate-logs/C4-testenv-collect.log:10`). |
+| C5 Causal adequacy | NEEDS-HUMAN | Decide how the review file must preserve the no-create rule for returned rejected rows before freezing — question 61 leaves approval able to recreate a line that the proposal says must stay uncreated (`docs/design/specs/review-file/v1.md:3430`, `docs/design/proposals/draft/0005-beancount-ledger.md:2928`). |
+| T1 Structure | N/A | Assessing the organization of the decided questions and treatment of withdrawn numbers requires a candidate document (`brief.md:16`). |
+| T2 Shape | N/A | The threat-model touch check skipped its inspection because the bundle was empty (`gate-logs/T2-threat-model.log:10`). |
+| T3 Runtime | N/A | The brief defines a documentation-only freeze and supplies no runtime change to exercise (`brief.md:42`, `brief.md:45`). |
+| T4 Contribution | N/A | The contribution wrapper recorded exit 0 with an empty output body. The review bundle supplies no contribution artifacts for substantive review (`gate-logs/T4-contribution.log:7`). |
+| T5 Judgment | NEEDS-HUMAN | Decide whether the available prior-art record is sufficient for sign-off — merged history was checked by each of the five planned paths, and the brief’s recorded search leaves closed or rejected work unverified (`brief.md:31`, `brief.md:47`). |
+| Validation — fitness-to-purpose | NEEDS-HUMAN | Decide whether to ratify v1 after the required conformance audit, with the permitted implementation gaps and pinned draft proposal — a later normative correction would require a new version (`brief.md:29`, `brief.md:32`, `brief.md:53`, `docs/design/adr/0004-proposal-and-spec-process.md:61`). |
+
+- The clean target is `b78e296`. G1 is already withdrawn. The path history shows #321 and #322 changed the recovery specification, while review-file v1 still contains the exact question 52 stop phrase. C195 and C196 have case rows. C220 occurs twice in the conformance introduction and has no case row (`docs/design/specs/review-file/v1.md:926`, `docs/design/specs/review-file/v1.md:3246`, `docs/design/specs/review-file/v1.md:2828`, `docs/design/specs/review-file/v1.md:2233`).
+- Independently ran the design linter, six docs-check tests, the relative-link and ADR-index scanners, `typos`, and baseline pytest collection. The link scanner found 270 relative links and zero broken links. The frozen full gate recorded 4,676 passing tests and 15 deselections. These checks exercised the baseline. An empty bundle supplied no post-fix state for a stash or a pin audit (`gate-logs/C4-ci.log:147`, `gate-logs/C4-ci.log:163`, `gate-logs/C4-verify.log:10`).
+
+<!-- pdca:leaf-complete -->

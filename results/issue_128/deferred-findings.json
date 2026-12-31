@@ -1,0 +1,23 @@
+{
+ "items": [
+  "C1 Spec — Confirm prior art in merged history and closed or rejected work for all affected paths — the brief records searches for five paths, and the local path query returned a single synthetic base commit with no closed-work evidence. `brief.md:56`",
+  "C3 Change — Decide whether #128 can ship with the same-currency counterpart hold now and with apply-time rechecks (#38), manual candidate confirmation (#299), and re-proposal of saved corrections deferred — those choices determine what users can finish from this review. `brief.md:121`, `docs/design/architecture/05-building-block-view.md:1661`",
+  "`src/autobook/pipeline/disposition.py:257`: **hand-booked transfers to an account whose `open` names no currency are no longer matched, in single-currency books too.** `held_back` drops a match for any held leg, \"destination currency unknown\" included.",
+  "**The brief says `decide` already does case 8's second bullet. On the target it does not, for the rows this slice queues.**",
+  "**Case 8's second bullet may create the dead end that Open question 3 calls pre-existing.**",
+  "**\"No ambiguity flag\" is the wrong test for \"decided by a rule\". It would queue rows that 0005 puts out of scope.**",
+  "**What happens to a \"passed\" leg is undefined, and the literal reading breaks case 12.**",
+  "**An `out_of_scope` row disappears without any message, and no criterion notices.**",
+  "**Case 7 is a second change, and the brief leaves its hard part open.**",
+  "**The criteria rest on behaviour of unbuilt prerequisites that the brief does not specify.**",
+  "C1 Spec — Confirm whether same-currency counterpart screening belongs in this slice and whether #128 can ship with the apply check, candidate confirmation, and reuse of saved edits still pending. These decisions govern which FX cases users can resolve at release. `brief.md:121`",
+  "C3 Change — Confirm prior art by affected path before accepting the change. The brief records searches for five paths, and the supplied one-commit checkout cannot substantiate merged or closed/rejected work across all 22 changed paths. `brief.md:56`",
+  "`src/autobook/pipeline/correlator.py:168`: **two hand-booked conversions still let `a` create a third booking.** The previous round's fix covers exactly one candidate.",
+  "`src/autobook/pipeline/review_parser.py:959`: **a held row the user skips can never be approved again, even after the entry is gone.** `match_held` is refreshed only by `propose`, which reads `pending` rows only.",
+  "`src/autobook/pipeline/disposition.py:547`: **the brief's impact statement is too narrow.** It says \"Other rows in such books are not affected\", meaning books of one currency with an account opened without one.",
+  "**Low** (closest fit: nothing is booked wrongly). `src/autobook/pipeline/disposition.py:434`, `src/autobook/staging.py:1519`, `src/autobook/cli.py:511`: **counterparty text can now take a bank line out of the review, and nothing says which line.**",
+  "C1 Spec — Confirm that #128 should block same-currency counterparts now and leave candidate confirmation and apply-time revalidation to #299 and #38. This determines what can ship as partial delivery of #128 (docs/design/proposals/draft/0005-beancount-ledger.md:1249, docs/design/proposals/draft/0005-beancount-ledger.md:1265, docs/design/proposals/draft/0005-beancount-ledger.md:1288).",
+  "T5 Judgment — Clear the remaining prior-art search coverage for the changed paths. The brief records path searches and I checked affected files against merged PRs, but the one-commit target and GitHub text searches leave an incomplete record of closed or rejected work by file (src/autobook/pipeline/disposition.py:220, src/autobook/pipeline/review_parser.py:886).",
+  "`src/autobook/pipeline/disposition.py:288`: **the brief's *Impact* section understates what changes in books with one currency.**"
+ ]
+}

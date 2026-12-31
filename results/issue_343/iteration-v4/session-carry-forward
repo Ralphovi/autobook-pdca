@@ -1,0 +1,12 @@
+Sign-off (human): fix the two implementation findings of round 4. The approach, the list and the rest of the patch stand; start from the previous attempt and do not redo them.
+
+1. T5, wrong coverage claims in `tests/review_file_cases.py`. All three were checked against v1 and the cited tests, and hold:
+   - C54 ("`m` on a rule-excluded row") cites `test_a_copy_hides_the_m_that_gives_the_entry_of_a_no_create_row_up`, which stages `disposition="out_of_scope"`. The case needs a rule-excluded row.
+   - C87 ("two candidate lines of kind `m`") cites `test_an_ambiguous_line_takes_no_m`, which asserts only that there are two lines and the offer `no_chosen_match`. The kind is never asserted.
+   - C115 ("`m` under `full`, `fx_offered` false") cites `test_m_confirms_the_entry_of_a_row_the_fx_gate_holds`, which never asserts `fx_offered`. C107 lists the same flag as `untested`.
+   For each: assert the missing outcome in a test that drives the case's own state, or split the part and list what is not covered as `untested`. Correct `OPEN_PARTS` to match.
+   Look through the other covered parts for the same two faults: a cited test with another kind of row than the case, and an outcome named in the label that the test does not assert.
+
+2. C5, a known contradiction can be relabelled unseen. Changing C191's "the review after it: `-` on F's line" from `Defect` to `Untested` gives no mismatch, because `OPEN_PARTS` counts both kinds together (382). Make the comparison in `tests/test_review_file_cases.py` fail when a recorded `defect` becomes `untested`, so that its sentence and its issue cannot be dropped silently, and give that failure a permanent test on small synthetic input.
+
+No change under `src/`. The other §6 items were not decided in this round.

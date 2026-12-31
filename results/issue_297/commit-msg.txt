@@ -1,0 +1,19 @@
+feat(correlator): propose an unbooked transfer between accounts once
+
+A transfer between two of the user's own accounts appears on both accounts'
+statements. When neither side is booked yet, booking each line would record
+the money twice. The new pairing pass keeps the side whose entry accounts for
+both movements and queues the other with a fixed reason. The configuration
+order of the accounts only breaks a tie.
+
+It also works across imports: the kept side reserves the line it expects in
+the other account, so that line is queued when it arrives later. Reservations
+are computed anew on each run, so none is left on a side no longer kept.
+
+No command calls the pass yet. A second side that was proposed wrongly, for
+example as income, can still stay create-eligible when the first side is
+itself queued or keeps its fee in the transfer amount.
+
+Refs #7
+
+Fixes #297

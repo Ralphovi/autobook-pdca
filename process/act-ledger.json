@@ -254,5 +254,229 @@
     "status": "open",
     "applied_date": null,
     "location": ""
+  },
+  {
+    "signal": "t5 judgment \u2014 confirm merged and closed or",
+    "raw": "T5 Judgment \u2014 Confirm merged and closed or rejected work by all nine affected paths before relying on the prior-art claim \u2014 the brief records the check, but per-path history in the supplied target returned only the synthetic base commit and no tracker history (`brief.md:89`).",
+    "first_seen": "2026-12-26",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "c3 change \u2014 decide whether to ship the",
+    "raw": "C3 Change \u2014 Decide whether to ship the stricter treatment of accounts whose `open` names no currency \u2014 an existing entry can lose its automatic match, and a saved account edit can stay pending while the next review shows the original proposal. `src/autobook/pipeline/disposition.py:311`, `src/autobook/pipeline/decide.py:617`, `brief.md:125`",
+    "first_seen": "2026-12-26",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "t5 judgment \u2014 confirm the prior-art search covered",
+    "raw": "T5 Judgment \u2014 Confirm the prior-art search covered all affected paths in merged history and closed or rejected work \u2014 the brief records five paths, and the available target has one synthetic commit and no remote. `brief.md:56`",
+    "first_seen": "2026-12-26",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "c1 spec \u2014 confirm prior art in merged",
+    "raw": "C1 Spec \u2014 Confirm prior art in merged history and closed or rejected work for all affected paths \u2014 the brief records searches for five paths, and the local path query returned a single synthetic base commit with no closed-work evidence. `brief.md:56`",
+    "first_seen": "2026-12-26",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "c3 change \u2014 confirm prior art by affected",
+    "raw": "C3 Change \u2014 Confirm prior art by affected path before accepting the change. The brief records searches for five paths, and the supplied one-commit checkout cannot substantiate merged or closed/rejected work across all 22 changed paths. `brief.md:56`",
+    "first_seen": "2026-12-26",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "t5 judgment \u2014 confirm the recorded prior-art search",
+    "raw": "T5 Judgment \u2014 Confirm the recorded prior-art search still covers merged and closed or rejected work on all three paths \u2014 the brief records merged PR #163 and no competing work, and the supplied path history contains only the synthetic base commit (`brief.md:32`).",
+    "first_seen": "2026-12-26",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "t5 judgment \u2014 confirm prior art by all",
+    "raw": "T5 Judgment \u2014 Confirm prior art by all three changed paths, including closed or rejected work, to avoid duplicating a settled decision. The brief records searches for the spec and architecture chapter. The index and rejected-work coverage remain unverified in the one-commit target. `brief.md:33`, `docs/design/specs/README.md:20`.",
+    "first_seen": "2026-12-26",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "t5 judgment \u2014 decide whether the prior-art coverage",
+    "raw": "T5 Judgment \u2014 Decide whether the prior-art coverage is sufficient for the first freeze \u2014 local history found no earlier ratification, and closed or rejected tracker work could record rulings the frozen spec must preserve (`brief.md:47`, `docs/design/specs/README.md:18`).",
+    "first_seen": "2026-12-26",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "validation \u2014 fitness-to-purpose \u2014 decide whether the draft",
+    "raw": "Validation \u2014 fitness-to-purpose \u2014 Decide whether the draft gives #32 and #194 a usable shared contract once #199 supplies the deferred rules. The conformance cases specify those interfaces, but this patch does not implement or exercise a renderer-to-parser round trip (`docs/design/specs/review-file/v1.md:801`\u2013`:811`, `:1137`\u2013`:1149`, `:1300`\u2013`:1311`).",
+    "first_seen": "2026-12-26",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "c4 verification (red\u2192green) \u2014 decide whether the reproduced",
+    "raw": "C4 Verification (red\u2192green) \u2014 Decide whether the reproduced wording check and case comparison are sufficient for this docs-only change \u2014 the count moved from 0 to 1, local spelling and docs passed, and the frozen general gate passed all eight sessions, while the bundle's pytest verification had no test to run (`docs/design/proposals/draft/0005-beancount-ledger.md:1583`, `gate-logs/C4-ci.log:148`, `gate-logs/C4-verify.log:10`).",
+    "first_seen": "2026-12-26",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "plan advisory: 11 finding(s); brief revised: yes (plan-advisory-*.md)",
+    "raw": "Plan advisory: 11 finding(s); brief revised: yes (plan-advisory-*.md)",
+    "first_seen": "2026-12-26",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "c1 spec \u2014 confirm the prior-art search for",
+    "raw": "C1 Spec \u2014 Confirm the prior-art search for the affected file before closing #215. The brief records merged PRs by path and an issue search by keyword. The supplied one-commit snapshot cannot establish the history of merged, closed or rejected work by path (`brief.md:144`).",
+    "first_seen": "2026-12-26",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "c4 verification (red\u2192green) \u2014 decide whether to accept",
+    "raw": "C4 Verification (red\u2192green) \u2014 Decide whether to accept the independent red\u2192green replay for the documents. The named issue-specific checkers were outside the bundle, the frozen pytest wrapper exited 77 before running tests, and both local docs checks and the captured CI gate passed (`brief.md:82`, `gate-logs/C4-verify.log:10`, `gate-logs/C4-ci.log:148`).",
+    "first_seen": "2026-12-26",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "t5 judgment \u2014 confirm the closed or rejected",
+    "raw": "T5 Judgment \u2014 Confirm the closed or rejected work search against the affected file path \u2014 the brief records merged prior art by path and a tracker search by keyword, while the disposable history contains only the synthetic base. A prior rejection could affect the proposed retirement. (`docs/design/specs/review-file/v1.md:28`, `brief.md:144`)",
+    "first_seen": "2026-12-26",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "t5 judgment \u2014 confirm the affected-path prior-art search",
+    "raw": "T5 Judgment \u2014 Confirm the affected-path prior-art search covers merged and closed/rejected work \u2014 the brief records that search, but this one-commit target has no historical evidence and the attempted GitHub query could not connect, leaving reuse/rejection history independently unconfirmed (brief.md:26).",
+    "first_seen": "2026-12-26",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "c1 spec \u2014 record the maintainer\u2019s ruling on",
+    "raw": "C1 Spec \u2014 Record the maintainer\u2019s ruling on #230 and confirm that it stops at `fx_confirmation` \u2014 the planned permission reverses the issue\u2019s stated request and changes what users can submit (`brief.md:9`, `brief.md:71`, `docs/design/specs/review-file/v1.md:1593`).",
+    "first_seen": "2026-12-26",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "validation \u2014 fitness-to-purpose \u2014 decide whether to accept",
+    "raw": "Validation \u2014 fitness-to-purpose \u2014 Decide whether to accept these five exposures for ledger users. The plugin cache exception and the possibility of duplicate entries in read-only exports remain relevant after the planned writer preflight (`docs/design/architecture/14-threat-model.md:198`, `docs/design/architecture/14-threat-model.md:219`).",
+    "first_seen": "2026-12-26",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "c5 causal adequacy \u2014 decide whether `decide` may",
+    "raw": "C5 Causal adequacy \u2014 Decide whether `decide` may clear a lost chosen match and a newly written review may stand in for `propose`. A new revision prevents approval from the stale file, but the workflow changes which command performs the fresh search (`docs/design/proposals/draft/0005-beancount-ledger.md:1520`, `docs/design/specs/review-file/v1.md:3067`).",
+    "first_seen": "2026-12-26",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "c5 causal adequacy \u2014 decide whether a fresh",
+    "raw": "C5 Causal adequacy \u2014 Decide whether a fresh `review-file` after `decide` withdraws a lost chosen match can stand in for the proposal's next `propose`. The new revision forces a second approval even when the candidate set is identical (`docs/design/proposals/draft/0005-beancount-ledger.md:1520`, `docs/design/specs/review-file/v1.md:3020`).",
+    "first_seen": "2026-12-26",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "**high once wired (a transfer booked from both",
+    "raw": "**High once wired (a transfer booked from both statements); latent today.** `src/autobook/pipeline/correlator.py:408-420` (pair needs both sides to post into each other's account) and `:443-450` (a reservation matches only the exact amount). **Input:** two honest statements plus one wrong proposal for the second side (a rule, kNN or model that calls a credit income); no attacker needed. **What goes wrong:** if the first side also carries an unsplit fee, neither mechanism fires and both rows come back `create`. **Shown by running the patched code:** `a` = A \u2212105.00 \u2192 (B, +105.00) and `b` = B +100.00 \u2192 (Income:X, \u2212100.00), same day, EUR, gives `a: create`, `b: create`, with one reservation for B +105.00. This follows the brief, and `.oss-scanner/threat_model.md:398-406` discloses it, so it is not a builder defect. The open point is who closes it. That text says \"Until then\", pointing at the amount-independent screen and apply's second check (#38). As written in proposal 0005, the \u00a77 screen compares with *booked* entries, and the \u00a710.3 step 3 comparison with other created rows needs either reciprocal postings or an exact amount. Neither covers these two rows when they are approved in one batch. Decide whether #38 or #298 must also screen unbooked rows amount-independently, or whether user review plus the balance assertions is the accepted defence. I did not establish whether the closing-balance assertion would always catch it; it can be deferred.",
+    "first_seen": "2026-12-26",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "**the tracker match could not be checked.** this",
+    "raw": "**The tracker match could not be checked.** This review's inputs held no `notes.json` and no `sources/`, only `brief.md` and `dependency-state.json`. Whether the brief matches the issue thread, missed a maintainer comment, or is right that there is \"No open PR\" is unverified here. The goal itself does match P5 \u00a77 and AGENTS.md *A transfer is booked once*; the faults above are in how the brief specifies it.",
+    "first_seen": "2026-12-26",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "validation \u2014 fitness-to-purpose \u2014 sign off on the",
+    "raw": "Validation \u2014 fitness-to-purpose \u2014 Sign off on the new approval binding, per-source claims, and pending-queue configuration requirement. Decide whether claimed entries should appear for single-currency sources, where they appear in the baseline for a create and their existing claims constrain matching. `src/autobook/cli.py:639`, `docs/design/proposals/draft/0005-beancount-ledger.md:1540`, `docs/design/proposals/draft/0005-beancount-ledger.md:1887`",
+    "first_seen": "2026-12-26",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "external dependency: gate-worktree-tracks-added-files \u2014 check's tree does not",
+    "raw": "external dependency: gate-worktree-tracks-added-files \u2014 Check's tree does not track a file the patch adds (eduralph/pdca-harness#1119), so C4-ci reports three false broken links, all to docs/design/specs/entry-format/v1.md. With the file tracked, the full nox -s gate passes; evidence and commands are in build-notes.md section 2.",
+    "first_seen": "2026-12-26",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "external dependency: gate worktree that tracks the files",
+    "raw": "external dependency: gate worktree that tracks the files a patch adds (pdca-harness#1119) \u2014 C4-ci cannot go green in Check for this patch: the docs link checker reads `git ls-files`, and the driver leaves the new specification untracked. Confirm with `git add -N docs/design/specs/entry-format/v1.md` and `engine/nox.sh gate` (exit 0 here), or in GitHub CI",
+    "first_seen": "2026-12-26",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "c1 spec \u2014 confirm prior art by both",
+    "raw": "C1 Spec \u2014 Confirm prior art by both affected paths before adopting the new contract \u2014 the architecture delegates the field list, and the supplied history is a single synthetic base commit with no merged or closed/rejected search evidence (`docs/design/architecture/05-building-block-view.md:244`, `docs/design/specs/README.md:22`).",
+    "first_seen": "2026-12-26",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "c1 spec \u2014 confirm the combined documentation and",
+    "raw": "C1 Spec \u2014 Confirm the combined documentation and implementation scope and clear prior art before sign-off. The brief proposes a docs-first split and records a path-based search citing PR #216 and #279. The target's single baseline commit and the frozen logs leave merged and closed/rejected history independently unconfirmed (`brief.md:28`, `brief.md:41`, `brief.md:56`).",
+    "first_seen": "2026-12-26",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "**high on the threat model's scale (a transfer",
+    "raw": "**High on the threat model's scale (a transfer from both statements, a row booked twice), latent until the writer (#38) exists.** `src/autobook/pipeline/disposition.py:200` (engine called with no search or pairing) and `src/autobook/pipeline/disposition.py:163` (index input). No attacker is needed; ordinary statement lines do it. The brief already asks for sign-off on this gap, and the patch's threat model documents it. Two facts for that decision:",
+    "first_seen": "2026-12-26",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
+  },
+  {
+    "signal": "follow-up for #342 (add to its brief before",
+    "raw": "Follow-up for #342 (add to its brief before it runs): `v1` question 58 (`v1:3573-3575`) is false for an ordinary proposed match: `a` at `(none)` confirms it; it aborts only where `held_match` is `null`.",
+    "first_seen": "2026-12-26",
+    "status": "open",
+    "applied_date": null,
+    "location": ""
   }
 ]

@@ -1,0 +1,24 @@
+# Adversarial review: issue 293, decline-displayed-fx-confirmation
+
+The core rule (G3's exception and its three conditions) was not refuted. Two text defects remain, both fixable without changing a rule.
+
+- NEEDS-HUMAN [impl] — **A third route past G3 to the double booking is missing, and the new text contradicts it** (`docs/design/specs/review-file/v1.md:1124-1127`, `:1134-1141`; question 57, `:3326`). G3 "does not reach two kinds of `a` here", the text says: an account typed over, and a `chosen` match. A `skipped` or `rejected` row is a third.
+  - **Failing case:** take C238's first review, which shows H as offered. Save it with `s` (or `x`) on `Q7M2XB`. Change the `open` directive back to EUR alone. Before any `propose`, save the same review with `a`, account unchanged.
+  - **By the rules:** the `s` keeps the `search` match on the row (`:853` clears only a `chosen` one). It gives no new revision, since the match is not lost, so the review is still current. The `a` is then the table's `create` on a `skipped` row (`:847`; C128, `:2749`), and G3 "does not reach a `skipped` or `rejected` row" (`:1047-1048`). It is an approved create. H still has the fingerprint shown, so `apply` can book the line beside it.
+  - **By the new paragraph:** the match is still `search`, the account is unchanged, H is unchanged and §7 no longer only offers it, so "G3 refuses", "also where the user has confirmed nothing in between". The two passages give opposite outcomes for one file.
+  - **Fix, no rule changed:** limit the paragraph to a `pending` or `approved` row, and name this route beside the other two there and in question 57. The introduction "each is a create that replaces what the user confirmed" does not fit it, since here the user skipped or rejected the row. Add the outcome to C238, and name the route in the hand-over to #299.
+
+- NEEDS-HUMAN [impl] — **Low. The rules for the offered-match comment do not cover a proposed split, and the wording they prescribe leads to a refused edit** (`docs/design/specs/review-file/v1.md:1412-1423`). The bullet "Any other row that `a` cannot create with the account it shows" sorts rows by the shown account: one of the user's own, `(none)`, or one that is not the user's own. A split shows `(split)`, which is none of these.
+  - **Failing case:** C231's configuration change, but a rule that only proposes gives `Q7M2XB` the split 150,00 EUR to `Ausgaben:Sonstiges` and 50,00 EUR to `Aktiva:Bank:Tagesgeld`. The FX-leg gate queues the row as a possible FX leg, so `a` unchanged aborts. The bullet then asks for "`a` needs another account first".
+  - **Why it fails:** typing an account over `(split)` on the row line exits 5, because that column is fixed (R11; C325, `:2839`). The account to change is the one on the part's posting line. This breaks the general rule at the head of the same list, that the comment never recommends an edit `decide` refuses.
+  - **Fix:** say that on a split the comment names the part to change. Whether `a` then books the line again or only queues the row depends on whether that edit changes a search (R3).
+
+## Attempted and not refuted
+
+- **Red→green evidence.** There is no executable proof to re-run: the patch changes two documents, and `gate-logs/C4-verify.log` ends with exit 77, as the brief expects. The textual red holds: the base has no "C230". The 4179 passing tests in `gate-logs/C4-ci.log` do not exercise this rule and are not evidence for it. I re-ran `docs_links.py` (232 links, 0 broken) and `lint_docs.py` (OK), and found no undefined or unused link reference in `v1.md`. I did not re-run the full `nox -s gate`.
+- **G3's three conditions** (`v1.md:1056-1088`). I tried identical, differing and out-of-window copies, a copy of kind `e`, another entry beside the match, an entry moved out of the window, and an undone edit, configuration change or `open` directive. Each has one outcome, and C230 to C239 agree with the rule.
+- **C239's trade line** (`v1.md:2813`). It is consistent with 0005 §18.1: the trade predicate accepts a retired clearing account, and the settlement screen holds both T and Z. The way out it gives, clearing the `u`, agrees with R5.
+- **Claims about the code in question 58.** They match the source: G3 without the exception (`src/autobook/pipeline/decide.py:304-306`), no account stored on a matched row (`src/autobook/pipeline/disposition.py:399-407`), and a trade line known only by its staged clearing account (`src/autobook/pipeline/review_parser.py:516-518`).
+- **The points carried forward from iteration 6.** The text covers all four: the pre-marked `u` and the trade line with `(none)`, the limit to a `search` match, the usual route today, and the Cases column. I did not check the hand-over in `build-notes.md`, which is withheld from this review. The two gaps question 57 already names were left open by the sign-off, so I do not raise them again.
+
+<!-- pdca:leaf-complete -->

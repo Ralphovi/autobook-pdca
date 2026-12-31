@@ -1,0 +1,16 @@
+docs(apply-in): specify what the ledger writer gets and returns
+
+The ledger writer never reads staging, so it can check only what it is
+handed. Proposal 0005 names the groups of inputs and leaves the
+field-by-field list to a specification, to be fixed before the writer is
+built. That specification did not exist.
+
+Add it as a v1 draft. It defines the first call that reads the ledger,
+the apply-in and apply-out documents, every check made at apply, in the
+read-back or in recovery with the inputs it reads, how a row is queued,
+how a batch ends and what staging records, with conformance examples.
+Points that stay open are listed under Open questions.
+
+Documentation only; no code reads or writes these documents yet.
+
+Fixes #301

@@ -1,0 +1,22 @@
+docs(review-file): specify the previous split as a starting point
+
+For a queued line, proposal 0005 lets the accounts and amounts of an earlier
+entry be shown as a starting point, a split the user can correct. The
+review-file specification did not mention it, so nothing said how it looks,
+that it is never pre-marked, or what happens when it is saved as written and
+does not balance the new amount.
+
+The specification now says when it is shown and what is written. It is always
+marked `?`. If its parts do not balance and the row is kept that way, the whole
+file is refused, also where the row is marked skip or reject. The user either
+corrects the split or deletes the row's lines. The narrower display conditions
+and the refusal at skip and reject are listed as choices to confirm.
+
+Cases are added for this, and for three refusals of a split the user writes
+that had none: a changed source posting, a part of zero, and parts one cent
+off. The number comparison rule now excludes the amounts of such parts, which
+are the user's own.
+
+Specification only. No code changes; no command shows a previous split yet.
+
+Fixes #294

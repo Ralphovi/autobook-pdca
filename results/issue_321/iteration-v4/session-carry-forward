@@ -1,0 +1,14 @@
+Start from this attempt's text (iteration 4) and change only the five points below, with their tests. The rest stands; do not restructure. `rec` = docs/design/specs/recovery/v1.md.
+
+Fixes:
+1. R1, order of durability, item 6 (rec:254): the last compare before the exchange must name every file, the resolved include set, the kept pre-images and the `lstat` (file type) of the owned path (0005 §10.3 step 1, §10.6; apply-in W45, W06), for `apply` and `undo` alike. Add a JT6 variant: after item 5 a new `accounts/new.bean` starts to match the include glob and no existing file changes; run it for `apply --from` and for `undo`. Nothing exchanged, new content recorded `rejected`, no journal left, exit 4.
+2. R6, *Possible* (rec:616): state apply-in's rule (ai:823-826) that the transfer screen shows an entry that may be the lost one as if it still had its `autobook-id`. Add an FP10 variant with unequal amounts: `c1` Checking -10.00 to Groceries, its ID removed and its postings changed to Checking -10.00 / Savings +10.00; `d1` Savings +9.90 from an income account stays `unverified`.
+3. R2 against R5 (rec:363, rec:586): `approval_valid` is not always `true` at first. Where the first `resolve --keep-current` itself invalidates the approval (such as a changed gate result), the same transaction stores `false`, and the row needs a reapproval even if the gate or configuration later reverts. Add a test.
+4. R4/R6 against review-file G1 (rec:723-726, rec:1025-1027): say that R4 replaces G1's provisional exit 5 for these links, and name the review-file cases it supersedes: C172 (its edited variants) and C220 (with a second row). Do not edit the review-file specification; keep it in the follow-ups.
+5. R5, reapproved match: HUMAN DECISION, overrides criterion 7's "they are not" for matches. For a match, a reapproval keeps the old accounts in `moved_accounts` and adds those of the entry as the new review showed it. For a create nothing is added, since a reapproval writes no entry. Update R5's table, R6 where it depends on this and open question 16 (now decided). Add a test: a matched entry's posting is moved to Savings, the match is reapproved, the entry is deleted before `resolve`; a create for the Savings line is held.
+
+Decided by the human, keep as written:
+- The wide hold of a lost match (open question 6) is approved.
+- The own-entry exemption for created rows (criterion 3, open question 14) is approved.
+
+C4-ci red only for `docs/design/specs/README.md:23: broken link: recovery/v1.md` stays accepted as the known harness limit; do not work around it.

@@ -1,0 +1,29 @@
+fix(correlator): let the transfer screen honour the account bookmark
+
+A transfer entry that the user had reconciled long ago still queued a new line
+of the other account as "transfer amounts disagree". The screen did not read
+the account's bookmark, so it differed from the apply-in specification.
+
+The screen now leaves out an entry dated on or before the bookmark of the
+searched account and currency. The entry still counts if the bookmark names it
+as in transit, or if the reconciled period no longer matches what the bookmark
+recorded: the ledger balance, the entries in transit, the bank balance, or a
+line of that account not yet applied. Without a usable bookmark it counts too.
+An entry that an unverified row claims stays a hard hold.
+
+The check cannot see a change that leaves the balance as it was, such as
+amounts that cancel out, a pad that makes up for an added entry, or an entry
+in transit moved past the bookmark while one of the same amount is added.
+
+The existing contract moves to version 4. It carries the facts the rule needs
+and now refuses a document whose listed entries contradict its screen results
+or its entries in transit.
+
+The exact-match search also no longer fails with OverflowError for a line
+within five days of either end of the calendar.
+
+No command calls the screen or the search yet.
+
+Fixes #316
+
+Fixes #318

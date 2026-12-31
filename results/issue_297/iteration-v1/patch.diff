@@ -1,0 +1,1066 @@
+diff --git a/.oss-scanner/threat_model.md b/.oss-scanner/threat_model.md
+index 30755b3..ff3e667 100644
+--- a/.oss-scanner/threat_model.md
++++ b/.oss-scanner/threat_model.md
+@@ -85,7 +85,8 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+     (`statement_source`) and `admission`, which `autobook propose` runs (*Statement
+     admission*, below). Nothing runs the normaliser on admitted lines yet.
+   - `disposition`, `batch_gate` and `model_adapter` under `pipeline/` are stubs. Of
+-    `correlator`, only the `match_existing` search is built (*Correlation pass*, below).
++    `correlator`, the `match_existing` search and the transfer pairing are built
++    (*Correlation pass*, below).
+ - **paperless-ngx client** (`pipeline/paperless`, built; its one caller is the linkage
+   backtest, below): reads
+   bill metadata, document history and a count of visible documents from the user's
+@@ -362,7 +363,8 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+   the user's own accounts so each transfer is booked once: a source-account
+   `match_existing` search runs before classification, and an unmatched second side queues
+   as "pending transfer".
+-  - Built: the search (`match_existing`), which nothing calls yet. It writes nothing. Its
++  - Built: the search (`match_existing`) and the transfer pairing (`correlate_transfers`),
++    neither of which anything calls yet. The search writes nothing. Its
+     claims are the staging store's, those of created entries included, and those of the
+     matches it has just made, whatever the row's status, so two lines of one account and
+     currency never get the same entry. It applies the account's bookmark itself: an entry
+@@ -387,7 +389,15 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+     recognised, so its line gets no match. "No match" is not leave to create: the claim
+     that hides the entry may not be validated, so apply screens created rows again (§10.3
+     step 3, #38).
+-  - Designed only: transfer pairing and "pending transfer".
++  - The pairing takes staged rows with their postings and eligibility as its caller gives
++    them, keeps at most one side of a pair, and replaces `transfers_pending` whole in the
++    caller's transaction; that is its only write. More than one possible counterpart queues
++    the whole group. A side that is not eligible, or of an account no longer mapped, is
++    never kept, and its counterpart is queued. A line that a kept row's reservation matches
++    is queued as "pending transfer". A queue reason is fixed text.
++  - Designed only: the amount-independent screen of a line against booked entries (§7), and
++    apply's second check (§10.3 step 3, #38). Until then a transfer whose first side was
++    booked with another amount is not caught.
+ - **Bill matcher** (`pipeline/bill_matcher`, built; its one caller is the linkage
+   backtest, below, which writes no link): links a bank
+   row to a paperless bill only on an exact amount in cents, a date window and a
+diff --git a/docs/design/architecture/05-building-block-view.md b/docs/design/architecture/05-building-block-view.md
+index 24eb5b6..540ec76 100644
+--- a/docs/design/architecture/05-building-block-view.md
++++ b/docs/design/architecture/05-building-block-view.md
+@@ -828,17 +828,20 @@ edit (section 8.8).
+ 
+ The only pipeline component with a cross-account view, which staging gives it.
+ Pairs the two sides of transfers between the user's own accounts and emits the
+-transfer from one canonical side (the account listed first in the
+-configuration). When both sides are staged before either is booked, the other
+-side is queued as "pending transfer" and resolves through `match_existing` once
+-the canonical side is applied; `transfers_pending` is recorded at proposal, and
+-apply queues the second of two created rows in one batch that are the same
+-transfer. Without it every transfer is booked twice.
++transfer from one side. When both sides are staged before either is booked, the
++side whose proposed entry represents both movements (a split with the fee, not
++the plain amount) is kept, and the configuration order only breaks a tie (the
++account listed first, proposal 0005 §7). The other side is queued as "pending
++transfer" and resolves through `match_existing` once the kept side is applied;
++`transfers_pending` is recorded at proposal, and apply queues the second of two
++created rows in one batch that are the same transfer. Without it every transfer
++is booked twice.
+ 
+ Built so far: the `match_existing` search (`correlator.match_existing`, proposal
+-0005 §8.2). It writes nothing and nothing calls it yet; transfer pairing is a
+-stub. Per line it returns `match_existing` with the entry's claim key, `queue`
+-with a reason, or no match, which leaves the line to classification.
++0005 §8.2) and the transfer pairing pass (`correlator.correlate_transfers`, §7,
++below). Nothing calls either yet. The search writes nothing. Per line it returns
++`match_existing` with the entry's claim key, `queue` with a reason, or no match,
++which leaves the line to classification.
+ 
+ - Every line of a source account with more than one currency is queued, whatever the
+   ledger holds, and claims nothing. Either leg of a conversion looks like an ordinary
+@@ -889,6 +892,35 @@ from one side records a `transfers_pending` entry (counterpart account, amount,
+ date window, the first side's proposal ID). An unmatched second side whose
+ counterpart is pending, with the same amount and currency, is queued as "pending transfer": still classified, so both proposals can be compared, but never pre-marked or booked while the reservation stands.
+ 
++The pairing pass takes every staged row not yet applied, with its destination
++postings (the saved ones of an `approved` row), its eligibility and whether it is
++`match_existing`. Per row it keeps it as create-eligible, queues it with a reason,
++or does not decide it:
++
++- Two rows of two of the user's accounts are a pair if each posts into the
++  other's account, in one currency, within ±5 days, with opposite-signed amounts,
++  which may differ. A row with more than one possible counterpart queues its
++  whole connected group ("ambiguous transfer").
++- A side whose postings in the other account add up to the other's amount
++  represents both movements and is kept, and the other is queued ("pending
++  transfer"). The configuration order breaks a tie. Where neither side does, both
++  are queued ("transfer amounts disagree"). The row's status plays no part.
++- A row that is not eligible (the FX-leg gate's result, an input), or is of an
++  account the configuration no longer maps, is never kept and is not decided
++  here. The other side of its pair, and any line it would have reserved, is
++  queued ("counterpart not bookable").
++- A kept row holds a reservation in `transfers_pending` for every other account
++  of the user's that it posts into: the net amount there, the currency and ±5
++  days. A line that matches it is queued ("pending transfer"), whatever it
++  proposes, and also with no proposal. A queued row holds none. So the
++  reservations are settled in rounds, whatever the order of the rows, and a ring
++  of them is queued as a whole. The set is computed anew from the rows on each
++  run, in the caller's transaction, so a re-pairing moves it.
++
++A `match_existing` row is never paired or queued. The amount-independent screen
++against booked entries (proposal 0005 §7, *A booked side whose amount differs*)
++is not built.
++
+ A **payment provider** (a wallet that pays merchants and is funded from a bank
+ account) is configured per provider, with the memo pattern that marks a bank line
+ paid through it and a `mode`:
+@@ -1391,10 +1423,11 @@ evidence (no create; proposal 0005 §7, §18.1).
+ and counted as outstanding in the balance check. A queued row carries its
+ reason: confidence under threshold; no rule and a kNN distance over the cutoff;
+ the proposed account not open on the line's date; a currency the account does
+-not allow; an ambiguous match; a pending transfer. A payment whose parts change
+-every period (a loan instalment's interest and principal) cannot be split from
+-the statement line and is queued. If the user writes that entry by hand, the
+-line resolves as `match_existing`.
++not allow; an ambiguous match; a pending transfer; "transfer amounts disagree",
++"counterpart not bookable" or "ambiguous transfer" (*Correlator*, above). A
++payment whose parts change every period (a loan instalment's interest and
++principal) cannot be split from the statement line and is queued. If the user
++writes that entry by hand, the line resolves as `match_existing`.
+ 
+ **`match_existing`** means the line is already in the ledger: the user wrote it
+ by hand, or it is the second side of a transfer. The search looks in the row's
+@@ -2164,7 +2197,7 @@ reviews(review_id PK, version_tuple, row_revisions, ts,
+         baselines)                        -- per row, every approval baseline shown (§18.1); kept on unverified rows for resolve
+ 
+ transfers_pending(counterpart_account, amount, currency, window_start, window_end,
+-                  proposal_id)            -- first side of a cross-batch transfer
++                  proposal_id)            -- the kept side of a transfer, and the line it expects
+ 
+ statement_lines(statement_checksum, ordinal,  -- PK; every line of every open statement
+                 source_account, line_key, -- its proposal, also when an earlier statement staged it
+@@ -2237,8 +2270,9 @@ columns of the listed `proposals` (*Review file*, above), and counts in `rule_co
+ each correction against a rule in the same transaction (version 4). `rules accept` writes
+ `rule_acceptances` and `rule_rejections` (version 3, with version 4's two columns). The
+ first `propose` that commits writes `owned_file` (version 5).
+-`clearing_accounts`, `transfers_pending`, `operations` and `preimages` are created empty and
+-nothing writes them yet, and no assertion is recorded.
++The correlator's pairing pass rewrites `transfers_pending` whole, and no command calls it
++yet. `clearing_accounts`, `operations` and `preimages` are created empty and nothing writes
++them yet, and no assertion is recorded.
+ 
+ *Not yet built (#214):* the ledger-leads model — `value_date`, `measurements`,
+ completion, the bookmark directive and the removal of completed statements — and the
+diff --git a/docs/design/architecture/09-build-order-and-roadmap.md b/docs/design/architecture/09-build-order-and-roadmap.md
+index 8bd434c..09c4288 100644
+--- a/docs/design/architecture/09-build-order-and-roadmap.md
++++ b/docs/design/architecture/09-build-order-and-roadmap.md
+@@ -46,7 +46,7 @@ are the contracts between the ledger package and the rest (section 5.1).
+ | 4 | D0 + D2 | Paperless spikes for bills, then the linkage backtest | **The second premise**: linked bills resolve a meaningful share of the residual. Read-only. **Decision point** for D3 and D4; **proposal 0002 is accepted or revised on this report.** | done. Built, with tests on synthetic data: the read-only paperless client, the bill matcher and the linkage report (`python -m autobook.pipeline.trial linkage`), whose residual is the kNN's abstentions, not yet the full cascade's. The D0 checks and the report on real data are recorded in [proposal 0002, *D2 result*](../proposals/draft/0002-document-driven-booking-via-paperless.md#d2-result) (#182): 163 of the 13,438 rows the kNN abstains on gain a linked bill (1.2 %; 3.2 % from 2024, where bills are densest), a share bounded by how many payments in a private book have a bill. The share is small, so proposal 0002 is revised on it: **Decision: keep D3; defer D4** until there is meaningful demand for document-keyed rules. Accepting proposal 0002 is a separate step |
+ | 5 | 3 | OFX input, admission, staging, dedup | Statements become staged lines with stable keys; a bad statement is rejected whole | built, with tests on synthetic statements: the OFX parser and admission with the full balance chain (#30: #160, #161), and the staging store with dedup and the overlap rule (#31), run as `autobook propose`. Not yet built: the check of an account's first statement against the ledger's balance (proposal 0005 §5), so a first statement that disagrees with the ledger is not rejected for it; completing a statement, and admission against the bookmark that completion leaves in the ledger. The last two come with the writer (#274). Open follow-up: #173 (a changed memo format can be refused with the wrong reason) |
+ | 6 | 6 + R2 | Review file with its strict parser; rules file, rule engine and the candidate file for accepting mined rules. S1 waits for step 4 (order 7) | **The loop closes here**: real statements in, accepted rules first, proposals shown, decisions recorded. Until the writer exists, `autobook decide` records the saved review file's decisions to staging and nothing is written, so shadow mode is the default state | partly built. Built, with tests on synthetic data: the renderer and `autobook review-file` (#32); the strict parser and `autobook decide`, which refuses a file that is not private and records its decisions to staging (#33: #194, #195); the rules file, its engine and the precedence order (#42); and R2: `autobook trial mine` with the candidate file, `autobook rules accept`, and the count `decide` keeps of the corrections to rows a rule proposed, from which `trial mine` offers a corrected mined rule again (#179). Not yet built: `propose` does not run the rules and writes no classification to staging, so every row is shown as `?` without an account, and a corrected mined rule's loss of its `auto` does not take effect yet (#232). The review-file specification is still a draft (#126, made stable by #197) |
+-| 7 | 4 | Correlation pass: transfers within and across batches, `match_existing`. S1: broker settlement lines to the clearing account (proposal 0005 §18.1) | No transfer booked twice, within a batch or across batches | partly built. Built, with tests on synthetic data: the `match_existing` search and its claims (#36). Not yet built: transfer pairing (#7), running either from `propose` (#232), and S1 (#127) |
++| 7 | 4 | Correlation pass: transfers within and across batches, `match_existing`. S1: broker settlement lines to the clearing account (proposal 0005 §18.1) | No transfer booked twice, within a batch or across batches | partly built. Built, with tests on synthetic data: the `match_existing` search and its claims (#36), and the transfer pairing pass with its `transfers_pending` reservations (#297). Not yet built: the amount-independent screen against booked entries (#298), running any of it from `propose` (#232), and S1 (#127) |
+ | 8 | 5 | Ledger writer: `init`, apply, read-back, assertions, undo; the entry-format, `apply-in` and recovery specifications | Writes are exact, whole or nothing, confirmed by read-back, idempotent and reversible | planned |
+ | 9 | D3 | Bill linking; `autobook-doc` on created entries | Links are right and change nothing else; on a match nothing is written and the link is in staging only; order-independent matching | planned |
+ | 10 | S2 | Its own proposal first, bound by proposal 0005 §18; then investment statements: OFX `INVSTMTRS` input and admission, the `positions` contract, purchases and sales at cost, lots named through the ledger's booking, the positions assertion | Units are booked exactly, lots are reduced as the ledger's booking method reduces them, and a wrong investment statement is rejected whole | planned ([ADR-0006](../adr/0006-securities-and-foreign-currency-in-scope.md) is Proposed) |
+diff --git a/src/autobook/pipeline/correlator.py b/src/autobook/pipeline/correlator.py
+index 3f51c93..b9ccb4b 100644
+--- a/src/autobook/pipeline/correlator.py
++++ b/src/autobook/pipeline/correlator.py
+@@ -1,12 +1,13 @@
+ """Correlator — building block of ch.5 section 5.2.
+ 
+ Design: `docs/design/architecture/05-building-block-view.md` and proposal 0005
+-sections 7 (multi-currency sources), 8.2 (the search) and 11.3 (bookmarks).
++sections 7 (transfers and multi-currency sources), 8.2 (the search) and 11.3 (bookmarks).
+ 
+ What is built: the ``match_existing`` search (:func:`match_existing`), which tells for
+-each staged line whether the ledger already holds it. It writes nothing, and nothing
+-calls it yet. Transfer pairing (:func:`correlate_transfers`) is a stub that raises
+-:class:`NotImplementedError`.
++each staged line whether the ledger already holds it and writes nothing; and the pairing
++of the transfers that have neither side booked (:func:`correlate_transfers`), whose one
++write is staging's ``transfers_pending``. Nothing calls either yet. The
++amount-independent screen against booked entries is not built.
+ 
+ Pipeline module: must never import `beancount`.
+ """
+@@ -14,14 +15,22 @@ Pipeline module: must never import `beancount`.
+ from __future__ import annotations
+ 
+ import datetime
+-from collections.abc import Collection, Iterable
++from collections.abc import Collection, Iterable, Mapping, Sequence
+ from dataclasses import dataclass
+ from decimal import Decimal
+ from typing import Final, Literal
+ 
+ from autobook.contracts import Bookmark, Candidate, ExistingContract
++from autobook.staging import Reservation, Store
+ 
+-__all__ = ["Line", "MatchResult", "correlate_transfers", "match_existing"]
++__all__ = [
++    "Line",
++    "MatchResult",
++    "PairResult",
++    "TransferRow",
++    "correlate_transfers",
++    "match_existing",
++]
+ 
+ _WINDOW: Final = datetime.timedelta(days=5)  # either side of a line's post date
+ 
+@@ -32,6 +41,10 @@ _DUPLICATE_ID: Final = "the entry's autobook-id is on more than one entry"
+ _UNVERIFIED: Final = "the entry is claimed by an unverified row"
+ _MULTI_CURRENCY_ENTRY: Final = "the entry moves more than one currency"
+ _TRADE: Final = "the entry is trade evidence"
++_AMBIGUOUS_TRANSFER: Final = "ambiguous transfer"
++_AMOUNTS_DISAGREE: Final = "transfer amounts disagree"
++_NOT_BOOKABLE: Final = "counterpart not bookable"
++_PENDING_TRANSFER: Final = "pending transfer"
+ 
+ _Claim = tuple[str, str, str, str]  # source account, currency, entry, proposal ID
+ 
+@@ -238,6 +251,218 @@ def _evidenced(candidate: Candidate, mark: Bookmark | None) -> bool:
+     )
+ 
+ 
+-def correlate_transfers() -> None:
+-    """Entry point of the correlator block."""
+-    raise NotImplementedError
++@dataclass(frozen=True)
++class TransferRow:
++    """A staged row that is not applied yet, as the pairing reads it. ``source_account``
++    is colon-form and the amount has the ledger's sign for that account, as in
++    :class:`Line`.
++
++    ``postings`` are the destination postings, the source posting left out, each an account
++    path and its cents, as :func:`~autobook.staging.load_splits` returns them: for an
++    ``approved`` row the ones the user saved, else the proposed ones. ``eligible`` is the
++    FX-leg gate's result, and ``matched`` says that the row is resolved as
++    ``match_existing``. No result depends on ``status``."""
++
++    proposal_id: str
++    source_account: str
++    post_date: datetime.date
++    amount_cents: int
++    currency: str
++    status: str
++    postings: tuple[tuple[tuple[str, ...], int], ...]
++    eligible: bool = True
++    matched: bool = False
++
++
++@dataclass(frozen=True)
++class PairResult:
++    """One row's result: ``create`` (it stays create-eligible), ``queue`` with its reason,
++    or both None for a row the pairing does not decide."""
++
++    outcome: Literal["create", "queue"] | None = None
++    queue_reason: str | None = None
++
++
++_Lines = Mapping[tuple[str, str], Sequence[TransferRow]]  # by source account and currency
++
++
++def correlate_transfers(
++    rows: Iterable[TransferRow],
++    sources: Sequence[str],
++    unmapped: Collection[str],
++    store: Store,
++) -> dict[str, PairResult]:
++    """Pair the sides of the transfers between the user's own accounts that have neither
++    side booked, so that each is booked once (proposal 0005 section 7); the results by
++    proposal ID.
++
++    ``rows`` are all the rows not applied yet, of this batch and earlier ones;
++    ``sources`` the source accounts, colon-form, in configuration order; ``unmapped`` the
++    accounts staging holds admitted statements for but the configuration no longer maps.
++
++    * Two rows of two accounts are a pair if each posts into the other's account, in one
++      currency, within five days, with opposite-signed amounts, which may differ. A row
++      with more than one possible counterpart queues its whole connected group.
++    * A side whose postings in the other account add up to the other's amount represents
++      both movements and is kept; configuration order breaks a tie. Where neither does,
++      both are queued.
++    * A row that is not eligible, or is of an ``unmapped`` account, is not decided here.
++      The other side of its pair, and any line it would have reserved, is queued.
++    * A kept row reserves the line it expects in every other account it posts into, and
++      a row that matches is queued, whatever it posts.
++
++    ``transfers_pending`` is replaced by the kept rows' reservations, computed anew from
++    ``rows``. The caller holds the transaction (:meth:`~autobook.staging.Store.transaction`).
++
++    Where several reasons apply, the pairing's comes first, then "counterpart not
++    bookable", then "pending transfer". A ``match_existing`` row is never paired or queued.
++    It is not decided here, and neither is a row without postings that nothing queues.
++
++    :raises ValueError: a row's account is in neither ``sources`` nor ``unmapped``.
++    """
++    rows = list(rows)
++    accounts = {*sources, *unmapped}
++    if any(row.source_account not in accounts for row in rows):
++        raise ValueError("a row's account is neither a source nor an unmapped one")
++    unresolved = {row.proposal_id: row for row in rows if not row.matched}
++    decidable = {
++        pid
++        for pid, row in unresolved.items()
++        if row.eligible and row.source_account not in unmapped
++    }
++    lines: dict[tuple[str, str], list[TransferRow]] = {}
++    for row in unresolved.values():
++        lines.setdefault((row.source_account, row.currency), []).append(row)
++    moves = {pid: _movements(row, accounts) for pid, row in unresolved.items()}
++    # What each row's create would reserve, whether or not it is kept in the end.
++    wanted = {
++        pid: [
++            Reservation(
++                account,
++                cents,
++                row.currency,
++                row.post_date - _WINDOW,
++                row.post_date + _WINDOW,
++                pid,
++            )
++            for account, cents in moves[pid].items()
++        ]
++        for pid, row in unresolved.items()
++    }
++
++    reasons = _pair_reasons(unresolved, lines, moves, decidable, sources)
++    # A row that is never kept may not represent both movements, so the line it would have
++    # reserved is not booked alone either. The pairing's own reason stands.
++    for pid in unresolved.keys() - decidable:
++        for reservation in wanted[pid]:
++            for line in _matching_lines(reservation, lines):
++                if line in decidable:
++                    reasons.setdefault(line, _NOT_BOOKABLE)
++
++    kept = _settle(decidable - reasons.keys(), wanted, lines)
++    reasons.update(dict.fromkeys(decidable - reasons.keys() - kept, _PENDING_TRANSFER))
++    store.replace_reservations(
++        reservation for pid in sorted(kept) for reservation in wanted[pid]
++    )
++
++    results: dict[str, PairResult] = {}
++    for row in rows:
++        if row.proposal_id in reasons:
++            results[row.proposal_id] = PairResult("queue", reasons[row.proposal_id])
++        elif row.proposal_id in kept and row.postings:
++            results[row.proposal_id] = PairResult("create")
++        else:
++            results[row.proposal_id] = PairResult()
++    return results
++
++
++def _movements(row: TransferRow, accounts: Collection[str]) -> dict[str, int]:
++    """The row's net movement, in cents, in each other account of the user's that it posts
++    into."""
++    moved: dict[str, int] = {}
++    for path, cents in row.postings:
++        account = ":".join(path)
++        if account in accounts and account != row.source_account:
++            moved[account] = moved.get(account, 0) + cents
++    return moved
++
++
++def _pair_reasons(
++    rows: Mapping[str, TransferRow],
++    lines: _Lines,
++    moves: Mapping[str, Mapping[str, int]],
++    decidable: Collection[str],
++    sources: Sequence[str],
++) -> dict[str, str]:
++    """Why the pairing queues each ``decidable`` row that it queues."""
++    partners = {
++        pid: [
++            other
++            for account in moves[pid]
++            for other in lines.get((account, row.currency), ())
++            if row.source_account in moves[other.proposal_id]
++            and abs(row.post_date - other.post_date) <= _WINDOW
++            # One account's money leaves and the other's arrives.
++            and min(row.amount_cents, other.amount_cents)
++            < 0
++            < max(row.amount_cents, other.amount_cents)
++        ]
++        for pid, row in rows.items()
++    }
++    reasons: dict[str, str] = {}
++    for pid, row in rows.items():
++        if pid not in decidable or not partners[pid]:
++            continue
++        other = partners[pid][0]
++        # Only two rows with no other possible counterpart are a pair.
++        if len(partners[pid]) > 1 or len(partners[other.proposal_id]) > 1:
++            reasons[pid] = _AMBIGUOUS_TRANSFER
++        elif other.proposal_id not in decidable:
++            reasons[pid] = _NOT_BOOKABLE
++        else:
++            mine = moves[pid][other.source_account] == other.amount_cents
++            theirs = moves[other.proposal_id][row.source_account] == row.amount_cents
++            first = sources.index(row.source_account) < sources.index(other.source_account)
++            if not (mine or theirs):
++                reasons[pid] = _AMOUNTS_DISAGREE
++            elif not mine or (theirs and not first):
++                reasons[pid] = _PENDING_TRANSFER
++    return reasons
++
++
++def _matching_lines(reservation: Reservation, lines: _Lines) -> list[str]:
++    """The proposal IDs of the lines a reservation is for."""
++    return [
++        line.proposal_id
++        for line in lines.get((reservation.counterpart_account, reservation.currency), ())
++        if line.amount_cents == reservation.amount
++        and reservation.window_start <= line.post_date <= reservation.window_end
++    ]
++
++
++def _settle(
++    candidates: Collection[str],
++    wanted: Mapping[str, Iterable[Reservation]],
++    lines: _Lines,
++) -> set[str]:
++    """Those of ``candidates`` that are kept. Only a kept row's reservation queues another,
++    so they are settled in rounds: a row that no waiting or kept row reserves is kept, and
++    a row that a kept one reserves is not. The order of the rows plays no part. What is
++    then still waiting, a ring of reservations, is not kept."""
++    reserved_by: dict[str, set[str]] = {pid: set() for pid in candidates}
++    for pid in candidates:
++        for reservation in wanted[pid]:
++            for line in _matching_lines(reservation, lines):
++                if line in reserved_by:
++                    reserved_by[line].add(pid)
++    waiting = set(candidates)
++    kept: set[str] = set()
++    while True:
++        standing = waiting | kept
++        free = {pid for pid in waiting if not reserved_by[pid] & standing}
++        kept |= free
++        waiting -= free
++        queued = {pid for pid in waiting if reserved_by[pid] & kept}
++        waiting -= queued
++        if not (free or queued):
++            return kept
+diff --git a/src/autobook/staging.py b/src/autobook/staging.py
+index e0f8cb6..860d28f 100644
+--- a/src/autobook/staging.py
++++ b/src/autobook/staging.py
+@@ -18,8 +18,9 @@ many corrections review recorded against each rule, and how many each acceptance
+ (proposal 0004 section 4, "Rules go stale"). ``propose`` writes ``statements``,
+ ``statement_lines``, ``proposals`` and ``correction_holds``, ``review-file`` writes
+ ``reviews``, and ``decide`` writes a proposal's decision columns (:class:`DecisionColumns`)
+-and, in the same transaction, counts each correction against a rule;
+-``clearing_accounts``, ``transfers_pending``, ``operations`` and ``preimages`` are created
++and, in the same transaction, counts each correction against a rule. The correlator's
++pairing pass rewrites ``transfers_pending`` whole (:meth:`Store.replace_reservations`); no
++command calls it yet. ``clearing_accounts``, ``operations`` and ``preimages`` are created
+ empty and nothing writes them yet. An older store is upgraded in place: columns and tables
+ are added, and no row is dropped or changed. :func:`open_store` upgrades as it opens.
+ ``rules accept`` opens with :func:`open_as_is` and upgrades inside its own transaction
+@@ -84,6 +85,7 @@ __all__ = [
+     "DecisionColumns",
+     "PendingProposal",
+     "ProposalRecord",
++    "Reservation",
+     "ReviewRecord",
+     "RuleRecord",
+     "StatementRow",
+@@ -433,6 +435,20 @@ class ReviewRecord:
+     baselines: dict[str, dict[str, Any]]
+ 
+ 
++@dataclass(frozen=True)
++class Reservation:
++    """A row of ``transfers_pending``: the line that a transfer's kept side expects in
++    another of the user's accounts (proposal 0005 section 7). The account is colon-form,
++    and the amount has the sign that account's statement will show."""
++
++    counterpart_account: str
++    amount: int  # integer cents
++    currency: str
++    window_start: datetime.date
++    window_end: datetime.date
++    proposal_id: str  # of the side that is kept
++
++
+ # The statuses whose matched entry is a claim (proposal 0005 section 8.2): a skipped or
+ # rejected row claims nothing.
+ _CLAIMING: Final = ("pending", "approved", "unverified", "applied")
+@@ -849,6 +865,24 @@ class Store:
+         )
+         return [(r[0], r[1], r[2], r[3]) for r in rows]
+ 
++    def reservations(self) -> list[Reservation]:
++        """The reservations of ``transfers_pending``, by proposal ID and account."""
++        rows = self._db.execute(
++            "SELECT counterpart_account, amount, currency, window_start, window_end,"
++            " proposal_id FROM transfers_pending ORDER BY proposal_id, counterpart_account"
++        )
++        return [
++            Reservation(
++                r[0],
++                r[1],
++                r[2],
++                datetime.date.fromisoformat(r[3]),
++                datetime.date.fromisoformat(r[4]),
++                r[5],
++            )
++            for r in rows
++        ]
++
+     def clearing_accounts(self) -> set[tuple[str, str, str]]:
+         """Every clearing account ever configured, with its source and currency."""
+         rows = self._db.execute(
+@@ -1117,6 +1151,27 @@ class Store:
+             (*astuple(columns), proposal_id),
+         )
+ 
++    def replace_reservations(self, reservations: Iterable[Reservation]) -> None:
++        """Make ``reservations`` the whole of ``transfers_pending``, in the caller's
++        transaction. The set is computed anew on each run, never patched, so a re-pairing
++        leaves nothing behind."""
++        self._db.execute("DELETE FROM transfers_pending")
++        self._db.executemany(
++            "INSERT INTO transfers_pending (counterpart_account, amount, currency,"
++            " window_start, window_end, proposal_id) VALUES (?, ?, ?, ?, ?, ?)",
++            [
++                (
++                    r.counterpart_account,
++                    r.amount,
++                    r.currency,
++                    r.window_start.isoformat(),
++                    r.window_end.isoformat(),
++                    r.proposal_id,
++                )
++                for r in reservations
++            ],
++        )
++
+     def record_review(
+         self,
+         review_id: str,
+diff --git a/tests/test_match_existing.py b/tests/test_match_existing.py
+index d358b64..cc45662 100644
+--- a/tests/test_match_existing.py
++++ b/tests/test_match_existing.py
+@@ -1053,15 +1053,6 @@ def test_a_matched_rows_claim_is_what_it_was(world: World) -> None:
+     _refuses_a_second_claim(world, applied, taker, keys[applied])
+ 
+ 
+-# --- transfer pairing is not built --------------------------------------------------------
+-
+-
+-def test_transfer_pairing_is_still_a_stub() -> None:
+-    # Returning would read as "no transfer found".
+-    with pytest.raises(NotImplementedError):
+-        correlator.correlate_transfers()
+-
+-
+ # --- the bookmark, and the postings it lists as in transit --------------------------------
+ 
+ 
+diff --git a/tests/test_correlator.py b/tests/test_correlator.py
+new file mode 100644
+index 0000000..8fcee50
+--- /dev/null
++++ b/tests/test_correlator.py
+@@ -0,0 +1,501 @@
++"""The correlator's pairing of transfers that have neither side booked, and the
++reservations it holds in ``transfers_pending``.
++
++Design: proposal 0005 section 7; AGENTS.md, *A transfer is booked once*. The rows are
++built directly, with no classifier, and every one is synthetic. The staging store is real,
++in ``tmp_path``.
++
++Only modules that exist without the pairing are imported, and its names are reached inside
++the test bodies, so each case fails in its own body where the pairing is missing.
++"""
++
++from __future__ import annotations
++
++import datetime
++import itertools
++from collections.abc import Iterator, Sequence
++from pathlib import Path
++from typing import Any
++
++import pytest
++
++from autobook import staging
++from autobook.pipeline import correlator
++
++A = "Assets:Checking"
++B = "Assets:Savings"
++C = "Assets:Card"
++D = "Assets:Wallet"
++GONE = "Assets:Closed"  # admitted statements, no longer mapped
++FEES = "Expenses:Fees"
++FOOD = "Expenses:Food"
++PAY = "Income:Salary"
++SOURCES = (A, B, C, D)  # configuration order
++
++DAY = datetime.date(2026, 3, 10)
++
++CREATE = ("create", None)
++PENDING = ("queue", "pending transfer")
++DISAGREE = ("queue", "transfer amounts disagree")
++NOT_BOOKABLE = ("queue", "counterpart not bookable")
++AMBIGUOUS = ("queue", "ambiguous transfer")
++NOT_HERE = (None, None)
++
++
++@pytest.fixture
++def store(tmp_path: Path) -> Iterator[staging.Store]:
++    opened = staging.open_store(tmp_path / "state" / "staging.sqlite3")
++    yield opened
++    opened.close()
++
++
++def row(
++    proposal_id: str,
++    account: str,
++    cents: int,
++    *postings: tuple[str, int],
++    offset: int = 0,
++    currency: str = "EUR",
++    status: str = "pending",
++    **flags: bool,
++) -> Any:
++    """A ``TransferRow``; ``postings`` are its destinations, the source posting left out."""
++    return correlator.TransferRow(
++        proposal_id,
++        account,
++        DAY + datetime.timedelta(days=offset),
++        cents,
++        currency,
++        status,
++        tuple((tuple(to.split(":")), amount) for to, amount in postings),
++        **flags,
++    )
++
++
++def run(
++    store: staging.Store,
++    *rows: Any,
++    sources: Sequence[str] = SOURCES,
++    unmapped: Sequence[str] = (),
++) -> dict[str, tuple[str | None, str | None]]:
++    with store.transaction():
++        results = correlator.correlate_transfers(rows, sources, unmapped, store)
++    return {pid: (found.outcome, found.queue_reason) for pid, found in results.items()}
++
++
++def held(store: staging.Store) -> list[tuple[str, str]]:
++    """The reservations, each as its holder and the account it expects the line in."""
++    return [(r.proposal_id, r.counterpart_account) for r in store.reservations()]
++
++
++# --- the pair and the side that is kept ---------------------------------------------------
++
++
++@pytest.mark.parametrize("flip", [False, True])
++def test_two_sides_are_one_create_and_the_kept_side_reserves_the_other(
++    store: staging.Store, flip: bool
++) -> None:
++    rows = [row("a", A, -10000, (B, 10000)), row("b", B, 10000, (A, -10000), offset=2)]
++
++    assert run(store, *(rows[::-1] if flip else rows)) == {"a": CREATE, "b": PENDING}
++    assert store.reservations() == [
++        staging.Reservation(
++            B,
++            10000,
++            "EUR",
++            DAY - datetime.timedelta(days=5),
++            DAY + datetime.timedelta(days=5),
++            "a",
++        )
++    ]
++
++
++@pytest.mark.parametrize("sources", [(A, B), (B, A)])
++@pytest.mark.parametrize(
++    "to_b",
++    [
++        pytest.param(((B, 10000),), id="one leg"),
++        pytest.param(((B, 6000), (B, 4000)), id="two legs, summed"),
++    ],
++)
++def test_the_fee_bearing_side_is_kept_whatever_the_order(
++    store: staging.Store, sources: tuple[str, str], to_b: tuple[tuple[str, int], ...]
++) -> None:
++    fee = row("a", A, -10500, *to_b, (FEES, 500))
++    plain = row("b", B, 10000, (A, -10000))
++
++    assert run(store, plain, fee, sources=sources) == {"a": CREATE, "b": PENDING}
++    assert held(store) == [("a", B)]
++
++
++@pytest.mark.parametrize(
++    ("sources", "kept", "other", "account"), [((A, B), "a", "b", B), ((B, A), "b", "a", A)]
++)
++def test_configuration_order_breaks_a_tie(
++    store: staging.Store, sources: tuple[str, str], kept: str, other: str, account: str
++) -> None:
++    rows = (row("a", A, -10000, (B, 10000)), row("b", B, 10000, (A, -10000)))
++
++    assert run(store, *rows, sources=sources) == {kept: CREATE, other: PENDING}
++    assert held(store) == [(kept, account)]
++
++
++def test_amounts_that_neither_side_represents_queue_both(store: staging.Store) -> None:
++    results = run(store, row("a", A, -10500, (B, 10500)), row("b", B, 9800, (A, -9800)))
++
++    assert results == {"a": DISAGREE, "b": DISAGREE}
++    assert store.reservations() == []
++
++
++@pytest.mark.parametrize(("offset", "paired"), [(-5, True), (5, True), (-6, False), (6, False)])
++def test_the_window_is_five_days_either_side(
++    store: staging.Store, offset: int, paired: bool
++) -> None:
++    results = run(
++        store,
++        row("a", A, -10000, (B, 10000)),
++        row("b", B, 10000, (A, -10000), offset=offset),
++    )
++
++    assert results == {"a": CREATE, "b": PENDING if paired else CREATE}
++
++
++# --- more than one possible counterpart ----------------------------------------------------
++
++
++@pytest.mark.parametrize("eligible", [True, False])
++def test_two_possible_counterparts_queue_the_whole_group(
++    store: staging.Store, eligible: bool
++) -> None:
++    results = run(
++        store,
++        row("a1", A, -10000, (B, 10000)),
++        row("a2", A, -10000, (B, 10000), eligible=eligible),
++        row("b", B, 10000, (A, -10000)),
++    )
++
++    assert results == {
++        "a1": AMBIGUOUS,
++        "a2": AMBIGUOUS if eligible else NOT_HERE,
++        "b": AMBIGUOUS,
++    }
++    assert store.reservations() == []
++
++
++def test_the_group_is_the_connected_component(store: staging.Store) -> None:
++    rows = (
++        row("a1", A, -10000, (B, 10000), offset=1),
++        row("a2", A, -10000, (B, 10000), offset=6),
++        row("b1", B, 10000, (A, -10000), offset=4),  # within reach of a1 and a2
++        row("b2", B, 10000, (A, -10000), offset=10),  # within reach of a2 only
++    )
++
++    assert run(store, *rows) == dict.fromkeys(("a1", "a2", "b1", "b2"), AMBIGUOUS)
++    assert store.reservations() == []
++
++
++# --- what is no pair ------------------------------------------------------------------------
++
++
++def test_two_debits_are_two_payments(store: staging.Store) -> None:
++    rows = (row("a", A, -10000, (B, 10000)), row("b", B, -10000, (A, 10000)))
++
++    assert run(store, *rows) == {"a": CREATE, "b": CREATE}
++    assert held(store) == [("a", B), ("b", A)]
++
++
++def test_two_currencies_are_never_paired(store: staging.Store) -> None:
++    rows = (
++        row("a", A, -10000, (B, 10000)),
++        row("b", B, 10000, (A, -10000), currency="USD"),
++    )
++
++    assert run(store, *rows) == {"a": CREATE, "b": CREATE}
++
++
++# --- across batches --------------------------------------------------------------------------
++
++
++@pytest.mark.parametrize(
++    ("postings", "alone"),
++    [
++        pytest.param(((PAY, -10000),), CREATE, id="proposed elsewhere"),
++        pytest.param((), NOT_HERE, id="no proposal"),
++    ],
++)
++def test_a_reservation_queues_a_later_line_that_the_pairing_cannot_catch(
++    store: staging.Store, postings: tuple[tuple[str, int], ...], alone: tuple[str | None, ...]
++) -> None:
++    first = row("a", A, -10000, (B, 10000))
++    later = row("b", B, 10000, *postings, offset=3)
++
++    assert run(store, later) == {"b": alone}  # it is the reservation that queues it
++    assert run(store, first) == {"a": CREATE}
++    assert held(store) == [("a", B)]
++    assert run(store, first, later) == {"a": CREATE, "b": PENDING}
++    assert held(store) == [("a", B)]
++
++
++@pytest.mark.parametrize(
++    ("changed", "expected"),
++    [
++        pytest.param({"currency": "USD"}, CREATE, id="another currency"),
++        pytest.param({"cents": 9999}, CREATE, id="another amount"),
++        pytest.param({"offset": 6}, CREATE, id="outside the window"),
++        pytest.param({"offset": -5}, PENDING, id="the window's first day"),
++        pytest.param({"matched": True}, NOT_HERE, id="already matched"),
++    ],
++)
++def test_a_reservation_is_for_one_amount_currency_and_window(
++    store: staging.Store, changed: dict[str, Any], expected: tuple[str | None, ...]
++) -> None:
++    later = {"cents": 10000, **changed}
++    results = run(
++        store,
++        row("a", A, -10000, (B, 10000)),
++        row("b", B, later.pop("cents"), (PAY, -10000), **later),
++    )
++
++    assert results == {"a": CREATE, "b": expected}
++
++
++# --- a side that is never kept --------------------------------------------------------------
++
++
++@pytest.mark.parametrize("kind", ["ineligible", "unmapped"])
++@pytest.mark.parametrize("proposal", ["into the account", "elsewhere", "none"])
++def test_the_counterpart_of_a_side_that_cannot_be_booked_is_queued(
++    store: staging.Store, kind: str, proposal: str
++) -> None:
++    other = GONE if kind == "unmapped" else A
++    postings: tuple[tuple[str, int], ...] = {
++        "into the account": ((other, -10000),),
++        "elsewhere": ((PAY, -10000),),
++        "none": (),
++    }[proposal]
++
++    results = run(
++        store,
++        row("x", other, -10000, (B, 10000), eligible=kind != "ineligible"),
++        row("b", B, 10000, *postings),
++        unmapped=(GONE,),
++    )
++
++    assert results == {"x": NOT_HERE, "b": NOT_BOOKABLE}
++    assert store.reservations() == []
++
++
++def test_a_side_that_cannot_be_booked_queues_no_line_of_another_currency(
++    store: staging.Store,
++) -> None:
++    results = run(
++        store,
++        row("a", A, -10000, (B, 10000), eligible=False),
++        row("b", B, 10000, (A, -10000), currency="USD"),
++    )
++
++    assert results == {"a": NOT_HERE, "b": CREATE}
++
++
++def test_the_pairings_reason_comes_first(store: staging.Store) -> None:
++    # `x` would have reserved `b`, and `k` reserves it too. The pairing queues `b` already,
++    # as the side that loses to `a`.
++    results = run(
++        store,
++        row("x", C, -10000, (B, 10000), eligible=False),
++        row("k", D, -10000, (B, 10000)),
++        row("a", A, -10000, (B, 10000)),
++        row("b", B, 10000, (A, -10000)),
++    )
++
++    assert results == {"x": NOT_HERE, "k": CREATE, "a": CREATE, "b": PENDING}
++
++
++def test_not_bookable_comes_before_pending_and_releases_nothing(store: staging.Store) -> None:
++    # The pairing keeps `b`; `x` would have reserved it, and so does `k`. Its other side
++    # stays queued.
++    results = run(
++        store,
++        row("x", C, -10000, (B, 10000), eligible=False),
++        row("k", D, -10000, (B, 10000)),
++        row("b", B, 10000, (A, -10000)),
++        row("a", A, -10000, (B, 10000)),
++        sources=(B, A, C, D),
++    )
++
++    assert results == {"x": NOT_HERE, "k": CREATE, "b": NOT_BOOKABLE, "a": PENDING}
++    assert held(store) == [("k", B)]
++
++
++# --- projection ------------------------------------------------------------------------------
++
++
++def test_the_creates_and_matches_move_each_account_by_its_lines(store: staging.Store) -> None:
++    rows = (
++        # equal amounts
++        row("t1a", A, -10000, (B, 10000)),
++        row("t1b", B, 10000, (A, -10000), offset=1),
++        # a fee, the fee-bearing side listed later
++        row("t2b", B, -20500, (C, 20000), (FEES, 500)),
++        row("t2c", C, 20000, (B, -20000), offset=2),
++        # the second side of a transfer that is booked: the entry C -50.00, A +50.00
++        row("t3a", A, 5000, matched=True),
++        # ordinary lines, one of them between a transfer's days and of its amount
++        row("o1", A, -10000, (FOOD, 10000)),
++        row("o2", B, 123456, (PAY, -123456)),
++        row("o3", C, -777, (FOOD, 700), (FEES, 77)),
++    )
++    matched = {"t3a": (A, 5000)}
++
++    results = run(store, *rows)
++
++    assert results == {
++        "t1a": CREATE,
++        "t1b": PENDING,
++        "t2b": CREATE,
++        "t2c": PENDING,
++        "t3a": NOT_HERE,
++        **dict.fromkeys(("o1", "o2", "o3"), CREATE),
++    }
++    moved = dict.fromkeys((A, B, C), 0)
++    for staged in rows:
++        if results[staged.proposal_id] == CREATE:
++            moved[staged.source_account] += staged.amount_cents
++            for path, cents in staged.postings:
++                account = ":".join(path)
++                if account in moved:
++                    moved[account] += cents
++    for account, cents in matched.values():
++        moved[account] += cents
++    assert moved == {
++        account: sum(r.amount_cents for r in rows if r.source_account == account)
++        for account in moved
++    }
++
++
++# --- the reservations are computed anew -----------------------------------------------------
++
++
++def test_a_re_pairing_moves_the_reservation_and_leaves_none_behind(
++    store: staging.Store,
++) -> None:
++    rows = (row("a", A, -10000, (B, 10000)), row("b", B, 10000, (A, -10000)))
++
++    run(store, *rows, sources=(A, B))
++    assert held(store) == [("a", B)]
++    run(store, *rows, sources=(B, A))
++    assert held(store) == [("b", A)]
++    before = store.reservations()
++    run(store, *rows, sources=(B, A))
++    assert store.reservations() == before
++    run(store)
++    assert store.reservations() == []
++
++
++def test_the_reservations_are_written_in_the_callers_transaction(
++    store: staging.Store,
++) -> None:
++    run(store, row("a", A, -10000, (B, 10000)))
++    before = store.reservations()
++
++    with pytest.raises(RuntimeError), store.transaction():  # noqa: PT012
++        correlator.correlate_transfers([row("c", C, -200, (D, 200))], SOURCES, (), store)
++        raise RuntimeError("the call fails after the pairing")
++
++    assert store.reservations() == before
++
++
++# --- approved rows ---------------------------------------------------------------------------
++
++
++def test_an_approved_row_holds_a_reservation(store: staging.Store) -> None:
++    results = run(
++        store,
++        row("a", A, -10000, (B, 10000), status="approved"),
++        row("b", B, 10000, (PAY, -10000)),
++    )
++
++    assert results == {"a": CREATE, "b": PENDING}
++    assert held(store) == [("a", B)]
++
++
++def test_the_status_plays_no_part_in_the_side_choice(store: staging.Store) -> None:
++    results = run(
++        store,
++        row("a", A, -10000, (B, 10000), status="approved"),
++        row("b", B, 10000, (A, -10000)),
++        sources=(B, A),
++    )
++
++    assert results == {"a": PENDING, "b": CREATE}
++    assert held(store) == [("b", A)]
++
++
++# --- reservations in rounds -------------------------------------------------------------------
++
++
++def test_a_chain_of_reservations_does_not_depend_on_the_input_order(
++    store: staging.Store,
++) -> None:
++    rows = (
++        row("a", A, -10000, (B, 10000)),
++        row("b", B, 10000, (C, -10000)),
++        row("c", C, -10000, (FOOD, 10000)),
++    )
++
++    for order in itertools.permutations(rows):
++        assert run(store, *order) == {"a": CREATE, "b": PENDING, "c": CREATE}
++        assert held(store) == [("a", B)]
++
++
++def test_a_ring_of_reservations_is_queued_as_a_whole(store: staging.Store) -> None:
++    rows = (
++        row("a", A, -10000, (B, 10000)),
++        row("b", B, 10000, (C, -10000)),
++        row("c", C, -10000, (D, 10000)),
++        row("d", D, 10000, (A, -10000)),
++    )
++
++    for order in itertools.permutations(rows):
++        assert run(store, *order) == dict.fromkeys("abcd", PENDING)
++        assert store.reservations() == []
++
++
++# --- rows the pairing does not decide ---------------------------------------------------------
++
++
++def test_rows_the_pairing_does_not_decide_have_no_reason(store: staging.Store) -> None:
++    results = run(
++        store,
++        row("ineligible", A, -100, (FOOD, 100), eligible=False),
++        row("unmapped", GONE, -200, (FOOD, 200)),
++        row("matched", B, -300, (C, 300), matched=True),
++        row("bare", C, -400),
++        unmapped=(GONE,),
++    )
++
++    assert results == dict.fromkeys(("ineligible", "unmapped", "matched", "bare"), NOT_HERE)
++    assert store.reservations() == []
++
++
++@pytest.mark.parametrize("b_kind", ["ineligible", "unmapped"])
++def test_two_sides_that_cannot_be_booked_are_both_not_decided(
++    store: staging.Store, b_kind: str
++) -> None:
++    other = GONE if b_kind == "unmapped" else B
++
++    results = run(
++        store,
++        row("a", A, -10000, (other, 10000), eligible=False),
++        row("b", other, 10000, (A, -10000), eligible=b_kind != "ineligible"),
++        unmapped=(GONE,),
++    )
++
++    assert results == {"a": NOT_HERE, "b": NOT_HERE}
++
++
++def test_a_row_of_an_unknown_account_is_refused(store: staging.Store) -> None:
++    stray = row("a", GONE, -100, (FOOD, 100))
++
++    with pytest.raises(ValueError, match="neither a source nor an unmapped one"):
++        run(store, stray)

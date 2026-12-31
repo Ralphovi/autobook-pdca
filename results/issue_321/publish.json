@@ -1,0 +1,12 @@
+{
+  "mode": "new-pr",
+  "branch": "enhancement/321-spec-recovery-kept-state",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/326",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-26",
+  "id_pending": false,
+  "patch_digest": "5fd9c61d57c28c9d116188bff50b5b50dc2f0d58f1df0a4038e597ec1bbcb9b3",
+  "cut_from": "57a9443feb308e7a5d73c5fc960ada214d25fade"
+}

@@ -1,0 +1,16 @@
+docs(specs): define the whole review file in its specification
+
+The review-file specification covered only how rows are shown, decided and
+recorded. The file's bytes and lines were written down only as a description
+in the architecture document, so the code that writes the file and the code
+that reads it had no shared contract.
+
+Add requirements R7 to R13 for framing and encoding, the header, row IDs,
+columns and layout, echoed text, comment lines and errors, with conformance
+cases C300 to C346 and example E7. Where today's code differs, or a point is
+undecided, it is listed under Open questions. The architecture chapter now
+points to the specification instead of repeating it.
+
+Documentation only. The specification stays draft and unstable.
+
+Fixes #196

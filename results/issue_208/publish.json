@@ -1,0 +1,12 @@
+{
+  "mode": "new-pr",
+  "branch": "fix/208-held-match-exception-at-decide",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/305",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-24",
+  "id_pending": false,
+  "patch_digest": "b67921531c3e010f2094589651f908c0971632799a73360707254208688dbe0d",
+  "cut_from": "3e067b0cc4c08ea260b42c469692695289e97d26"
+}

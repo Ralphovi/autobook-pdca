@@ -1,0 +1,27 @@
+# Adversarial review: spec-recovery-kept-state, iteration 5
+
+`rec` = `docs/design/specs/recovery/v1.md`, `ai` = `docs/design/specs/apply-in/v1.md`, `rf` = `docs/design/specs/review-file/v1.md`, `0005` = `docs/design/proposals/draft/0005-beancount-ledger.md`.
+
+**Result:** none of the five fixes asked for in iteration 4 is refuted. Two findings remain: one untested MUST (small), and one double-booking case that the text discloses but the human has not explicitly accepted.
+
+## Findings
+
+- NEEDS-HUMAN [impl] — **A new MUST has no test that can go red** (`rec:636-641`). The text requires the first `resolve --keep-current` to store `approval_valid` `false` "also where the row fails for another reason as well, such as a batch assertion". "An implementation conforms when it passes the tests below" (`rec:845`), but RA6 (`rec:959`) only covers a run where the batch assertions hold: `c2` and `m1` become `applied`. Setup V (`rec:864`) fails a batch assertion, but its approvals are still valid. Failing case: J killed at K4; the `open` of Assets:Cash becomes `EUR, USD`, and an entry that does not balance is added to the owned file. An implementation that stops at the failed batch assertion marks every row `unverified` and stores `approval_valid` `true`. The user then removes the bad entry and changes the `open` back, and the next `resolve` marks `c1` `applied` without the reapproval R5 requires. That implementation passes every test here. Fix: add this as a second variant of RA6. Low severity: the requirement itself is clear, so this alone hardly justifies another full round.
+- NEEDS-HUMAN [human] — **The reapproval decision leaves one double booking open, and only an open question says so** (`rec:1061-1064`). The decision was to keep the old accounts and add the new ones. `postings` stays as first matched (R5's table), and that leaves this gap. Case: `m1` matches H, which has an `autobook-id` and posts Checking −30.00, Savings +30.00. The user edits H to Checking −30.00, Savings −20.00, Groceries +50.00, reapproves the match, then deletes H. A Savings line of −20.00 is approved as an expense. Nothing holds it: the booked search has Savings at +30.00; the transfer screen looks in either direction only in an account that `postings` does not name (`ai:809-812`); and a counterpart needs the opposite sign (`ai:760-768`). If H is put back, the −20.00 is booked twice. The brief's invariant is that no edit lets Autobook write a second booking, and the text says only that such a create "may not be held". Decide whether to accept this limit or to have the evidence also keep the sums the new review showed. The case is rare: it needs a sign change in an account that H already moved.
+
+## The evidence
+
+- **C4-ci is red only for the known harness limit.** Both attempts in `gate-logs/C4-ci.log:158` and `:319` report the one allowed finding, `docs/design/specs/README.md:23`. The other seven sessions pass, with 3520 tests passed each time. The frozen log does not show that the new file's own links resolve: the checker reads tracked files only, and it scanned 46 files. I re-ran it in a scratch clone with both files in the index: 263 links in 47 files, 0 broken. `lint_docs` is OK there, and `typos` is clean on the new file. I did not re-run the full `nox -s gate`.
+- **C4-verify gives no red→green proof** (`gate-logs/C4-verify.log`, exit 77). The patch ships no executable test. The conformance cases are prose, so they were checked by reading them against `0005`, `ai` and `rf`, not by running them.
+- **Not checkable here:** criteria 1, 2, 6 and 7 rest on lists in `build-notes.md`, which is withheld from this review.
+
+## Attempted to refute; could not
+
+- **Last compare before the exchange** (`rec:254`, JT6a at `rec:922`). It names the files, the include set, the kept pre-images and the `lstat`. The required exit 4 and `rejected` record agree with `ai` W06, W45 and W46 and with `0005` §10.3 step 5. JT6a fails an implementation that re-hashes only the known files.
+- **Transfer screen for a possible entry** (`rec:664-670`, FP10a at `rec:973`). FP10a needs the new rule: no exact search for +9.90 finds the entry, Savings is not in `c1`'s `moved_accounts`, and the screen otherwise shows only entries with an `autobook-id`. Leaving out entries named by content hash agrees with `ai:809-811`.
+- **`approval_valid` at the first `resolve`** (RA6, `rec:959`). An `open` with several currencies, the line's included, does give "destination currency unknown" (`0005` §7), so the setup works. The second run fails an implementation that only re-evaluates the gate.
+- **R4 in place of G1's exit 5** (`rec:531-549`). C172 and C220 are the only `rf` cases that require exit 5 for these links; C170's exit 5 has another cause and stays. The new outcomes follow from R4 and R6: in C172's edited variants each row holds the other as booked, and in C220 `5e7a9c` does not hold `1c3e5a`. C173 and C176 keep their outcomes.
+- **Accounts a reapproval adds** (RA7, `rec:960`). Without the added account nothing holds the create, so the test can go red. It also passes under today's W23, through the counterpart rule, so it need not be marked pending.
+- **References.** Every quotation from `0005`, `ai` and `rf` that I checked is in its source, every relative anchor resolves, every test named has a row, and both JSON examples parse and have exactly the fields of their tables.
+
+<!-- pdca:leaf-complete -->

@@ -1,0 +1,12 @@
+{
+  "mode": "new-pr",
+  "branch": "fix/196-review-file-spec-base-grammar",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/290",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-23",
+  "id_pending": false,
+  "patch_digest": "4a2cd3266e86abaea9a01a07b794cb2749dac111d2637b2df12fd9a4a2fe0b90",
+  "cut_from": "3e75efae6a7ef13eac59471e7a4f04ca50148a03"
+}

@@ -1,0 +1,20 @@
+fix(review-file): say where to save a file on a refused file system
+
+`autobook decide` and `autobook rules accept` believe a handed-back file only
+on tmpfs, ext2, ext3, ext4, xfs or btrfs. On any other file system that
+answers the ACL read, the refusal named those types but not what to do, so
+the user had no next step for any file saved there.
+
+The refusal now says to save the file on one of the accepted types, for
+example under $XDG_RUNTIME_DIR if that is on one of them. It does not show
+the type that was found, because whoever mounted a FUSE file system chose
+part of that name.
+
+The architecture's runtime view now says that the list is closed on purpose:
+saving the file is the approval, so a type is accepted only once it is
+established that the mode and the ACL describe its permissions. The threat
+model records what the refusal shows.
+
+What is accepted and the exit codes are unchanged.
+
+Fixes #237

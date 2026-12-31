@@ -1,0 +1,5 @@
+Keep the v4 patch and its approach; fix one remaining defect in docs/design/specs/review-file/v1.md: `s` on a `pending` row that holds a lost `chosen` match.
+- The decide table's `skip` cell (v1.md:835) clears a `chosen` match only "on an `approved` row", while G4 (:1092-1096) says `skip` gives it up "as on an `approved` row" and C228 (:2622) expects a later `m` on Q' to be accepted. Following the table, the row keeps the lost match and every later approval exits 5. Say in the `skip` cell and in G4 that a lost `chosen` match is also cleared on a `pending` row.
+- G4's general sentence (:1068) gives a new revision only where the outcome clears the match or releases its claim; the `skip` cell gives one whenever the match is lost. Make them agree: `s` over a lost match gives a new revision even when the claim was already released.
+- C228, `pending` variant: change "the claim released" to "the match cleared and its claim released", and add the replay: after `s` is recorded, the same review with `m` on Q', before any `propose`: exit 3. State that this holds also where the claim was already gone.
+- Bring question 56 (:3096-3102) in line where it repeats this.

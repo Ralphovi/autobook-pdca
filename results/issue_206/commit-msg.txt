@@ -1,0 +1,18 @@
+docs(0005): limit m on an FX confirmation to the qualifying line
+
+When a ledger entry is offered as a row's match and the user has to confirm it
+with m, proposal 0005 could be read per candidate or per row. Read per row, one
+entry with two currencies would let the user pick any other entry listed beside
+it, among look-alikes that could not be chosen without it.
+
+Proposal 0005 now says that where an entry is offered only because of the entry
+itself (it moves more than one currency, or the FX-leg gate would hold back its
+own postings), m is accepted on its line alone. A new m on a candidate without
+such a ground aborts the parse (exit 5). The same choice seen again is treated
+as before. Where the gate holds back the row's proposed postings, on trade
+screen rows and on multi-currency source accounts, every candidate line still
+takes m.
+
+The review-file specification and the parser already work this way.
+
+Fixes #206
