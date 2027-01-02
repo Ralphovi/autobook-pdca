@@ -16,16 +16,10 @@ SECURITY=() TOUCHED_TM=0
 for p in "${CHANGED[@]}"; do
   case "$p" in
     .oss-scanner/threat_model.md) TOUCHED_TM=1 ;;
-    src/autobook/*appl*|src/autobook/*session*|src/autobook/*money*|src/autobook/*review*| \
-    src/autobook/*redact*|src/autobook/*adapter*|src/autobook/*backend*|src/autobook/*llm*| \
-    src/autobook/*knn*|src/autobook/*threshold*|src/autobook/*classif*|src/autobook/*correlat*| \
-    src/autobook/*dedup*|src/autobook/*fitid*|src/autobook/*ingest*|src/autobook/*pack*| \
-    src/autobook/*launch*|src/autobook/*log*|src/autobook/*secret*|src/autobook/*credential*| \
-    src/autobook/*paperless*|src/autobook/*statement*|src/autobook/*admission*| \
-    src/autobook/*balance*|src/autobook/*staging*|src/autobook/*bill*|src/autobook/*match*| \
-    src/autobook/*document*|src/autobook/*doclink*|src/autobook/*stamp*|src/autobook/*disposition*| \
-    src/autobook/*export*|src/autobook/*corpus*|src/autobook/*rules*|src/autobook/*config*| \
-    src/autobook/*transfer*|src/autobook/*undo*|src/autobook/book/*| \
+    # Fail-safe (Act 2026-12-22, #65): every file of the package counts, `__init__.py` too, so
+    # a new module is covered without being named here. A list of names missed handback.py,
+    # the profiles that keep IBANs out of the output, and rule_pattern.py.
+    src/autobook/*| \
     AGENTS.md|SECURITY.md|docs/design/architecture/14-threat-model.md)
       SECURITY+=("$p") ;;
   esac
