@@ -1,0 +1,13 @@
+{
+  "mode": "stacked-pr",
+  "branch": "fix/370-the-current-gate-decides-the-offer",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/380",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-31",
+  "id_pending": false,
+  "patch_digest": "f8586534c102ce28516cb068c443aa08da2d863e495e5725c76af94f23e01cb6",
+  "cut_from": "97494d5a73dcc3b908960f5bc666e8dda03881f1",
+  "stacks_on": []
+}

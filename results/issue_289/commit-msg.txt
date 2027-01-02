@@ -1,0 +1,14 @@
+fix(review-file): name the private directory before the command
+
+`review-file --help` and architecture chapter 6 showed the command that writes
+the review file before saying to put the file in a directory of your own with
+mode 0700. Someone who copied the command on first sight could run it anywhere,
+and the file holds counterparty names and ledger entries.
+
+Both texts also said without qualification that the command creates the file
+private, although a default access control list of the directory overrides the
+umask. The directory step and that caveat now come before the command.
+
+Signed-off-by: Eduard R. <eduard@ralphovi.net>
+
+Fixes #289

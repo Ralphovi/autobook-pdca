@@ -1,0 +1,620 @@
+diff --git a/docs/design/architecture/05-building-block-view.md b/docs/design/architecture/05-building-block-view.md
+index 11bc6a9..0039040 100644
+--- a/docs/design/architecture/05-building-block-view.md
++++ b/docs/design/architecture/05-building-block-view.md
+@@ -1818,8 +1818,9 @@ leg in another currency is caught without its counterpart*), a pure check outsid
+ precedence table: a row's postings, what is known of the accounts' currencies and who
+ decided the row go in; the legs it holds, and what they make of the row, come out. It
+ imports neither `beancount` nor numpy and scikit-learn. `propose` runs it after
+-classification and on an early match, `decide` on the saved postings (*Review file*).
+-Apply has to run it again on its own load of the ledger (#38).
++classification and on an early match, `decide` on the saved postings and `review-file` on
++every row it lists (*Review file*). Apply has to run it again on its own load of the ledger
++(#38).
+ 
+ A **source account**, configured or with admitted statements in staging, has the union of
+ its configured currencies and those staging holds for it (declared, balance and line
+@@ -1997,6 +1998,23 @@ such a leg whatever the other gates say. A matched row is `(none)`; a row dispos
+ candidate lines, no-create, orphaned, trade and split rows, and refuses a `rejected` row;
+ of these the command feeds it candidate lines and split rows.
+ 
++**The FX-leg gate's result is the one in force** (#370). `review-file` runs the gate again
++over each row it lists, with the chart as loaded now, the configured currencies and those
++staging holds, also for a row of a source account that is not configured. The `FX gate:`
++comment, the offer, the marks and `reviews.gate_results` all hold that one result, not the
++one `propose` stored in `proposals.fx_gate`, which only `propose` writes. The `queued:`
++comment repeats staging's reason of the last `propose`. What is gated:
++
++- the proposed postings, as `decide` gates the saved ones, but that an account which is not
++  open on the row's date is held only where the stored result names it, so that a part
++  `propose` left out of a kept edit stays out;
++- for a row with no proposed postings, such as one whose destination validation discarded,
++  the accounts and currencies of the stored legs.
++
++Without a change since `propose` that is the stored result. A row whose deciding rule the
++gate would now exclude is offered as a guess is (`full` where an entry can be its match),
++and `a` with the account unchanged is refused; the next `propose` puts it out of scope.
++
+ **Entries under a row** (#299). `correlator.find_shown` reads, through the reader's
+ `existing` contract, what the ledger holds of every listed row, also of one `propose`
+ searched less for (a row the pairing queued, one of a multi-currency source, one with a
+@@ -2078,7 +2096,10 @@ specification lists none of these:
+ - A row with `match_held` whose reason does not tell of the entry (one the gate holds, or of
+   a source that is not configured) has "an entry already in the ledger may be this line, so a
+   is refused, whatever the account: m on `<line>` confirms it; else mark it s, or leave it at
+-  ?", without the `m` where `decide` would not take it.
++  ?", without the `m` where `decide` would not take it. Where the gate held the row at
++  `propose` and holds nothing of it now, and no line takes `m`, nothing can be decided: the
++  way out is another `propose`, which matches the entry without the gate (for a source that
++  is not configured, after configuring it again).
+ 
+ `may_premark` writes `a` only where every gate is recorded as passed (batch, FX-leg, no
+ `auto: false` rule, no ambiguity flag, not queued), the method is `rule` or `knn`, every
+diff --git a/src/autobook/pipeline/fx_gate.py b/src/autobook/pipeline/fx_gate.py
+index f6dd3c8..4f62c80 100644
+--- a/src/autobook/pipeline/fx_gate.py
++++ b/src/autobook/pipeline/fx_gate.py
+@@ -8,8 +8,8 @@ money into an account of another currency. The gate looks at the postings a row
+ and tells which of them it holds, and what that makes of the row. It is a structural check
+ outside the precedence table. It is pure: postings, what is known of the accounts'
+ currencies and who decided the row go in. ``autobook propose`` runs it after
+-classification and on an early match, ``decide`` on the saved postings; apply has to run
+-it again on its own load of the ledger (#38).
++classification and on an early match, ``decide`` on the saved postings and ``review-file``
++on every row it lists; apply has to run it again on its own load of the ledger (#38).
+ 
+ Pipeline module: must never import `beancount`. ``decide`` uses it, so it must load
+ neither numpy nor scikit-learn either.
+diff --git a/src/autobook/pipeline/review_file.py b/src/autobook/pipeline/review_file.py
+index 2535b94..e036efa 100644
+--- a/src/autobook/pipeline/review_file.py
++++ b/src/autobook/pipeline/review_file.py
+@@ -8,9 +8,11 @@ Design: `docs/design/architecture/05-building-block-view.md` (*Review file*), pr
+ record it implies out. It reads nothing and is deterministic. :func:`review_pending`
+ feeds it what staging holds and what the loaded ledger holds of each row, and records the
+ review; ``autobook review-file`` runs it. Staging records no batch, rule-``auto`` or
+-ambiguity gate yet, so every row the command shows is ``?``. It does record the FX-leg
+-gate's result, and the file shows it. A row whose proposal the user has typed over has no
+-``rule`` or ``knn`` comment.
++ambiguity gate yet, so every row the command shows is ``?``. The FX-leg gate runs again
++over each listed row (:func:`_legs_now`), so that the comment, the offer and the record hold
++its result under the ledger and configuration the review is written from, not the one
++`propose` stored. A row whose proposal the user has typed over has no ``rule`` or ``knn``
++comment.
+ 
+ Under each row stand the entries of the ledger that are its match or hold it back, as
+ :func:`autobook.pipeline.correlator.find_shown` finds them: the exact-match candidates of
+@@ -304,7 +306,6 @@ class Confirming:
+     change_parts: tuple[int, ...] = ()  # on these posting lines of a proposed split
+     own: bool = False  # an account that has to change is one of the user's own
+     multi: bool = False  # so a line of a multi-currency source takes none of the user's
+-    stale: bool = False  # the FX-leg gate's result is not the one the file shows
+ 
+ 
+ @dataclass(frozen=True, kw_only=True)
+@@ -357,6 +358,8 @@ class ReviewRow:
+     configured: bool = True  # the source account is in the configuration
+     # An entry may be the row's line (``match_held``), and the queue reason does not say so.
+     may_be_in_ledger: bool = False
++    # The FX-leg gate held the row when `propose` ran, and holds nothing of it now.
++    released: bool = False
+ 
+     def __post_init__(self) -> None:
+         if not _PROPOSAL_ID.fullmatch(self.proposal_id):
+@@ -724,8 +727,6 @@ def _creates(row: ReviewRow, row_id: str) -> str:
+     if not facts.creatable:
+         return "this row cannot be created as shown"
+     if not facts.change:
+-        if facts.stale:
+-            return "a leaves the row as it is until `autobook propose` has run again"
+         return _BOOKS_AGAIN
+     text = f"a needs {_needed(row, row_id)} first"
+     if facts.own:
+@@ -776,6 +777,10 @@ def _may_be(row: ReviewRow, row_id: str, offer: Offer) -> str | None:
+     if not row.may_be_in_ledger:
+         return None
+     taking = [line for line in row.candidates if _takes_m(row, line, offer)]
++    # Where the gate has let the row go, `m` is not offered, and `a` stays refused until the
++    # next `propose` has searched without the gate.
++    if row.released and not taking:
++        return _MAY_BE_IN_LEDGER + (_SEARCH_AGAIN if row.configured else _CONFIGURE)
+     way = f"{_m_on(_named(row_id, taking))}; else " if taking else ""
+     return f"{_MAY_BE_IN_LEDGER}{way}mark it s, or leave it at ?"
+ 
+@@ -1142,7 +1147,8 @@ class Books:
+ def _from_staging(pending: staging.PendingProposal) -> ReviewRow:
+     """What staging holds of the row. It records no batch gate; what is not recorded
+     stays unset, so the row is ``?``. What the ledger holds of the row is added by
+-    :func:`_with_entries`.
++    :func:`_with_entries`, which also replaces the stored FX-leg result in ``fx_legs`` by the
++    one in force. ``may_be_in_ledger`` goes by the stored one, as the queue reason does.
+ 
+     ``method`` describes what the classifier proposed. Where the user has typed over that
+     (:func:`autobook.staging.holds_typed`), it is left out, so the row has no comment that
+@@ -1315,6 +1321,10 @@ def _lines(
+     return tuple(lines), tuple(screens)
+ 
+ 
++def _open_on(account: CoaAccount, date: datetime.date) -> bool:
++    return account.open <= date and (account.close is None or date <= account.close)
++
++
+ def _unbookable(
+     account: CoaAccount | None,
+     date: datetime.date,
+@@ -1327,22 +1337,54 @@ def _unbookable(
+     allows it only where ``declared`` is false (AGENTS.md, *The currency is read*)."""
+     if account is None:
+         return "no such account in the ledger"
+-    if date < account.open or (account.close is not None and date > account.close):
++    if not _open_on(account, date):
+         return "the account is not open on the row's date"
+     if (account.currencies or declared) and currency not in account.currencies:
+         return "the account does not allow the row's currency"
+     return None
+ 
+ 
+-def _confirming(row: ReviewRow, books: Books, known: fx_gate.Accounts) -> Confirming:
+-    """What `a` on ``row`` would do, as `decide` judges it now."""
+-    chart = {":".join(a.path): a for a in books.coa.accounts}
+-    parts = [(p.account, cast("int", p.amount)) for p in row.splits]
+-    if not parts and row.destination:
+-        parts = [(row.destination, -row.amount)]
+-    postings = [(tuple(a.split(":")), row.currency, cents) for a, cents in parts]
+-    legs = fx_gate.held_legs(row.source_account, postings, known)
+-    excluded = {":".join(leg.account) for leg in legs if leg.result != fx_gate.UNKNOWN_CURRENCY}
++def _parts(row: ReviewRow) -> list[tuple[str, int]]:
++    """The destination postings proposed for ``row``, each an account and its cents."""
++    if row.splits:
++        return [(p.account, cast("int", p.amount)) for p in row.splits]
++    return [(row.destination, -row.amount)] if row.destination else []
++
++
++def _legs_now(
++    row: ReviewRow, chart: Mapping[str, CoaAccount], known: fx_gate.Accounts
++) -> tuple[FxLeg, ...]:
++    """The legs the FX-leg gate holds of ``row`` now (proposal 0005 section 7), where
++    ``row.fx_legs`` are those `propose` stored.
++
++    It gates the proposed postings. A row without any, such as one whose destination
++    validation discarded, it gates on the accounts and currencies of the stored legs. A
++    proposed account that is not open on the row's date it gates only where a stored leg
++    names it: one closed since is held as `decide` holds it, and one that `propose` left
++    out stays out."""
++    parts = _parts(row)
++    if parts:
++        named = {leg.account for leg in row.fx_legs}
++        moved = [
++            (account, row.currency, cents)
++            for account, cents in parts
++            if account in named or (account in chart and _open_on(chart[account], row.date))
++        ]
++    else:
++        # No amount changes the result, only that there is one.
++        moved = [(leg.account, leg.currency, 1) for leg in row.fx_legs]
++    postings = [(tuple(a.split(":")), currency, cents) for a, currency, cents in moved]
++    return tuple(
++        FxLeg(":".join(leg.account), leg.currency, leg.result)
++        for leg in fx_gate.held_legs(row.source_account, postings, known)
++    )
++
++
++def _confirming(row: ReviewRow, chart: Mapping[str, CoaAccount]) -> Confirming:
++    """What `a` on ``row`` would do, as `decide` judges it now. ``row.fx_legs`` are the
++    FX-leg gate's result in force (:func:`_legs_now`)."""
++    parts = _parts(row)
++    excluded = {leg.account for leg in row.fx_legs if leg.result != fx_gate.UNKNOWN_CURRENCY}
+     change = [
+         number
+         for number, (account, _) in enumerate(parts, 1)
+@@ -1357,8 +1399,6 @@ def _confirming(row: ReviewRow, books: Books, known: fx_gate.Accounts) -> Confir
+         change_parts=tuple(change) if row.splits else (),
+         own=any(a in chart and chart[a].root in ("assets", "liabilities") for a in changed),
+         multi=bool(row.multi_currency),
+-        stale={(leg.account, leg.currency, leg.result) for leg in legs}
+-        != {(tuple(f.account.split(":")), f.currency, f.result) for f in row.fx_legs},
+     )
+ 
+ 
+@@ -1376,6 +1416,7 @@ def _with_entries(
+     for account, configured in books.sources.items():
+         currencies.setdefault(account, set()).update(configured)
+     known = fx_gate.accounts_of(currencies, books.coa)
++    chart = {":".join(a.path): a for a in books.coa.accounts}
+     matched = {p.proposal_id: p.matched_entry for p in pending if p.matched_entry}
+     found = correlator.find_shown(
+         [_transfer_row(p) for p in pending],
+@@ -1395,12 +1436,16 @@ def _with_entries(
+             raise UnshowableRowError(row.proposal_id, entry=True) from None
+         matching = [line for line in candidates if line.kind == "m"]
+         held = {entry.identity for line in matching for entry in line.entries}
++        # The one result that the comment, the offer, the marks and the record go by.
++        legs = _legs_now(row, chart, known)
+         row = replace(  # noqa: PLW2901 - the row, completed
+             row,
+             multi_currency=len(currencies.get(row.source_account, ())) > 1,
++            fx_legs=legs,
++            released=bool(row.fx_legs) and not legs,
+             # A section 7 confirmation on the row's own ground: the gate holds its postings,
+             # and an entry can be its match (the spec, *Offer*).
+-            fx_ground=bool(row.fx_legs and matching),
++            fx_ground=bool(legs and matching),
+             candidates=candidates,
+             screens=screens,
+             in_ledger=row.match is not None and row.match.entry not in held and not ledger.lost,
+@@ -1410,7 +1455,7 @@ def _with_entries(
+             claimed=ledger.claimed,
+             configured=row.source_account in books.sources,
+         )
+-        shown.append(replace(row, confirming=_confirming(row, books, known)))
++        shown.append(replace(row, confirming=_confirming(row, chart)))
+     return shown
+ 
+ 
+diff --git a/tests/review_file_cases.py b/tests/review_file_cases.py
+index fe1620f..44e3ce8 100644
+--- a/tests/review_file_cases.py
++++ b/tests/review_file_cases.py
+@@ -123,12 +123,9 @@ TRADE_NONE = Defect(
+     "On a trade line shown with `(none)`, `decide` takes an account typed over it, where a"
+     " trade line's account is fixed."
+ )
+-STORED_GATE = Defect(
+-    "`review-file` shows the FX-leg gate's result that `propose` stored, not the one in force,"
+-    " so its `a` is left out with exit 0, where C231 has the result shown and exit 5."
+-)
+ 
+ # Tests that cover several parts.
++GATE_IN_FORCE = tc("test_an_offered_match_shows_the_gate_on_what_is_proposed_now")
+ ABORTS = td("test_a_file_that_does_not_parse_aborts_with_its_line_number")
+ WRITTEN_ABORTS = td("test_a_split_the_user_writes_that_breaks_a_rule_aborts")
+ ABUSES = td("test_the_parsers_abuse_cases_abort_and_record_nothing")
+@@ -1032,18 +1029,18 @@ CASES: dict[str, dict[str, Cover]] = {
+         "`?`; one line, `-`, the own account in its column, no posting lines": X,
+         "`fx_confirmation`, `fx_offered`, null, H in `shown.exact`; the comment": X,
+         "`a`: an approved create, the match cleared": X,
+-        "proposed to the own account: `?`, `full`, null, the gate's result": STORED_GATE,
++        "proposed to the own account: `?`, `full`, null, the gate's result": GATE_IN_FORCE,
+         "proposed to the own account: the comment": X,
+-        "proposed to the own account, `a`: exit 5": STORED_GATE,
++        "proposed to the own account, `a`: exit 5": GATE_IN_FORCE,
+         "proposed to the own account, an expense typed over: the edit kept": X,
+         "no account proposed: `?`, `(none)`, `fx_confirmation`, null": X,
+         "no account proposed: the comment": X,
+         "no account proposed, `a`: exit 5": X,
+         "no account proposed, an expense typed: an approved create": X,
+         "no account proposed, an own account typed: the edit kept": X,
+-        "a split proposed: `?`, `(split)`, `full`, null, the gate's result": STORED_GATE,
++        "a split proposed: `?`, `(split)`, `full`, null, the gate's result": GATE_IN_FORCE,
+         "a split proposed: the comment names the part": X,
+-        "a split proposed, `a`: exit 5": STORED_GATE,
++        "a split proposed, `a`: exit 5": GATE_IN_FORCE,
+         "a split proposed, an expense typed on that part: the edit kept": X,
+         "an expense typed over `(split)`: exit 5": X,
+         "each edit kept: `pending`, the `search` match and its claim kept": X,
+diff --git a/tests/test_review_candidates.py b/tests/test_review_candidates.py
+index 346f9f1..ffefbce 100644
+--- a/tests/test_review_candidates.py
++++ b/tests/test_review_candidates.py
+@@ -29,7 +29,7 @@ from typing import Any
+ 
+ import pytest
+ 
+-from tests.test_propose_classify import Result, marked, rule, shown, trade
++from tests.test_propose_classify import Result, marked, rule, shown, split_rule, trade
+ from tests.test_propose_correlate import OPENED, Ledger
+ 
+ A = "Assets:Checking"
+@@ -63,6 +63,10 @@ NOT_OPEN = "the account is not open on the row's date"
+ KEPT = "not approved, its edit is kept"
+ QUEUED = "queued, its source or clearing account cannot book it"
+ LEFT = "left as it was, the FX-leg gate's result is not the one the review showed"
++# The FX-leg gate's results, as the review shows them.
++FX_LEG = "FX leg"
++TWO = "two currencies"
++UNKNOWN = "destination currency unknown"
+ 
+ HELD = (
+     "#   an entry already in the ledger may be this line, so a is refused, whatever the account"
+@@ -1859,8 +1863,8 @@ def _split_in_staging(*parts: tuple[str, int]) -> str:
+         ("a closed account", f"a needs another account {EITHER}", (5, NOT_OPEN), (0, "")),
+         (
+             "proposed to an account of any currency since",
+-            "a leaves the row as it is until `autobook propose` has run again",
+-            (0, LEFT),
++            "a books the line again",
++            (0, ""),
+             (0, KEPT),
+         ),
+         (
+@@ -2656,3 +2660,255 @@ def test_an_entry_the_file_cannot_show_is_named_as_the_cause(world: Books) -> No
+     )
+     assert "huge" not in result.err
+     assert world.snapshot() == before
++
++
++# --- 11. the FX-leg gate's result is the one in force ------------------------------------
++
++
++def _guessed(world: Books, opens: str, *narrations: str) -> None:
++    """SHOP ONE, which a rule that only proposes leads into DEPOSIT, whose ``open`` names
++    ``opens``, and beside it an ordinary entry of each of ``narrations`` that fits it."""
++    world.reopen(DEPOSIT, opens)
++    world.rules(rule("shop", "SHOP", DEPOSIT) + "auto = false\n")
++    for narration in narrations:
++        world.paid(narration)
++    world.spent("SHOP ONE")
++
++
++def _gate_record(world: Books, text: str) -> list[tuple[str, str, str]]:
++    """The FX-leg gate's result that the review ``text`` records of SHOP ONE."""
++    (review,) = world.sql(
++        "SELECT gate_results FROM reviews WHERE review_id = ?", text.split()[2]
++    )
++    legs = json.loads(review["gate_results"])[world.proposal("SHOP ONE")]
++    return [(":".join(leg["account"]), leg["currency"], leg["result"]) for leg in legs]
++
++
++def _gate_line(account: str, result: str) -> str:
++    return f"#   FX gate: {account} EUR: {result}"
++
++
++def _gain_pounds(world: Books, source: str) -> None:
++    """The configuration lists GBP beside EUR for ``source``."""
++    world.configure(A, B, M, currencies={source: ("EUR", "GBP"), M: ("EUR", "GBP")})
++
++
++@pytest.mark.parametrize("configured", [True, False], ids=["configured", "not-configured"])
++def test_a_row_the_gate_no_longer_holds_is_offered_no_m(world: Books, configured: bool) -> None:
++    """DEPOSIT's ``open`` has been given the line's currency since `propose`. The queue
++    reason stays staging's. A source that is no longer configured is gated again too."""
++    _guessed(world, "", "one", "two")
++    queued = f"{UNKNOWN}; ambiguous match"
++    assert world.row("SHOP ONE")["queue_reason"] == queued
++    world.reopen(DEPOSIT, "EUR")
++    if not configured:
++        world.configure(B, M, currencies={M: ("EUR", "GBP")})
++
++    text = world.review()
++
++    assert world.baseline(text, "SHOP ONE")["offer"] == "no_chosen_match"
++    assert _gate_record(world, text) == []
++    assert world.comments(text, "SHOP ONE") == ["#   rule shop", f"#   queued: {queued}"]
++    world.refused(world.choose(text, "SHOP ONE", "one"), NOT_OFFERED)
++    world.accepted(world.mark(text, "SHOP ONE", "a"))
++    assert world.state("SHOP ONE") == ("approved", None, None, DEPOSIT)
++
++
++@pytest.mark.parametrize("proposed", ["account", "split"])
++def test_a_row_the_gate_holds_since_propose_is_offered_m(world: Books, proposed: str) -> None:
++    """DEPOSIT's ``open`` names no currency any more. Of a split, the comment names the
++    part's account."""
++    world.reopen(DEPOSIT, "EUR")
++    proposes = (
++        rule("shop", "SHOP", DEPOSIT)
++        if proposed == "account"
++        else split_rule("shop", "SHOP", FOOD, DEPOSIT)
++    )
++    world.rules(proposes + "auto = false\n")
++    world.paid("one")
++    world.paid("two")
++    world.spent("SHOP ONE")
++    row = world.row("SHOP ONE")
++    assert (row["fx_gate"], row["queue_reason"]) == ("[]", "ambiguous match")
++    world.reopen(DEPOSIT, "")
++
++    text = world.review()
++
++    assert world.baseline(text, "SHOP ONE")["offer"] == "full"
++    assert _gate_record(world, text) == [(DEPOSIT, "EUR", UNKNOWN)]
++    offered = world.m_on(text, "SHOP ONE", "one", "two")
++    assert world.comments(text, "SHOP ONE") == [
++        "#   rule shop",
++        "#   queued: ambiguous match",
++        f"{OFFERED}{offered}",
++        _gate_line(DEPOSIT, UNKNOWN),
++    ]
++    # The user saw the result, so `a` is approved, as after the next `propose`.
++    result = world.checked(world.mark(text, "SHOP ONE", "a"))
++    assert (result.code, result.err) == (0, "")
++    world.accepted(world.choose(text, "SHOP ONE", "one"))
++    assert world.state("SHOP ONE")[:3] == ("approved", world.content_hash("one"), "chosen")
++
++
++@pytest.mark.parametrize("proposed", ["account", "split"])
++@pytest.mark.parametrize(
++    ("destination", "result"),
++    [(DEPOSIT, FX_LEG), (B, TWO)],
++    ids=["fx-leg", "two-currencies"],
++)
++def test_a_row_the_gate_excludes_since_propose_takes_no_a(
++    world: Books, destination: str, result: str, proposed: str
++) -> None:
++    """Since `propose`, DEPOSIT's ``open`` names GBP only, or the configuration lists GBP
++    for B."""
++    proposes = (
++        rule("shop", "SHOP", destination)
++        if proposed == "account"
++        else split_rule("shop", "SHOP", FOOD, destination)
++    )
++    world.rules(proposes + "auto = false\n")
++    world.paid("one")
++    world.paid("two")
++    world.spent("SHOP ONE")
++    assert world.row("SHOP ONE")["fx_gate"] == "[]"
++    if destination == DEPOSIT:
++        world.reopen(DEPOSIT, "GBP")
++    else:
++        _gain_pounds(world, B)
++
++    text = world.review()
++
++    assert world.baseline(text, "SHOP ONE")["offer"] == "full"
++    assert _gate_record(world, text) == [(destination, "EUR", result)]
++    assert world.comments(text, "SHOP ONE")[-1] == _gate_line(destination, result)
++    world.refused(world.mark(text, "SHOP ONE", "a"), EXCLUDED)
++    world.accepted(world.choose(text, "SHOP ONE", "one"))
++
++
++@pytest.mark.parametrize("proposed", ["account", "split"])
++def test_an_offered_match_shows_the_gate_on_what_is_proposed_now(
++    world: Books, proposed: str
++) -> None:
++    """C231: the row is matched, and the configuration then lists GBP for B, into which it
++    has a proposed account or split. `propose` writes no proposal on a matched row, so the
++    test sets it with SQL."""
++    world.write("by hand", f"{A}  -10.00 EUR", f"{B}  10.00 EUR")
++    world.spent("SHOP ONE")
++    assert world.row("SHOP ONE")["matched_entry"] == world.content_hash("by hand")
++    _gain_pounds(world, B)
++    if proposed == "account":
++        world.set("SHOP ONE", proposed_account=B)
++    else:
++        world.set("SHOP ONE", proposed_splits=_split_in_staging((FOOD, 750), (B, 250)))
++
++    text = world.review()
++
++    row_id = world.row_id(text, "SHOP ONE")
++    assert shown(text)[row_id] == ("?", B if proposed == "account" else "(split)")
++    record = world.baseline(text, "SHOP ONE")
++    assert (record["offer"], record["held_match"]) == ("full", None)
++    assert _gate_record(world, text) == [(B, "EUR", TWO)]
++    where = "" if proposed == "account" else f" on {row_id}.2"
++    assert world.comments(text, "SHOP ONE") == [
++        _gate_line(B, TWO),
++        f"{OFFERED}{world.m_on(text, 'SHOP ONE', 'by hand')}; a needs another account{where}"
++        " first and then at most queues this row",
++    ]
++    world.refused(world.mark(text, "SHOP ONE", "a"), EXCLUDED)
++
++
++def test_an_unchanged_row_without_a_proposal_keeps_the_gates_result(world: Books) -> None:
++    """DEPOSIT's ``open`` names GBP only, so validation discarded it: the stored result is
++    all that names it."""
++    _guessed(world, "GBP", "one", "two")
++    assert world.row("SHOP ONE")["proposed_account"] is None
++
++    text = world.review()
++
++    assert world.baseline(text, "SHOP ONE")["offer"] == "full"
++    assert _gate_record(world, text) == [(DEPOSIT, "EUR", FX_LEG)]
++    assert world.comments(text, "SHOP ONE")[-1] == _gate_line(DEPOSIT, FX_LEG)
++
++
++@pytest.mark.parametrize(
++    ("opens", "result", "offer"),
++    [("EUR", None, "no_chosen_match"), ("", UNKNOWN, "full")],
++    ids=["not-held", "unknown"],
++)
++def test_a_row_without_a_proposal_is_gated_again_on_the_account_it_named(
++    world: Books, opens: str, result: str | None, offer: str
++) -> None:
++    _guessed(world, "GBP", "one", "two")
++    world.reopen(DEPOSIT, opens)
++
++    text = world.review()
++
++    assert world.baseline(text, "SHOP ONE")["offer"] == offer
++    legs = [] if result is None else [(DEPOSIT, "EUR", result)]
++    assert _gate_record(world, text) == legs
++    gates = [line for line in world.comments(text, "SHOP ONE") if "FX gate" in line]
++    assert gates == [_gate_line(DEPOSIT, leg) for _, _, leg in legs]
++
++
++@pytest.mark.parametrize("configured", [True, False], ids=["configured", "not-configured"])
++def test_one_candidate_the_gate_no_longer_holds_waits_for_propose(
++    world: Books, configured: bool
++) -> None:
++    """`decide` creates nothing beside an entry that waits, and `m` is not offered once the
++    gate holds nothing back: `propose` matches the entry by itself."""
++    _guessed(world, "", "by hand")
++    row = world.row("SHOP ONE")
++    assert (row["match_held"], row["queue_reason"]) == (1, UNKNOWN)
++    world.reopen(DEPOSIT, "EUR")
++    if not configured:
++        world.configure(B, M, currencies={M: ("EUR", "GBP")})
++
++    text = world.review()
++
++    assert world.baseline(text, "SHOP ONE")["offer"] == "no_chosen_match"
++    assert _gate_record(world, text) == []
++    way = SEARCH_AGAIN if configured else CONFIGURE
++    assert world.comments(text, "SHOP ONE") == [
++        "#   rule shop",
++        f"#   queued: {UNKNOWN}",
++        f"{HELD}: {way.removeprefix(BOOKED_BESIDE)}",
++    ]
++    world.refused(world.choose(text, "SHOP ONE", "by hand"), NOT_OFFERED)
++    world.refused(world.mark(text, "SHOP ONE", "a"), TO_CONFIRM)
++    if not configured:
++        world.configure(A, B, M, currencies={M: ("EUR", "GBP")})
++    world.propose_again()
++    row = world.row("SHOP ONE")
++    assert (row["disposition"], row["matched_entry"]) == (
++        "match_existing",
++        world.content_hash("by hand"),
++    )
++
++
++def test_an_account_closed_since_propose_is_still_gated(world: Books) -> None:
++    """The stored result names it, and `decide` gates what the file saves, closed or not."""
++    _guessed(world, "")
++    world.entries.append(f"2026-01-01 close {DEPOSIT}\n")
++    world.write_ledger()
++
++    text = world.review()
++
++    assert _gate_record(world, text) == [(DEPOSIT, "EUR", UNKNOWN)]
++    world.refused(world.mark(text, "SHOP ONE", "a"), NOT_OPEN)
++
++
++def test_an_account_propose_left_out_of_the_gate_stays_out(world: Books) -> None:
++    """A kept edit into an account that was closed before `propose`: that queues the row,
++    and the gate holds nothing there."""
++    world.reopen(DEPOSIT, "")
++    world.spent("GROCER ONE")
++    world.accepted(world.mark(world.review(), "GROCER ONE", "a", DEPOSIT))
++    world.entries.append(f"2026-01-01 close {DEPOSIT}\n")
++    world.write_ledger()
++    world.propose_again()
++    row = world.row("GROCER ONE")
++    assert (row["proposed_account"], row["fx_gate"]) == (DEPOSIT, "[]")
++
++    text = world.review()
++
++    assert [line for line in world.comments(text, "GROCER ONE") if "FX gate" in line] == []
+diff --git a/tests/test_review_file_cases.py b/tests/test_review_file_cases.py
+index 9a485fb..1bf7d5e 100644
+--- a/tests/test_review_file_cases.py
++++ b/tests/test_review_file_cases.py
+@@ -24,7 +24,6 @@ from tests.review_file_cases import (
+     PENDING_SKIP,
+     PRE_MARK,
+     REASSERT,
+-    STORED_GATE,
+     TO_FILE,
+     TRADE_COMMENT,
+     TRADE_NONE,
+@@ -303,21 +302,13 @@ CONTRADICTED: Contradicted = {
+     TRADE_NONE: {
+         "C239": {"`(none)`, `a` with an account typed over it: exit 5"},
+     },
+-    STORED_GATE: {
+-        "C231": {
+-            "proposed to the own account: `?`, `full`, null, the gate's result",
+-            "proposed to the own account, `a`: exit 5",
+-            "a split proposed: `?`, `(split)`, `full`, null, the gate's result",
+-            "a split proposed, `a`: exit 5",
+-        },
+-    },
+ }
+ 
+ NONE_CONTRADICTED: Contradicted = {}
+ 
+ # How many parts no test covers though one could: `untested` or `defect`. #344 waits for
+ # them. A test that is written lowers the number; nothing raises it unseen.
+-OPEN_PARTS = 377
++OPEN_PARTS = 373
+ 
+ _ISSUE = re.compile(r"#[1-9][0-9]*")
+ 

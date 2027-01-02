@@ -1,0 +1,13 @@
+{
+  "mode": "stacked-pr",
+  "branch": "fix/364-hold-the-other-currency-side-of-an-fx-leg",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/379",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-31",
+  "id_pending": false,
+  "patch_digest": "0a253562dca868c979f1f0a624502c3fccd438e5948bfe61d3247515d627c1b0",
+  "cut_from": "ad5ae74372c2f26e13467dd576abc85cc0c93628",
+  "stacks_on": []
+}

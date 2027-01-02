@@ -1,0 +1,1845 @@
+diff --git a/.oss-scanner/threat_model.md b/.oss-scanner/threat_model.md
+index cbc081e..d57e94c 100644
+--- a/.oss-scanner/threat_model.md
++++ b/.oss-scanner/threat_model.md
+@@ -213,7 +213,12 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+     digits taken from the producer strings), and so is every line of standard error `propose` writes about a statement
+     (its argument position and the reason, followed at most by argument positions or by the
+     checksums of statements it does not reconcile with): a memo, name, account or institution ID, amount or
+-    path never reaches either, or a stored reason. The store directory is mode 0700 and the
++    path never reaches either, or a stored reason. **One exception**, on standard error only:
++    after "opening balance does not match the ledger" the line names the ledger account, the
++    day, the ledger's balance, the statement's derived opening balance and their difference,
++    and after "the ledger's balance is not a whole number of cents" the account and the day,
++    since the user needs them to correct the ledger. The stored reason and `--json` hold none
++    of them, and no memo, name, institution ID or path is shown. The store directory is mode 0700 and the
+     file 0600, and a store with wider permissions, another owner or an unknown schema version is
+     refused. There is no writer lock yet (#38): one call is one SQLite `BEGIN IMMEDIATE`
+     transaction, committed once or not at all; a recheck's rewritten record and a periodless
+@@ -249,7 +254,9 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+     - a missing predecessor, a failed balance check, a failed recheck or conflicting
+       closing balances, an overlap that does not match both ways (where only the
+       memo-format version differs, reported as "memo format changed", §4.6 rule 7), and
+-      the periodless rules (all below).
++      the periodless rules (all below);
++    - an opening balance that does not match the ledger (**opening against the ledger**,
++      below).
+   - The **coverage check** and the **balance check** are separate (proposal 0005 §5),
+     and both are judged **per currency**: a statement covers a day only in the
+     currencies it carries (its `CURDEF`, or the currency of a balance with a usable
+@@ -284,6 +291,16 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+     before the earliest admitted one starts; one whose earlier statements state no
+     dated balance), or an uncovered day that only defers (above). Every admitted
+     statement records how its check ended.
++  - **Opening against the ledger** (proposal 0005 §5). Where no admitted statement of the
++    source states a balance in the statement's currency that can anchor a check, and the
++    account has no bookmark in it, the statement's closing balance less its lines, back to
++    the first day of the unbroken coverage, must be the ledger's balance at the end of the
++    day before, or the statement is rejected whole and nothing is staged. A line whose only
++    `match_existing` candidate is dated before that first day has the entry's amount taken
++    out of the ledger's balance. It runs after every other admission rule, and only where
++    the statement states a dated closing balance and every day up to it is covered. The
++    check of an admitted statement still records that it was not possible: the ledger is
++    compared with and is no anchor.
+   - **Out of order:** each admitted statement whose check the new one changes is checked
+     again. A failing recheck rejects the new statement and holds the source, because
+     either file may be the wrong one. A recheck that lacks coverage is recorded as not
+@@ -1419,11 +1436,14 @@ that their financial data stays on their machine.
+     after the earlier through the later, every one of them covered, do not make up); or
+     a periodless statement is admitted onto anything but its chain's latest statement,
+     or with a failed check against it, or a periodless chain starts from a call that
+-    did not admit all its files. Not a finding: a statement admitted with its check
++    did not admit all its files; or a statement is admitted whose opening balance
++    disagrees with the ledger where the admission bullet (*Opening against the ledger*)
++    compares them. Not a finding: a statement admitted with its check
+     recorded as **not possible** for a reason the admission bullet lists, among them a
+     source's first statement (periodless or not) and an uncovered day further back in
+     the chain or after its period end, whose closing-balance assertion is then deferred
+-    until the day is covered; nor two closing balances on different dates that differ
++    until the day is covered; the account, day and amounts that standard error names for
++    a rejected opening balance; nor two closing balances on different dates that differ
+     by what the lines between them sum to, or that have a day between them not yet
+     covered (the pair is compared once it is);
+   - a reason to reject is turned into a line-level fix: on a source whose IDs are
+diff --git a/docs/design/architecture/05-building-block-view.md b/docs/design/architecture/05-building-block-view.md
+index 712bcdf..8bab66a 100644
+--- a/docs/design/architecture/05-building-block-view.md
++++ b/docs/design/architecture/05-building-block-view.md
+@@ -118,22 +118,23 @@ Wire shape, implemented in `autobook.contracts` for `corpus`, `coa` and
+   earlier GnuCash design (`type`, `placeholder`, `commodity`, `fraction`) and is
+   refused.
+ - `existing` is `{"contract", "version", "root_names", "files", "errors", "ids",
+-  "candidates", "screen", "settlement", "bookmarks", "invalid_bookmarks"}`,
+-  version 4. It answers a typed request
++  "candidates", "screen", "settlement", "bookmarks", "invalid_bookmarks",
++  "balances"}`, version 5. It answers a typed request
+   the pipeline builds: **searches** `(account, currency, amount_cents, date_from,
+   date_to)`, one per searched leg, **screen windows** `(account, currency, sign,
+   date_from, date_to)`, the **clearing accounts** (active and retired), the
+-  **settlement accounts**, the **known currencies** and **settlement windows**
+-  `(account, date_from, date_to)`, with inclusive dates. None of these has a
++  **settlement accounts**, the **known currencies**, **settlement windows**
++  `(account, date_from, date_to)`, with inclusive dates, and **balance queries**
++  `(account, currency, through)`. None of these has a
+   default, since a list left out would flag fewer trades. An `amount_cents` is
+   not zero and lies within ±2^63. `sign` is the direction of the searched
+   account's own movement, `"debit"` out of it (negative) or `"credit"` into it
+   (positive). A request's currency is a currency name as a ledger file spells it,
+   and its account components contain no `:`, since the reader joins them with
+   one. Version 1 had no `settlement` section and no trade-evidence flag,
+-  version 2 no bookmarks, and version 3 neither the content hash of an entry in
+-  `ids`, nor the date of an occurrence, nor the `loaded_*` fields of a bookmark;
+-  all are refused.
++  version 2 no bookmarks, version 3 neither the content hash of an entry in
++  `ids`, nor the date of an occurrence, nor the `loaded_*` fields of a bookmark,
++  and version 4 no balance queries and no `balances`; all are refused.
+   - `ids`, `candidates`, `screen` and `settlement` list transactions only,
+     whatever their flag, including those a user's plugin adds. The loader's
+     padding transactions are in none: each has the file and line of a `pad`
+@@ -237,6 +238,14 @@ Wire shape, implemented in `autobook.contracts` for `corpus`, `coa` and
+     window is narrowed by them, which is the pipeline's step (built for the
+     `match_existing` search and the screen of creates: *Correlator*, section
+     5.2).
++  - `balances` has one `{"query", "balance_cents"}` per balance query, in the
++    request's order. `query` is the `account`, `currency` and `through` date
++    asked for. `balance_cents` is the signed balance of that account and currency
++    at the end of `through`, summed as a bookmark's `loaded_balance_cents` is:
++    every transaction up to that day, the loader's padding included, posting to
++    the account itself, not to one below it; an account without postings has 0.
++    It is `null` where it cannot be given exactly in whole cents, which does not
++    fail the request.
+   - An `entry` has every field the content hash covers: `date`, `flag`, `payee`,
+     `narration`, `tags`, `links` and `postings` (`account`, `flag`, `units`,
+     `cost`, `price`). The entry's `flag`, `payee` and `narration` are `null` where
+@@ -277,7 +286,7 @@ Wire shape, implemented in `autobook.contracts` for `corpus`, `coa` and
+ |----------|-----------|---------|-------|
+ | `corpus` | ledger package → pipeline | One row per historical transaction with exactly two postings, one of them in a configured source account, both in the same currency, neither with a cost or a price, and none in a commodity the ledger declares as a security (proposal 0005 §4.4; the wire format is unchanged, only eligibility): `(raw memo, amount_cents, sign, source_account, destination_account, post_date)`, every one with provenance `observed`. `corrected` rows never come from the ledger; the pipeline adds them from staging. | Implemented, version 1, unchanged; read from the ledger since B0 |
+ | `coa` | ledger package → pipeline | The live account list. Per account: the path (a component list); the root category (`assets`, `liabilities`, `equity`, `income`, `expenses`, whatever the ledger's root names are); the date of its `open` directive; the date of its `close` directive, or null; the currencies its `open` directive allows (empty means any). | Implemented, version 2 (B0) |
+-| `existing` | ledger package → pipeline | Autobook IDs found in the ledger, each with its file and line and the entry as loaded (idempotency). For every searched account (a source account and each transfer destination leg), the match candidates in a date window, each with its claim key (the `autobook-id` if it has one, else the content hash), its **content hash** and its review fingerprint (what approvals bind to, proposal 0005 §18.1), claim-blind (the pipeline applies claims; proposal 0005 §4.4), for the `match_existing` search; for every settlement account also its settlement-window evidence: every entry in the window moving that account, trade evidence or ordinary, at any amount, claim-blind, independent of the exact-match filter (proposal 0005 §18.1). The ledger's root-name options. Every loaded file with its SHA-256. The errors the load reported. Per candidate, its date, payee, narration and postings, its net movement per account and currency, and a **trade-evidence** flag computed by the reader (proposal 0005 §18.1).  Also, per source account and per searched destination leg into one of the user's accounts (unimported ones included), the raw, claim-blind movements for §7's amount-independent transfer screen in each line's window, in that account's own sign and currency, as a list of occurrences (each with its `autobook-id`, fingerprint, date and the ID's ledger-wide count; proposal 0005 §4.4). Per statement account and currency, the bookmark, with what the load holds of its reconciled period, and every `autobook-reconciled` directive that does not count, with the reason (proposal 0005 §11.3).| Version 4 implemented: IDs, candidates with their trade-evidence flag, screen, settlement-window evidence, bookmarks and invalid bookmarks, root names, files and errors |
++| `existing` | ledger package → pipeline | Autobook IDs found in the ledger, each with its file and line and the entry as loaded (idempotency). For every searched account (a source account and each transfer destination leg), the match candidates in a date window, each with its claim key (the `autobook-id` if it has one, else the content hash), its **content hash** and its review fingerprint (what approvals bind to, proposal 0005 §18.1), claim-blind (the pipeline applies claims; proposal 0005 §4.4), for the `match_existing` search; for every settlement account also its settlement-window evidence: every entry in the window moving that account, trade evidence or ordinary, at any amount, claim-blind, independent of the exact-match filter (proposal 0005 §18.1). The ledger's root-name options. Every loaded file with its SHA-256. The errors the load reported. Per candidate, its date, payee, narration and postings, its net movement per account and currency, and a **trade-evidence** flag computed by the reader (proposal 0005 §18.1).  Also, per source account and per searched destination leg into one of the user's accounts (unimported ones included), the raw, claim-blind movements for §7's amount-independent transfer screen in each line's window, in that account's own sign and currency, as a list of occurrences (each with its `autobook-id`, fingerprint, date and the ID's ledger-wide count; proposal 0005 §4.4). Per statement account and currency, the bookmark, with what the load holds of its reconciled period, and every `autobook-reconciled` directive that does not count, with the reason (proposal 0005 §11.3). For each balance query, the account's balance at the end of the day asked for (admission's check of a first statement against the ledger, proposal 0005 §5).| Version 5 implemented: IDs, candidates with their trade-evidence flag, screen, settlement-window evidence, bookmarks and invalid bookmarks, balances, root names, files and errors |
+ | `apply-in` | pipeline → ledger package | Approved rows: `proposal_id`, disposition, source and destination accounts (or split specification), `amount_cents`, currency, date, narration, optional document URL, optional match hash; for a trade create its expected clearing account; for a match how it was decided and its canonical identity; and every check input apply, read-back and recovery need, all journaled: approval baselines, FX gate inputs and results, the clearing-account registry, the claims and claim fingerprints the screens rely on, the holds in force and the closing-balance inputs (proposal 0005 §4.4, which points to the `apply-in` specification for the field-by-field list). | Designed, not implemented |
+ | `positions` (S2) | ledger package → pipeline | Per investment account and commodity: units on a date, lots with cost and date, the booking method, each commodity's ISIN and any declared `ofx-secid:`. With S2, `apply-in` also carries units, commodity, cost or price and the lots reduced (proposal 0005 §4.4, §18). | Planned with S2 |
+ | `apply-out` | ledger package → pipeline | Per row `{proposal_id, entry, status}`, where `applied` is reported only after the read-back and every assertion have passed; per batch the assertion results. | Designed, not implemented |
+@@ -494,7 +503,10 @@ recorded and no line staged, if:
+   admitted balances over admitted coverage alone, which can hold the
+   source; proposal 0005 §5);
+ - it overlaps an admitted statement, on the days both cover (proposal 0005
+-  §5), in a way the overlap rule cannot resolve (proposal 0002 §3.4).
++  §5), in a way the overlap rule cannot resolve (proposal 0002 §3.4);
++- no admitted statement states a balance it could be checked from, and its
++  opening balance, derived from its closing balance, is not the ledger's (the
++  **opening against the ledger**, proposal 0005 §5; *As built*, below).
+ 
+ Every statement gets a `statements` row, keyed by the checksum of the OFX file,
+ so handing over a file that was already **admitted** changes nothing. A
+@@ -555,8 +567,9 @@ the same-date comparison only, as the admitted ones agree among themselves). Tha
+ admitted statements and lines of each source once more, however many statements the file
+ holds, and compares with the nearest admitted balance.
+ A rejection records a fixed, value-free
+-reason: never a memo, name, account or institution ID, amount or path. What is built, in the
+-order the checks run:
++reason: never a memo, name, account or institution ID, amount or path. Standard error holds no
++such value either, with one exception, the opening against the ledger below. What is built, in
++the order the checks run:
+ 
+ - the file: copies of one file with different producers or originals ("one file, two
+   producers", "one file, two originals"), parse failure, OFX 2.x, another header,
+@@ -638,7 +651,8 @@ order the checks run:
+   each proposal once however many statements hold it; on the days this statement covers the
+   overlap rule has made them its own. There
+   is no ledger seeding and no declared gap: a source's first statement records
+-  `no_predecessor`;
++  `no_predecessor`, and the ledger is only compared with (*opening against the ledger*,
++  below);
+ - **the pair rule**, once the statement's own check has not failed: in each currency, any two
+   dated closing balances with every day after the earlier one's through the later one's
+   covered (this statement's days included) must differ by the lines on those days, from
+@@ -655,11 +669,35 @@ order the checks run:
+   periodless chain's", "periodless statement out of order" (a closing date not after the
+   predecessor's, so also one before the source's first), "line before the previous
+   statement's closing date", and a check from the predecessor's closing balance that fails
+-  ("previous statement not admitted, or lines do not reconcile", without a hold).
++  ("previous statement not admitted, or lines do not reconcile", without a hold). Its first
++  statement alone is compared with the ledger (below).
+   `coverage_start` is the day after the predecessor's closing date. A source with no admitted
+   statement starts its chain only from a call in which all its files are admitted, and none
+   from a call holding a rejected file attributed to no single source; what is withdrawn takes
+   with it the holds raised only against it.
++- **opening against the ledger** (#355), after every rule above, so that a statement they
++  reject keeps their reason and holds. A statement is judged if it states a dated closing
++  balance, no admitted statement of the source states a balance in that currency that can
++  anchor a check (whenever it is dated), the account has no bookmark in that currency, and
++  every day from its `coverage_start` through the balance's date is covered in it.
++  `coverage_start` is here the first day of the unbroken coverage that holds the statement,
++  so a first closing balance that chains back over statements without one is checked with
++  their lines too. The closing balance less every line from that day through its date must
++  be the ledger's balance in the account and currency at the end of the day before (the
++  `existing` contract's `balances`: pad-filled amounts count, another currency and a
++  sub-account do not; before the first day of the calendar it is zero). Each line, staged
++  ones included, is searched as `match_existing` searches it, for a source with several
++  currencies too: a line with exactly one candidate dated before `coverage_start` has that
++  entry's amount taken out of the ledger's balance, each entry once. Claims count as in
++  `propose`'s own search, so a match an earlier run proposed still counts, and nothing is
++  matched or claimed here. A failure is "opening balance does not match the ledger", or "the
++  ledger's balance is not a whole number of cents" where the contract gives no balance;
++  neither holds the source, nothing is staged, and the file is judged again when handed over
++  again. The record of an admitted statement's check is unchanged (`not_possible`): the
++  ledger is no anchor. For these two reasons alone, standard error also names, in brackets
++  after the reason, the ledger account and the day and, for a mismatch, both balances and
++  their difference, since the user needs them to correct the ledger. The recorded reason and
++  `--json` hold none of them.
+ 
+ Before any file is judged, a source whose `periodless` setting differs from the one recorded
+ on its admitted statements refuses the run with exit code 3 (proposal 0005 §9.3), and nothing
+@@ -3174,9 +3212,13 @@ never the ledger. It starts no editor or other program.
+   message names the record's or argument's position and never the checksum or the producer
+   string.
+ - Standard error carries one line per rejected file: `file N: rejected: REASON`, with the
+-  argument position and the fixed reason only. Standard output carries `file N: admitted` or
+-  `skipped` for the rest, or with `--json` one document, a list of `{position, checksum, status,
+-  reason}`.
++  argument position and the fixed reason, followed in brackets at most by argument positions
++  or statement checksums. The one exception is the two reasons of the opening against the
++  ledger (*Admission and dedup*, above), whose brackets name the ledger account and the day,
++  and for a mismatch the ledger's balance, the statement's opening balance and their
++  difference; never a memo, name, institution ID or path. Standard output carries `file N:
++  admitted` or `skipped` for the rest, or with `--json` one document, a list of `{position,
++  checksum, status, reason}`.
+ - While pending rows are `out_of_scope` (*FX-leg gate*), standard error also says how many
+   bank lines Autobook cannot book and the user has to book by hand, and in a second note
+   how many of them may be in the ledger already: the numbers only.
+diff --git a/docs/design/architecture/06-runtime-view.md b/docs/design/architecture/06-runtime-view.md
+index c976e6b..720d0b0 100644
+--- a/docs/design/architecture/06-runtime-view.md
++++ b/docs/design/architecture/06-runtime-view.md
+@@ -236,7 +236,13 @@ Admission is then the first thing `autobook propose` does with each OFX file.
+    after that as-of date or its period end or before its period start, or
+    with a time of day on `DTSTART` other than `000000`, or on `DTEND` or
+    `DTASOF` other than `000000` or `235959`, or without a usable `DTSTART`
+-   or `DTEND`, is rejected (proposal 0005 §5).
++   or `DTEND`, is rejected (proposal 0005 §5). Last, where the statement states
++   a closing balance, no admitted statement states one in that currency that
++   can anchor a check and the account has no bookmark in it, the statement is
++   compared with the ledger instead (**opening against the ledger**, proposal
++   0005 §5): the closing balance less the lines back to the first day of the
++   unbroken coverage must be the ledger's balance the day before, or the
++   statement is rejected.
+ 6. Record the statement with status `admitted`, together with its producer
+    string and original checksum if the driver gave them (a file whose
+    original checksum an admitted statement of the same source and currency already carries
+diff --git a/docs/design/architecture/09-build-order-and-roadmap.md b/docs/design/architecture/09-build-order-and-roadmap.md
+index d73b790..8452751 100644
+--- a/docs/design/architecture/09-build-order-and-roadmap.md
++++ b/docs/design/architecture/09-build-order-and-roadmap.md
+@@ -44,7 +44,7 @@ are the contracts between the ledger package and the rest (section 5.1).
+ | 1 | B0 | Spikes, recorded as tests (the licence was changed beforehand, [ADR-0005](../adr/0005-relicense-gpl-2-or-later.md)): a reader that emits `coa` and `corpus` from a synthetic ledger; content-hash stability; the root-name options check; what Fava and common editors do when the owned file is replaced under them; cost and price postings (exact weights, stable hashes, lots named through the ledger's booking) | The facts the write path rests on | done, apart from VS Code, which is checked by hand: the reader emits `coa` (version 2) and `corpus`; the content hash; the root-name options check; what Fava, vim and nano do when the owned file is replaced (ch.10); cost and price postings (`tests/ledger/test_cost_price.py`) |
+ | 3 | 2 + R1 | Corpus, rule mining, kNN, rolling-origin backtest harness. The corpus is exported from the existing ledger (proposal 0005 §14) | **The premise**: mined rules decide the head at measured held-out precision, and history is dense and consistent enough for kNN (k-nearest-neighbour) to abstain reliably on the **residual** the rules leave, measured on novel memos. No writes, no LLM (large language model). **Decision point; proposal 0004 is accepted or reworked on this result.** | partly built. Implemented, with tests: the `corpus` contract (parse and serialise), the normaliser with its profiles, the kNN index with both gates, rule mining (R1: creditor-ID and merchant-pattern candidates, held-out scoring), and the rolling-origin backtest with method `rule`, the kNN and token-Bayes results on the residual the rules leave, the token-Bayes control and the novel-stratum sweep, run as `autobook trial backtest` (or `python -m autobook.pipeline.trial backtest`); the reader that produces a corpus from a ledger (B0); and `autobook export`, which prints it (section 5.5). Not yet built: `autobook trial mine` and the candidate file (R2, #179). The tests use synthetic corpora and ledgers. The report on real history is recorded in [proposal 0004, *R1 result*](../proposals/accepted/0004-rules-first-mined-from-history.md#r1-result) (#181): mined rules decide 28.0 % of 21,310 held-out rows at 99.4 % precision, and kNN abstains reliably on the residual (97.3 % precision on 20.0 % of its novel rows, gates 0.4/0.9). **Decision: proceed**; proposal 0004 is accepted. |
+ | 4 | D0 + D2 | Paperless spikes for bills, then the linkage backtest | **The second premise**: linked bills resolve a meaningful share of the residual. Read-only. **Decision point** for D3 and D4; **proposal 0002 is accepted or revised on this report.** | done. Built, with tests on synthetic data: the read-only paperless client, the bill matcher and the linkage report (`python -m autobook.pipeline.trial linkage`), whose residual is the kNN's abstentions, not yet the full cascade's. The D0 checks and the report on real data are recorded in [proposal 0002, *D2 result*](../proposals/draft/0002-document-driven-booking-via-paperless.md#d2-result) (#182): 163 of the 13,438 rows the kNN abstains on gain a linked bill (1.2 %; 3.2 % from 2024, where bills are densest), a share bounded by how many payments in a private book have a bill. The share is small, so proposal 0002 is revised on it: **Decision: keep D3; defer D4** until there is meaningful demand for document-keyed rules. Accepting proposal 0002 is a separate step |
+-| 5 | 3 | OFX input, admission, staging, dedup | Statements become staged lines with stable keys; a bad statement is rejected whole | built, with tests on synthetic statements: the OFX parser and admission with the full balance chain (#30: #160, #161), and the staging store with dedup and the overlap rule (#31), run as `autobook propose`. Not yet built: the check of an account's first statement against the ledger's balance (proposal 0005 §5), so a first statement that disagrees with the ledger is not rejected for it; completing a statement, and admission against the bookmark that completion leaves in the ledger. The last two come with the writer (#274). Open follow-up: #173 (a changed memo format can be refused with the wrong reason) |
++| 5 | 3 | OFX input, admission, staging, dedup | Statements become staged lines with stable keys; a bad statement is rejected whole | built, with tests on synthetic statements: the OFX parser and admission with the full balance chain (#30: #160, #161), and the staging store with dedup and the overlap rule (#31), run as `autobook propose`; the check of an account's first statement against the ledger's balance (proposal 0005 §5) is built too (#355). Not yet built: completing a statement, and admission against the bookmark that completion leaves in the ledger. Both come with the writer (#274). Open follow-up: #173 (a changed memo format can be refused with the wrong reason) |
+ | 6 | 6 + R2 | Review file with its strict parser; rules file, rule engine and the candidate file for accepting mined rules. S1 waits for step 4 (order 7) | **The loop closes here**: real statements in, accepted rules first, proposals shown, decisions recorded. Until the writer exists, `autobook decide` records the saved review file's decisions to staging and nothing is written, so shadow mode is the default state | partly built. Built, with tests on synthetic data: the renderer and `autobook review-file` (#32); the strict parser and `autobook decide`, which refuses a file that is not private and records its decisions to staging (#33: #194, #195); the rules file, its engine and the precedence order (#42); and R2: `autobook trial mine` with the candidate file, `autobook rules accept`, and the count `decide` keeps of the corrections to rows a rule proposed, from which `trial mine` offers a corrected mined rule again (#179). `propose` classifies the pending rows through the rules file and kNN and records the result in staging, so the review shows the proposed account. Not yet built: pre-marking (#46), so every row is shown as `?`; a corrected mined rule's loss of its `auto` changes only what may be pre-marked, so it takes effect only then. The review-file specification is still a draft (#126, made stable by #197) |
+ | 7 | 4 | Correlation pass: transfers within and across batches, `match_existing`. S1: broker settlement lines to the clearing account (proposal 0005 §18.1) | No transfer booked twice, within a batch or across batches | partly built. Built, with tests on synthetic data: the `match_existing` search and its claims (#36), the transfer pairing pass with its `transfers_pending` reservations (#297), and the amount-independent screen of creates against booked entries (#298). `propose` runs all three in the transaction of its admission (#320). The FX-leg gate keeps a transfer into another currency from being booked, on proposals, early matches and in `decide` (#128). An account the user typed that `decide` could not approve is proposed by the next `propose`, after the same search, pairing and screen, with everything known that could make it a second booking in its queue reason (#317). A skipped row is `pending` again at the next `propose` and is searched like the others, so a line the user has booked by hand meanwhile is proposed as that entry's match (#279). The review file shows under each row the entries that match it or hold it back, where the user confirms a match, chooses one with `m` or books over them, and `decide` records the choice with what was shown (#299). Not yet built: S1 (#127) |
+ | 8 | 5 | Ledger writer: `init`, apply, read-back, assertions, undo; the entry-format, `apply-in` and recovery specifications | Writes are exact, whole or nothing, confirmed by read-back, idempotent and reversible | planned |
+diff --git a/docs/design/architecture/10-quality-risks-glossary.md b/docs/design/architecture/10-quality-risks-glossary.md
+index 5b49c2f..1687ace 100644
+--- a/docs/design/architecture/10-quality-risks-glossary.md
++++ b/docs/design/architecture/10-quality-risks-glossary.md
+@@ -93,7 +93,7 @@ The exit codes are those of the command line (section 5.5).
+ | Admission | Accepting a statement into staging: the OFX file parses, every line has a date, an amount in whole cents and a currency, the account ID is configured, the currency is one the ledger account's `open` directive declares, the balance check passes or is recorded as not possible (no predecessor, no closing balance, or a day not covered), the overlap rule is satisfied, and no other rule of proposal 0005 §5 rejects it. All or nothing per statement; recorded as `admitted` or `rejected` with a reason. |
+ | Approval | Saving the review file. Approves every row marked `a` in the saved file, as shown; nothing else reaches the ledger. |
+ | `autobook-id` | The metadata key under which a created entry carries its proposal ID. Written on entries Autobook creates and on nothing else. |
+-| Balance check | At admission, after dedup and the overlap rule, the source's lines since the latest admitted end-of-day closing balance of the same currency dated before the statement starts, from a statement covering that day (chaining), each counted once, must sum exactly to the statement's closing balance minus that one, in cents; uncovered days directly before the statement reject it, an older gap in the interval makes the check not possible (a periodless source's statements instead chain one after another, each from its predecessor's closing balance) (one after its period end, up to a later as-of date, defers the check); where the file states no closing balance or there is no earlier balance, recorded as not possible. After writing, the ledger's balance at the closing balance's as-of date, in its currency, must equal the stated closing balance minus the account's staged lines up to that date not yet applied, from every admitted statement (each counted once), with the counterpart and date-crossing adjustments of step 7; the check is deferred when an unapplied line may already be in the ledger, or a day up to the closing date is not covered by an admitted statement (proposal 0005 §10.3 step 7). |
++| Balance check | At admission, after dedup and the overlap rule, the source's lines since the latest admitted end-of-day closing balance of the same currency dated before the statement starts, from a statement covering that day (chaining), each counted once, must sum exactly to the statement's closing balance minus that one, in cents; uncovered days directly before the statement reject it, an older gap in the interval makes the check not possible (a periodless source's statements instead chain one after another, each from its predecessor's closing balance) (one after its period end, up to a later as-of date, defers the check); where the file states no closing balance or there is no earlier balance, recorded as not possible. A statement with no earlier admitted balance to be checked from, on an account without a bookmark, is instead compared with the ledger: its closing balance less its lines must be the ledger's balance before it, or it is rejected. After writing, the ledger's balance at the closing balance's as-of date, in its currency, must equal the stated closing balance minus the account's staged lines up to that date not yet applied, from every admitted statement (each counted once), with the counterpart and date-crossing adjustments of step 7; the check is deferred when an unapplied line may already be in the ledger, or a day up to the closing date is not covered by an admitted statement (proposal 0005 §10.3 step 7). |
+ | Batch | The rows processed in one run; the unit of refusal, of roll-back and of undo. Booked whole or not at all. |
+ | Category | A locale-neutral semantic label (`groceries`) that packs target instead of accounts. |
+ | CoA | Chart of accounts: the ledger's accounts, as declared by its `open` and `close` directives. Also the name of the reader's contract (`coa`) that lists them. |
+diff --git a/docs/design/proposals/draft/0005-beancount-ledger.md b/docs/design/proposals/draft/0005-beancount-ledger.md
+index ba1aecc..dbe739d 100644
+--- a/docs/design/proposals/draft/0005-beancount-ledger.md
++++ b/docs/design/proposals/draft/0005-beancount-ledger.md
+@@ -857,9 +857,10 @@ against the ledger, which leads. The statement's **derived opening
+ balance** — its closing balance minus its lines in the balance currency —
+ must equal the ledger's balance in the account and currency at the end of
+ the day before `coverage_start`, or the statement is rejected whole
+-("opening balance does not match the ledger"), with both amounts and the
+-difference in its reason and nothing staged; it is checked again when handed
+-over again, once the user has corrected the ledger. One adjustment is made,
++("opening balance does not match the ledger") with nothing staged. The reason
++is that fixed sentence; the account, the day, both amounts and the difference
++stand on standard error, not in the recorded reason. It is checked again when
++handed over again, once the user has corrected the ledger. One adjustment is made,
+ for an entry the user dated before the period that the bank booked inside
+ it: a line of the statement whose only `match_existing` candidate (§8.2) is
+ dated before `coverage_start` has that candidate's amount taken out of the
+@@ -3016,8 +3017,8 @@ printed with exactly two decimals from integer cents.
+   statement before the bookmark.
+ - **The first statement of an account** — no bookmark yet — is admitted only
+   if its opening balance agrees with the ledger's balance the day before it
+-  starts (§5, *Opening against the ledger*): a disagreement rejects it, with
+-  the difference, before any line is staged. Its days are then checked
++  starts (§5, *Opening against the ledger*): a disagreement rejects it, the
++  difference shown on standard error, before any line is staged. Its days are then checked
+   against the ledger as it stands when it completes: step 7 compares the
+   ledger's balance on its closing date, including every entry the user
+   wrote before Autobook, with the bank's. This is how **catching up** works. When the user
+@@ -4338,7 +4339,8 @@ What misreports silently if this is subtly wrong:
+     another currency than its chain's is rejected at admission; both until
+     the version gate is built (#46).
+   - There is no ledger seeding: a source's first statement records
+-    `not_possible`/`no_predecessor` (§5, *No predecessor*), and a periodless
++    `not_possible`/`no_predecessor` (§5, *No predecessor*; the ledger is only
++    compared with, *Opening against the ledger*), and a periodless
+     chain cannot start from an earlier statement than the first admitted one
+     ("periodless statement out of order").
+   - No gap can be declared (§5, *No predecessor*).
+diff --git a/src/autobook/book/reader.py b/src/autobook/book/reader.py
+index 0c9da97..45b4151 100644
+--- a/src/autobook/book/reader.py
++++ b/src/autobook/book/reader.py
+@@ -91,6 +91,8 @@ from autobook.contracts import (
+     _SHA256,
+     _SUM_CONTEXT,
+     PROPOSAL_ID,
++    BalanceQuery,
++    BalanceResult,
+     Bookmark,
+     BookmarkFault,
+     Candidate,
+@@ -314,6 +316,7 @@ class Reading:
+             ),
+             bookmarks=_with_loaded(bookmarks, self._entries, rows),
+             invalid_bookmarks=invalid,
++            balances=_balances(self._entries, request.balance_queries),
+         )
+ 
+     def _load_error(self) -> LedgerLoadError:
+@@ -1352,6 +1355,28 @@ def _moved_cents(
+     return int(cents) if cents == cents.to_integral_value() else None
+ 
+ 
++# --- balances ----------------------------------------------------------------------
++
++
++def _balances(
++    entries: Iterable[data.Directive], queries: tuple[BalanceQuery, ...]
++) -> tuple[BalanceResult, ...]:
++    """The balance each query asks for: over every transaction up to its day, the loader's
++    padding included, summed as a bookmark's is (:func:`_moved_cents`)."""
++    transactions = [entry for entry in entries if isinstance(entry, data.Transaction)]
++    return tuple(
++        BalanceResult(
++            query,
++            _moved_cents(
++                (entry for entry in transactions if entry.date <= query.through),
++                SEPARATOR.join(query.account),
++                query.currency,
++            ),
++        )
++        for query in queries
++    )
++
++
+ # --- helpers -----------------------------------------------------------------------
+ 
+ 
+diff --git a/src/autobook/cli.py b/src/autobook/cli.py
+index 212e48d..71c7fdc 100644
+--- a/src/autobook/cli.py
++++ b/src/autobook/cli.py
+@@ -560,7 +560,9 @@ def _admit(
+         coa, corpus, reading = _read_ledger(
+             config.main, [source.account for source in config.sources]
+         )
+-        outcomes = admission.admit_statements(store, config, coa, handed)
++        outcomes = admission.admit_statements(
++            store, config, coa, functools.partial(_existing, reading), handed
++        )
+         store.return_skipped()  # `s` means "not now"
+         # Every pending row, this call's or an earlier one's, on the same load.
+         classified = disposition.disposition_rows(
+diff --git a/src/autobook/contracts.py b/src/autobook/contracts.py
+index b3caa9c..1328e40 100644
+--- a/src/autobook/contracts.py
++++ b/src/autobook/contracts.py
+@@ -14,7 +14,7 @@ integer ``version``; a reader accepts only a name and version it knows::
+ 
+     {"contract": "corpus", "version": 1, "rows": [...]}
+     {"contract": "coa", "version": 2, "accounts": [...]}
+-    {"contract": "existing", "version": 4, "root_names": {...}, "files": [...], ...}
++    {"contract": "existing", "version": 5, "root_names": {...}, "files": [...], ...}
+ 
+ Three rules hold for every contract. ``parse_*`` rejects a document that breaks
+ one with :class:`ContractError`, and so does building a contract object directly,
+@@ -59,6 +59,8 @@ __all__ = [
+     "EXISTING_VERSION",
+     "PROPOSAL_ID",
+     "ROOTS",
++    "BalanceQuery",
++    "BalanceResult",
+     "Bookmark",
+     "BookmarkFault",
+     "Candidate",
+@@ -116,8 +118,8 @@ EXISTING_NAME: Final = "existing"
+ # Version 2 added each candidate's trade_evidence flag and the settlement section;
+ # version 3 added the bookmarks and the invalid bookmarks; version 4 added the content
+ # hash of each entry in ids, each occurrence's date and, per bookmark, what the load
+-# holds of its reconciled period.
+-EXISTING_VERSION: Final = 4
++# holds of its reconciled period; version 5 added the balance queries and their answers.
++EXISTING_VERSION: Final = 5
+ 
+ # An ``autobook-id`` of this form is Autobook's; any other value belongs to the
+ # user. Match it with ``fullmatch``.
+@@ -329,6 +331,23 @@ class SettlementWindow:
+         _window(self.date_from, self.date_to)
+ 
+ 
++@dataclass(frozen=True)
++class BalanceQuery:
++    """What is the balance of ``account`` in ``currency`` at the end of ``through``?
++
++    Of the account itself, none below it.
++    """
++
++    account: tuple[str, ...]
++    currency: str
++    through: datetime.date
++
++    def __post_init__(self) -> None:
++        _account(self.account, "account")
++        _currency(self.currency, "currency")
++        _plain_date(self.through, "through")
++
++
+ @dataclass(frozen=True)
+ class ExistingRequest:
+     """What the pipeline asks, and what the reader needs to flag trade evidence.
+@@ -344,6 +363,7 @@ class ExistingRequest:
+     settlement_accounts: tuple[tuple[str, ...], ...]
+     known_currencies: tuple[str, ...]
+     settlement_windows: tuple[SettlementWindow, ...]
++    balance_queries: tuple[BalanceQuery, ...]
+ 
+     def __post_init__(self) -> None:
+         _items(self.searches, "searches", ExistingSearch)
+@@ -352,6 +372,7 @@ class ExistingRequest:
+         _accounts(self.settlement_accounts, "settlement_accounts")
+         _currencies(self.known_currencies, "known_currencies")
+         _items(self.settlement_windows, "settlement_windows", SettlementWindow)
++        _items(self.balance_queries, "balance_queries", BalanceQuery)
+ 
+ 
+ # --- existing: the answer (reader -> pipeline) -------------------------------------
+@@ -624,6 +645,21 @@ class SettlementResult:
+                 _fail(f"entries[{i}]", "does not move the window's account")
+ 
+ 
++@dataclass(frozen=True)
++class BalanceResult:
++    """The balance a query asked for, in signed cents, over every transaction of the load
++    up to its day, the loader's padding included; None where it cannot be given exactly in
++    whole cents."""
++
++    query: BalanceQuery
++    balance_cents: int | None
++
++    def __post_init__(self) -> None:
++        _instance(self.query, "query", BalanceQuery)
++        if self.balance_cents is not None:
++            _integer(self.balance_cents, "balance_cents")
++
++
+ @dataclass(frozen=True)
+ class ExistingRootNames:
+     """What the main file names the five root categories."""
+@@ -776,6 +812,8 @@ class ExistingContract:
+     # count. Neither depends on the request.
+     bookmarks: tuple[Bookmark, ...]
+     invalid_bookmarks: tuple[InvalidBookmark, ...]
++    # One per balance query, in the request's order.
++    balances: tuple[BalanceResult, ...]
+ 
+     def __post_init__(self) -> None:
+         _instance(self.root_names, "root_names", ExistingRootNames)
+@@ -791,6 +829,7 @@ class ExistingContract:
+         _items(self.settlement, "settlement", SettlementResult)
+         _items(self.bookmarks, "bookmarks", Bookmark)
+         _items(self.invalid_bookmarks, "invalid_bookmarks", InvalidBookmark)
++        _items(self.balances, "balances", BalanceResult)
+         marked = {(mark.account, mark.currency) for mark in self.bookmarks}
+         if len(marked) != len(self.bookmarks):
+             _fail("bookmarks", "an account and currency is listed twice")
+@@ -1270,6 +1309,7 @@ _EXISTING_KEYS: Final = (
+     "settlement",
+     "bookmarks",
+     "invalid_bookmarks",
++    "balances",
+ )
+ _FILE_KEYS: Final = ("path", "sha256")
+ _ID_KEYS: Final = ("autobook_id", "file", "line", "count", "content_hash", "entry")
+@@ -1305,6 +1345,7 @@ _BOOKMARK_KEYS: Final = (
+ )
+ _IN_TRANSIT_KEYS: Final = ("identity", "count", "moved_cents")
+ _INVALID_BOOKMARK_KEYS: Final = ("file", "line", "reason")
++_BALANCE_QUERY_KEYS: Final = ("account", "currency", "through")
+ 
+ 
+ def parse_existing(document: object) -> ExistingContract:
+@@ -1326,6 +1367,7 @@ def parse_existing(document: object) -> ExistingContract:
+         invalid_bookmarks=_each(
+             body["invalid_bookmarks"], f"{where}.invalid_bookmarks", _parse_invalid_bookmark
+         ),
++        balances=_each(body["balances"], f"{where}.balances", _parse_balance),
+     )
+ 
+ 
+@@ -1493,6 +1535,24 @@ def _parse_invalid_bookmark(raw: object, where: str) -> InvalidBookmark:
+     return _build(where, InvalidBookmark, **_mapping(raw, where, _INVALID_BOOKMARK_KEYS))
+ 
+ 
++def _parse_balance(raw: object, where: str) -> BalanceResult:
++    result = _mapping(raw, where, ("query", "balance_cents"))
++    at = f"{where}.query"
++    query = _mapping(result["query"], at, _BALANCE_QUERY_KEYS)
++    return _build(
++        where,
++        BalanceResult,
++        query=_build(
++            at,
++            BalanceQuery,
++            account=_components(query["account"], f"{at}.account"),
++            currency=query["currency"],
++            through=_date(query["through"], f"{at}.through"),
++        ),
++        balance_cents=result["balance_cents"],
++    )
++
++
+ def serialise_existing(existing: ExistingContract) -> dict[str, Any]:
+     """The canonical document for ``existing``; ``parse_existing`` reads it back."""
+     roots = existing.root_names
+@@ -1585,6 +1645,17 @@ def serialise_existing(existing: ExistingContract) -> dict[str, Any]:
+             {"file": bad.file, "line": bad.line, "reason": bad.reason}
+             for bad in existing.invalid_bookmarks
+         ],
++        "balances": [
++            {
++                "query": {
++                    "account": list(result.query.account),
++                    "currency": result.query.currency,
++                    "through": result.query.through.isoformat(),
++                },
++                "balance_cents": result.balance_cents,
++            }
++            for result in existing.balances
++        ],
+     }
+ 
+ 
+diff --git a/src/autobook/pipeline/admission.py b/src/autobook/pipeline/admission.py
+index 2fdf0d3..eaccfac 100644
+--- a/src/autobook/pipeline/admission.py
++++ b/src/autobook/pipeline/admission.py
+@@ -30,7 +30,12 @@ The balance chain of section 5:
+ * a **periodless** source's statements chain one after another instead, each from its
+   predecessor's closing balance; its first call admits all its files or none. A source's
+   periodless setting cannot change once it has an admitted statement
+-  (:class:`GateRefused`).
++  (:class:`GateRefused`);
++* **opening against the ledger:** where no admitted statement states a balance that can
++  anchor a check and the account has no bookmark, the statement's closing balance less its
++  lines, back to the first day of the unbroken coverage, must be the ledger's balance the
++  day before (:func:`_opening`), or it is rejected. The ledger is no anchor: the record of
++  the check stays ``not_possible``.
+ 
+ **Dedup and overlap** (section 5), so that each bank line is staged once, however many
+ statements carry it:
+@@ -54,14 +59,18 @@ statements carry it:
+ What is rejected instead of resolved: a changed memo format (decision D3 of #160), and a
+ ``(checksum, ordinal)`` key that a source with changed ``ids`` staged as a bank ID
+ ("line key already staged"). Both fail closed and are checked again on the next handover.
+-There is no declared gap, no ledger seeding and no chain restart (D3).
++There is no declared gap, no ledger seeding and no chain restart (D3): the ledger is
++only compared with, above.
+ 
+ A reason is fixed text, but for the two version numbers of the memo-format reason,
+ which are digits of the producer strings. It never holds a memo, a name, an account or
+-institution ID, an amount or a path, so it can be recorded and shown as it is.
++institution ID, an amount or a path, so it can be recorded and shown as it is. The detail
++of an outcome is for standard error only and is never recorded; for the two reasons of the
++opening against the ledger it names the account and the day, and for a mismatch the
++balances too.
+ 
+ Pipeline module: must never import `beancount`; the ledger reaches it as
+-the ``coa`` contract.
++the ``coa`` and ``existing`` contracts.
+ """
+ 
+ from __future__ import annotations
+@@ -78,7 +87,14 @@ from typing import Final, Literal
+ 
+ from autobook import staging
+ from autobook.config import Config, Source
+-from autobook.contracts import CoaAccount, CoaContract
++from autobook.contracts import (
++    BalanceQuery,
++    CoaAccount,
++    CoaContract,
++    ExistingContract,
++    ExistingRequest,
++)
++from autobook.pipeline import correlator
+ from autobook.pipeline import statement_source as ofx
+ from autobook.staging import AdmittedStatement, BalanceCheck, StagedLine, Store
+ 
+@@ -125,6 +141,8 @@ PERIODLESS_OTHER_CURRENCY: Final = "currency differs from the periodless chain's
+ PERIODLESS_ORDER: Final = "periodless statement out of order"
+ PERIODLESS_EARLY_LINE: Final = "line before the previous statement's closing date"
+ PERIODLESS_UNLINKED: Final = "previous statement not admitted, or lines do not reconcile"
++OPENING_MISMATCH: Final = "opening balance does not match the ledger"
++OPENING_NOT_CENTS: Final = "the ledger's balance is not a whole number of cents"
+ 
+ _END_OF_DAY: Final = (None, "000000", "235959")
+ _DAY: Final = datetime.timedelta(days=1)
+@@ -135,6 +153,9 @@ _SYNTHESISED: Final = re.compile("[0-9a-f]{64}:[0-9]+")
+ 
+ Status = Literal["admitted", "skipped", "rejected"]
+ 
++# Answers one request of the `existing` contract, on the load of the ``coa``.
++Existing = Callable[[ExistingRequest], ExistingContract]
++
+ 
+ @dataclass(frozen=True)
+ class Handed:
+@@ -154,7 +175,9 @@ class Outcome:
+     checksum: str
+     status: Status
+     reason: str | None = None  # fixed text, for a rejection
+-    # Argument positions or statement checksums only, never a path or a value.
++    # For standard error only, never recorded: argument positions or statement checksums,
++    # or, for the two reasons of the opening against the ledger, the account, the day and
++    # the balances (:func:`_opening`). Never a memo, a name, an ID of the bank or a path.
+     detail: str | None = None
+ 
+ 
+@@ -187,10 +210,16 @@ class _Group:
+ 
+ 
+ def admit_statements(
+-    store: Store, config: Config, coa: CoaContract, files: Sequence[Handed]
++    store: Store,
++    config: Config,
++    coa: CoaContract,
++    existing: Existing,
++    files: Sequence[Handed],
+ ) -> list[Outcome]:
+     """Judge ``files`` against ``store`` and record every decision, in the fixed order.
+ 
++    ``existing`` answers for the ledger of ``coa``; what it raises is passed on.
++
+     The caller holds the store's transaction (:meth:`Store.transaction`): a statement
+     is staged by one write, and the call's decisions are committed once, or not at all.
+     Raises :class:`GateRefused`, having written nothing, where a source's periodless
+@@ -221,10 +250,10 @@ def admit_statements(
+         _name(s) for s in config.sources if s.periodless and not store.admitted(_name(s))
+     }
+     for group in ordered:
+-        decided[group.checksum] = _judge(store, config, coa, group)
+-    _retry(store, config, coa, ordered, decided)
++        decided[group.checksum] = _judge(store, config, coa, existing, group)
++    _retry(store, config, coa, existing, ordered, decided)
+     _all_or_none(store, config, ordered, decided, starting)
+-    _scan_rejected(store, config, coa, ordered, decided)
++    _scan_rejected(store, config, coa, existing, ordered, decided)
+ 
+     outcomes = []
+     for group in groups.values():
+@@ -290,6 +319,7 @@ def _retry(
+     store: Store,
+     config: Config,
+     coa: CoaContract,
++    existing: Existing,
+     ordered: list[_Group],
+     decided: dict[str, Outcome],
+ ) -> None:
+@@ -301,7 +331,7 @@ def _retry(
+         admitted = False
+         for group in ordered:
+             if decided[group.checksum].reason == MISSING_STATEMENT:
+-                decided[group.checksum] = _judge(store, config, coa, group)
++                decided[group.checksum] = _judge(store, config, coa, existing, group)
+                 admitted = admitted or decided[group.checksum].status == "admitted"
+ 
+ 
+@@ -338,6 +368,7 @@ def _scan_rejected(
+     store: Store,
+     config: Config,
+     coa: CoaContract,
++    existing: Existing,
+     ordered: list[_Group],
+     decided: dict[str, Outcome],
+ ) -> None:
+@@ -372,7 +403,7 @@ def _scan_rejected(
+         try:
+             _merged(group)
+             if group.refused is None:
+-                _statement(store, config, coa, group, _Known(), conflict)
++                _statement(store, config, coa, existing, group, _Known(), conflict)
+         except _Reject as exc:
+             pairs, detail = exc.pairs, exc.detail
+         if pairs:
+@@ -413,7 +444,9 @@ def _attributed(config: Config, group: _Group) -> str | None:
+ # --- one file -------------------------------------------------------------------------
+ 
+ 
+-def _judge(store: Store, config: Config, coa: CoaContract, group: _Group) -> Outcome:
++def _judge(
++    store: Store, config: Config, coa: CoaContract, existing: Existing, group: _Group
++) -> Outcome:
+     scanned = _scanned(group)
+     conflict = _scan(store, config, scanned, group.checksum)
+     known = _Known()
+@@ -421,7 +454,9 @@ def _judge(store: Store, config: Config, coa: CoaContract, group: _Group) -> Out
+         _merged(group)
+         if group.refused is not None:
+             raise _Reject(group.refused.reason)
+-        admitted, lines, rechecks = _statement(store, config, coa, group, known, conflict)
++        admitted, lines, rechecks = _statement(
++            store, config, coa, existing, group, known, conflict
++        )
+     except _Reject as exc:
+         _record_rejection(store, group, known, exc.reason)
+         detail = exc.detail or _detail(group, exc.reason)
+@@ -657,6 +692,7 @@ class _View:
+             for line in p.lines
+             if line.currency == currency
+         }
++        self._proposals = proposals
+         lines = sorted(proposals.values())
+         self._days = [day for day, _ in lines]
+         self._sums = list(itertools.accumulate((a for _, a in lines), initial=0))
+@@ -675,6 +711,22 @@ class _View:
+         self._anchors = [s for s in self.stated if s[0] <= s[2].last.toordinal()]
+         self._anchor_days = [day for day, _, _ in self._anchors]
+ 
++    def anchored(self) -> bool:
++        """Whether any statement states a balance that can anchor, on whatever day."""
++        return bool(self._anchors)
++
++    def run_start(self, day: int) -> int:
++        """The first day of the unbroken coverage that holds ``day``, a covered day."""
++        return self._runs[bisect_right(self._runs, day, key=lambda run: run[0]) - 1][0]
++
++    def lines(self, first: int, last: int) -> list[tuple[str, int, int]]:
++        """The lines dated ``first`` through ``last``, each as (key, day, amount)."""
++        return [
++            (key, day, amount)
++            for key, (day, amount) in self._proposals.items()
++            if first <= day <= last
++        ]
++
+     def anchor(self, first: datetime.date) -> tuple[int, int, _Part] | None:
+         """The latest balance that can open a check of a statement starting ``first``."""
+         found = bisect_left(self._anchor_days, first.toordinal())
+@@ -778,6 +830,7 @@ def _statement(
+     store: Store,
+     config: Config,
+     coa: CoaContract,
++    existing: Existing,
+     group: _Group,
+     known: _Known,
+     conflict: bool,
+@@ -822,6 +875,10 @@ def _statement(
+         covers_from, recorded = _periodless_link(
+             store, source, statement, admitted, start, lines
+         )
++        # Every later one chains from a balance, so only the first meets the ledger.
++        if not admitted:
++            new = _part(group.checksum, statement, (start, cutoff), lines)
++            _opening(store, source, new, [], existing)
+     else:
+         old = _parts(admitted, store.staged_lines(name))
+         lines = _dedup(store, source, lines, old)
+@@ -830,6 +887,8 @@ def _statement(
+         _missing(statement, old, start)
+         covers_from = start
+         recorded, rechecks = _chain(new, admitted, old)
++        # Last: a statement that fails the chain keeps that reason, and its holds.
++        _opening(store, source, new, old, existing)
+     balance = _closing(statement)
+     row = AdmittedStatement(
+         checksum=group.checksum,
+@@ -1326,6 +1385,118 @@ def _periodless_link(
+     return after + _DAY, BalanceCheck("passed", None, previous.checksum, opening)
+ 
+ 
++# --- opening against the ledger -------------------------------------------------------
++
++
++def _opening(
++    store: Store, source: Source, new: _Part, old: list[_Part], existing: Existing
++) -> None:
++    """Opening against the ledger (proposal 0005 section 5): a statement that states the
++    first balance the source's chain can be compared at must agree with the ledger; or
++    :class:`_Reject`.
++
++    It is judged when it states a dated closing balance; no admitted statement (``old``)
++    states one in that currency that can anchor a check, whenever it is dated; the account
++    has no bookmark in that currency; and every day from ``coverage_start`` through the
++    balance's date is covered in it. ``coverage_start`` is the first day of the unbroken
++    coverage that holds this statement. The closing balance less every line from that day
++    through its date must be the ledger's balance at the end of the day before."""
++    currency, closing, day = new.currency, new.closing, new.day
++    if currency is None or closing is None or day is None:
++        return
++    if _View(old, currency).anchored():
++        return
++    view = _View([*old, new], currency)
++    start, through = view.run_start(new.first.toordinal()), day.toordinal()
++    if not view.covered(start - 1, through):
++        return  # the sum would miss lines nobody has seen
++
++    name = _name(source)
++    first = datetime.date.fromordinal(start)
++    before = None if first == datetime.date.min else first - _DAY
++    # A staged line under its own proposal ID, so its own claim does not hide its entry; a
++    # new one under an ID that no row has.
++    staged = store.proposal_ids_by_key(name)
++    lines = [
++        correlator.Line(
++            staged.get(key, f"new:{key}"),
++            name,
++            datetime.date.fromordinal(posted),
++            amount,
++            currency,
++        )
++        for key, posted, amount in view.lines(start, through)
++    ]
++    query = () if before is None else (BalanceQuery(source.account, currency, before),)
++    answered = existing(
++        correlator.ledger_request(
++            [currency],
++            searches=tuple(
++                dict.fromkeys(correlator.search_of(line) for line in lines if line.amount_cents)
++            ),
++            balances=query,
++        )
++    )
++    if correlator._bookmark(source.account, currency, answered) is not None:
++        return
++    # Without a day before it, nothing can have been posted: the balance is zero.
++    balance = 0 if before is None else answered.balances[0].balance_cents
++    when = f"the start of {first}" if before is None else f"the end of {before}"
++    if balance is None:
++        raise _Reject(OPENING_NOT_CENTS, f"{name} at {when}")
++
++    taken_out = _booked_before(store, lines, answered, first)
++    compared = balance - sum(taken_out)
++    opening = closing - view.total(start - 1, through)
++    if opening == compared:
++        return
++    without = (
++        f" ({_money(compared)} {currency} without the earlier entries that its lines book)"
++        if taken_out
++        else ""
++    )
++    raise _Reject(
++        OPENING_MISMATCH,
++        f"{name} at {when}: the ledger has {_money(balance)} {currency}{without}, the "
++        f"statement opens with {_money(opening)} {currency}, difference "
++        f"{_money(opening - compared)} {currency}",
++    )
++
++
++def _booked_before(
++    store: Store,
++    lines: list[correlator.Line],
++    answered: ExistingContract,
++    first: datetime.date,
++) -> list[int]:
++    """The amount of each entry dated before ``first`` that is the only candidate of one of
++    ``lines``, each entry once: the user dated it before the period the bank booked it in.
++
++    The search is ``match_existing``'s, also for a source with several currencies, whose
++    lines it would otherwise queue unsearched. Claims count as in ``propose``'s own search
++    (``disposition._search``): those of the rows whose match that run finds again are left
++    out. Nothing is matched or claimed."""
++    again = {row.proposal_id for row in store.open_proposals()}
++    claims = [claim for claim in store.claims() if claim[3] not in again]
++    unverified = set(store.ids_with_status("unverified"))
++    found = correlator.match_existing(lines, answered, claims, unverified, ())
++    entries = {
++        (entry.claim_key, entry.content_hash): line.amount_cents
++        for line in lines
++        if (entry := found[line.proposal_id].candidate) is not None and entry.entry.date < first
++    }
++    return list(entries.values())
++
++
++def _money(cents: int) -> str:
++    """``cents`` as an amount with two decimals, by integer arithmetic."""
++    whole, rest = divmod(abs(cents), 100)
++    return f"{'-' if cents < 0 else ''}{whole}.{rest:02d}"
++
++
++# --- the lines ------------------------------------------------------------------------
++
++
+ def _key(checksum: str, source: Source, ordinal: int, line: ofx.Line) -> str:
+     """A line's key: its bank ID, or ``(checksum, ordinal)`` written ``checksum:ordinal``."""
+     if source.ids == "bank":
+diff --git a/src/autobook/pipeline/correlator.py b/src/autobook/pipeline/correlator.py
+index 645b513..8986b8b 100644
+--- a/src/autobook/pipeline/correlator.py
++++ b/src/autobook/pipeline/correlator.py
+@@ -28,6 +28,7 @@ from typing import Final, Literal
+ from autobook import contracts
+ from autobook.contracts import (
+     PROPOSAL_ID,
++    BalanceQuery,
+     Bookmark,
+     Candidate,
+     CoaContract,
+@@ -765,6 +766,7 @@ def ledger_request(
+     searches: tuple[ExistingSearch, ...] = (),
+     windows: tuple[ScreenWindow, ...] = (),
+     whole_windows: tuple[SettlementWindow, ...] = (),
++    balances: tuple[BalanceQuery, ...] = (),
+ ) -> ExistingRequest:
+     """The request for ``existing``. ``currencies`` are those configured or held."""
+     # The configuration takes spellings that are no currency name, such as "X.": no posting
+@@ -778,6 +780,7 @@ def ledger_request(
+         settlement_accounts=(),
+         known_currencies=tuple(known),
+         settlement_windows=whole_windows,
++        balance_queries=balances,
+     )
+ 
+ 
+diff --git a/src/autobook/staging.py b/src/autobook/staging.py
+index 55555c1..ca4051a 100644
+--- a/src/autobook/staging.py
++++ b/src/autobook/staging.py
+@@ -921,6 +921,13 @@ class Store:
+                 found[key] = (datetime.date.fromisoformat(row[0]), int(row[1]), row[2])
+         return found
+ 
++    def proposal_ids_by_key(self, source: str) -> dict[str, str]:
++        """The proposal ID of each line staged for ``source``, by its line key."""
++        rows = self._db.execute(
++            "SELECT line_key, proposal_id FROM proposals WHERE source_account = ?", (source,)
++        )
++        return {r[0]: r[1] for r in rows}
++
+     def staged_lines(self, source: str) -> dict[str, list[StagedLine]]:
+         """The lines of each admitted statement of the source, under its checksum and in
+         its order: every line it holds (``statement_lines``), those staged by an earlier
+diff --git a/tests/ledger/test_existing.py b/tests/ledger/test_existing.py
+index c5fa64a..bc828c0 100644
+--- a/tests/ledger/test_existing.py
++++ b/tests/ledger/test_existing.py
+@@ -110,6 +110,7 @@ def ask(
+             settlement_accounts=(),
+             known_currencies=(),
+             settlement_windows=(),
++            balance_queries=(),
+         )
+     )
+ 
+diff --git a/tests/ledger/test_existing_bookmarks.py b/tests/ledger/test_existing_bookmarks.py
+index 0e9cec7..12e7997 100644
+--- a/tests/ledger/test_existing_bookmarks.py
++++ b/tests/ledger/test_existing_bookmarks.py
+@@ -99,6 +99,7 @@ def answer(
+             settlement_accounts=(),
+             known_currencies=(),
+             settlement_windows=(),
++            balance_queries=(),
+         )
+     )
+     parsed = contracts.parse_existing(contracts.serialise_existing(existing))
+@@ -694,12 +695,12 @@ def document(tmp_path: Path) -> dict[str, Any]:
+     return contracts.serialise_existing(answer(reading))
+ 
+ 
+-def test_the_document_is_version_4_and_carries_both_lists(tmp_path: Path) -> None:
++def test_the_document_is_version_5_and_carries_both_lists(tmp_path: Path) -> None:
+     found = document(tmp_path)
+     file, first = place(tmp_path, "autobook.beancount", "2026-02-28")
+     _, second = place(tmp_path, "autobook.beancount", "2026-03-31")
+ 
+-    assert found["version"] == 4
++    assert found["version"] == 5
+     assert found["bookmarks"] == [
+         {
+             "account": ["Aktiva", "Bank", "Girokonto"],
+diff --git a/tests/ledger/test_existing_evidence.py b/tests/ledger/test_existing_evidence.py
+index 57bb221..37c22ec 100644
+--- a/tests/ledger/test_existing_evidence.py
++++ b/tests/ledger/test_existing_evidence.py
+@@ -78,6 +78,7 @@ def ask(
+             settlement_accounts=settlement,
+             known_currencies=known,
+             settlement_windows=windows,
++            balance_queries=(),
+         )
+     )
+ 
+@@ -460,6 +461,7 @@ INPUTS: dict[str, tuple[Any, ...]] = {
+     "settlement_accounts": (),
+     "known_currencies": (),
+     "settlement_windows": (),
++    "balance_queries": (),
+ }
+ 
+ 
+@@ -482,6 +484,7 @@ def test_every_new_request_input_is_required(omitted: str) -> None:
+         ("known_currencies", ("eur",), "not a currency name"),
+         ("known_currencies", "EUR", "expected a tuple"),
+         ("settlement_windows", (GIRO,), "expected a SettlementWindow"),
++        ("balance_queries", (GIRO,), "expected a BalanceQuery"),
+     ],
+ )
+ def test_a_request_input_of_the_wrong_shape_is_refused(
+diff --git a/tests/test_admission.py b/tests/test_admission.py
+index 0b5efbe..b27ee58 100644
+--- a/tests/test_admission.py
++++ b/tests/test_admission.py
+@@ -37,7 +37,7 @@ from tests.fixtures.synthetic import ofx_builder as b
+ # Every source account declares its currencies on its `open`, as admission requires, but
+ # Assets:Bare, which declares none (Beancount then allows any). Assets:Checking declares
+ # GBP too, which its source does not configure.
+-LEDGER = """\
++ACCOUNTS = """\
+ option "operating_currency" "EUR"
+ 2020-01-01 open Assets:Checking EUR,GBP
+ 2020-01-01 open Assets:Bare
+@@ -53,6 +53,27 @@ option "operating_currency" "EUR"
+ 2020-01-01 open Expenses:Food
+ """
+ 
++# What the statements here imply each account held before them: a first statement that
++# states a closing balance has to agree with it (proposal 0005 section 5).
++LEDGER = (
++    ACCOUNTS
++    + """\
++2020-01-01 open Equity:Opening
++2020-01-02 * "SYNTHETIC OPENING"
++  Assets:Checking  1000.00 EUR
++  Equity:Opening
++2020-01-02 * "SYNTHETIC OPENING"
++  Assets:Old  1000.00 EUR
++  Equity:Opening
++2020-01-02 * "SYNTHETIC OPENING"
++  Assets:Savings  1000.00 EUR
++  Equity:Opening
++2020-01-02 * "SYNTHETIC OPENING"
++  Assets:Extra  1000.00 EUR
++  Equity:Opening
++"""
++)
++
+ SOURCES = """\
+ [[sources]]
+ account = ["Assets", "Checking"]
+@@ -190,6 +211,15 @@ class World:
+         text = f"[ledger]\n{head}\n{SOURCES}{extra}"
+         self.config.write_text(text, encoding="utf-8")
+ 
++    def book(self, account: str, amount: str, currency: str = "EUR") -> None:
++        """Book ``amount`` to ``account`` long before any statement, so that the ledger
++        holds what a test's statements imply it did before them."""
++        with (self.root / "ledger.beancount").open("a", encoding="utf-8") as ledger:
++            ledger.write(
++                f'2020-01-03 * "SYNTHETIC OPENING"\n  {account}  {amount} {currency}\n'
++                "  Equity:Opening\n"
++            )
++
+     def put(self, data: bytes, name: str | None = None) -> str:
+         self.count += 1
+         path = self.root / "in" / (name or f"file-{self.count}.ofx")
+@@ -1814,6 +1844,9 @@ def test_name_and_memo_are_staged_exactly_as_written_closed_or_unclosed(world: W
+     )
+     # Unclosed, the next tag follows each at once: no line break of the file's after it.
+     assert f"<NAME>{name}<MEMO>{memo}</STMTTRN>".encode() in unclosed
++    # One line of -10.00 to a balance of 985.00: each account held 995.00 before.
++    world.book("Assets:Checking", "-5.00")
++    world.book("Assets:Savings", "-5.00")
+ 
+     result = world.propose(world.put(closed), world.put(unclosed))
+ 
+@@ -1853,6 +1886,7 @@ def test_a_currency_carried_by_every_month_continues_its_chain(world: World) ->
+     usd = [("5.00", "20260228", "USD")]
+     feb_usd = file_of(feb(**MULTI, txns=[], balance=None, other_balances=usd))
+     mar_usd = file_of(mar(**MULTI, curdef="USD", balance="5.00"))
++    world.book("Assets:Multi", "5.00", "USD")
+     for data in (JAN_MULTI_USD, feb_usd, mar_usd):
+         world.admit(data)
+     assert world.statement(mar_usd)["status"] == "admitted"
+@@ -1971,6 +2005,7 @@ def test_lines_whose_sum_exceeds_64_bits_are_still_reconciled_exactly(world: Wor
+     # Each amount fits SQLite's INTEGER; February's two lines together do not. March's
+     # balance check sums February's staged lines: the sum must not overflow.
+     half = "46116860184273879.04"  # 2**62 cents
++    world.book("Assets:Checking", "-1000.00")  # January opens and closes at 0.00
+     world.admit(file_of(jan(txns=[], balance="0.00")))
+     world.admit(
+         file_of(
+@@ -2029,6 +2064,7 @@ def test_a_closing_balance_without_an_amount_does_not_move_its_file_ahead(
+     first_half = file_of(
+         jan(end="20260115", txns=[b.Txn("A-1", "20260105", "-10.00")], balance="100.00")
+     )
++    world.book("Assets:Checking", "-890.00")  # the first half opens with 110.00
+     result = world.propose(world.put(whole_month), world.put(first_half), as_json=True)
+     assert result.code == 7, result.err
+     assert [(r["position"], r["status"], r["reason"]) for r in json.loads(result.out)] == [
+@@ -2140,6 +2176,7 @@ EMPTY_BALANCE_IN_ANOTHER_CURRENCY = {
+ )
+ def test_a_balance_without_an_amount_states_no_currency(world: World, stmt: b.Stmt) -> None:
+     # Not "balances in more than one currency", and no currency to declare or configure.
++    world.book("Assets:Multi", "1000.00")
+     data = file_of(stmt)
+     result = world.propose(world.put(data))
+     assert result.code == 0, result.err
+diff --git a/tests/test_balance_chain.py b/tests/test_balance_chain.py
+index a764749..f6c3a92 100644
+--- a/tests/test_balance_chain.py
++++ b/tests/test_balance_chain.py
+@@ -114,6 +114,7 @@ def conflict(raiser: bytes, one: bytes, other: bytes) -> tuple[str, str, set[str
+ def test_a_predecessor_arriving_later_rewrites_the_check_in_its_own_transaction(
+     world: World,
+ ) -> None:
++    world.book("Assets:Checking", "-15.00")  # FEB opens with 985.00
+     world.admit(FEB)
+     assert recorded(world, FEB) == NO_PREDECESSOR
+ 
+@@ -133,6 +134,7 @@ def test_a_predecessor_arriving_later_rewrites_the_check_in_its_own_transaction(
+ def test_the_earlier_statement_stays_admitted_when_a_gap_appears_behind_it(
+     world: World,
+ ) -> None:
++    world.book("Assets:Checking", "-35.00")  # MAR opens with 965.00
+     world.admit(MAR)
+     assert recorded(world, MAR) == NO_PREDECESSOR
+     world.admit(JAN)  # February is still missing
+@@ -148,6 +150,7 @@ def test_the_earlier_statement_stays_admitted_when_a_gap_appears_behind_it(
+ def test_a_single_uncovered_day_leaves_the_check_not_possible(world: World) -> None:
+     # January's statement ends on the 30th: the 31st, one day, is covered by nothing.
+     short = st("20260101", "20260130", "985.00", line("20260105", "-15.00"))
++    world.book("Assets:Checking", "-15.00")  # FEB opens with 985.00
+     world.admit(FEB)
+     world.admit(short)
+     assert recorded(world, short) == NO_PREDECESSOR
+@@ -266,8 +269,10 @@ def test_the_retry_ends_once_a_pass_admits_nothing(world: World) -> None:
+ MAR_OFF = st("20260301", "20260331", "950.00", line("20260305", "-5.00"))
+ 
+ 
+-def _gap_between(world: World, later: bytes) -> None:
+-    """``later`` (March) and January admitted, February missing."""
++def _gap_between(world: World, later: bytes, adjustment: str = "-45.00") -> None:
++    """``later`` (March) and January admitted, February missing. ``adjustment`` brings the
++    ledger to the balance ``later`` opens with: MAR_OFF's is 955.00."""
++    world.book("Assets:Checking", adjustment)
+     world.admit(later)
+     world.admit(JAN)
+     assert recorded(world, later) == UNCOVERED
+@@ -306,6 +311,7 @@ def test_every_admitted_statement_whose_recheck_fails_is_named(world: World) ->
+     # neighbouring balances that disagree (March and April agree); April fails its recheck
+     # against January, and is named as well.
+     april = st("20260401", "20260430", "945.00", line("20260410", "-5.00"))
++    world.book("Assets:Checking", "-50.00")  # April opens with 950.00
+     rest_of_march = st("20260311", "20260331", None)
+     early_march = st("20260301", "20260310", "950.00", asof="20260320")
+     for data in (april, rest_of_march, early_march, JAN):
+@@ -341,7 +347,7 @@ def test_a_failed_own_check_holds_only_through_the_scan_over_admitted_coverage(
+     world: World, march: str, held: bool
+ ) -> None:
+     later = st("20260301", "20260331", march, line("20260305", "-5.00"))
+-    _gap_between(world, later)
++    _gap_between(world, later, "-45.00" if held else "-40.00")
+     wrong = st("20260201", "20260228", "960.00", line("20260203", "-20.00"))
+     assert reasons(world, wrong) == [OWN_CHECK]
+     assert holds(world) == ([conflict(wrong, wrong, later)] if held else [])
+@@ -367,6 +373,7 @@ NEXT_TEN = st(
+ def test_a_rejected_file_is_compared_over_admitted_coverage(
+     world: World, closes: str, balance: str, against: bytes | None
+ ) -> None:
++    world.book("Assets:Checking", "-890.00")  # FIRST_TEN opens with 110.00
+     world.admit(FIRST_TEN)
+     world.admit(NEXT_TEN)
+     # Rejected by the overlap rule: it lacks the line of the 5th.
+@@ -390,6 +397,7 @@ def test_a_rejected_file_is_compared_over_admitted_coverage(
+ def test_a_refused_file_is_compared_over_admitted_coverage_too(
+     world: World, rejected: bytes
+ ) -> None:
++    world.book("Assets:Checking", "-890.00")  # FIRST_TEN opens with 110.00
+     world.admit(FIRST_TEN)
+     world.admit(NEXT_TEN)
+     assert world.propose(world.put(rejected)).code == 7
+@@ -447,6 +455,8 @@ def test_the_holds_of_a_rejected_file_do_not_depend_on_where_it_sorts_in_the_cal
+     together: bool,
+ ) -> None:
+     assert checksum(EARLY_LINE) < checksum(SAME_DAY)  # the one call's order on one day
++    # The first one admitted opens with 95.00 (LAST_DAYS) or 110.00 (FIRST_TEN).
++    world.book("Assets:Checking", "-905.00" if before[0] == LAST_DAYS else "-890.00")
+     for data in before:
+         world.admit(data)
+     if together:
+@@ -502,6 +512,7 @@ def test_a_pair_rule_rejection_names_only_what_the_call_ends_holding_it_against(
+     together: bool,
+ ) -> None:
+     assert checksum(UNRECONCILED) < checksum(ITS_DAY)  # the one call's order on one day
++    world.book("Assets:Checking", "-920.00")  # CLOSES opens with 80.00
+     for data in (CLOSES, UNSTATED, OPENS):
+         world.admit(data)
+     if together:
+@@ -529,6 +540,7 @@ def test_a_periodless_source_has_only_the_same_date_comparison(world: World) ->
+     second = old(
+         ("20260213", "-5.00"), ("20260218", "-1.00"), closes="20260220", balance="94.00"
+     )
++    world.book("Assets:Old", "-890.00")  # ``first`` opens with 110.00
+     assert reasons(world, first, second) == [None, None]
+     rejected = old(
+         ("20260205", "-10.00"), ("20260213", "-5.00"), closes="20260215", balance="80.00"
+@@ -554,6 +566,8 @@ def test_each_currency_has_its_own_chain(world: World) -> None:
+     e3 = eur("03", "31", "85.00", line("20260310", "-5.00"))
+     u1 = usd("04", "30", "500.00")
+     u3 = usd("06", "30", "450.00", line("20260610", "-30.00"))
++    world.book("Assets:Multi", "90.00")  # what e3 opens with
++    world.book("Assets:Multi", "480.00", "USD")  # and u3
+     world.admit(e3)
+     world.admit(u3)
+     world.admit(u1)  # May is missing in USD
+@@ -583,6 +597,8 @@ def test_a_day_covered_in_another_currency_is_not_covered_in_this_one(world: Wor
+     e1 = eur("01", "31", "100.00")
+     u2 = usd("02", "28", "500.00")  # February is covered in USD only
+     e3 = eur("03", "31", "95.00", line("20260310", "-5.00"))
++    world.book("Assets:Multi", "100.00")  # what e3 opens with
++    world.book("Assets:Multi", "500.00", "USD")  # and u2
+     for data in (e3, u2, e1):
+         world.admit(data)
+     assert recorded(world, e3) == UNCOVERED
+@@ -592,6 +608,7 @@ def test_a_day_covered_in_another_currency_is_not_covered_in_this_one(world: Wor
+ 
+ def test_a_line_in_another_currency_is_not_in_this_currencys_sum(world: World) -> None:
+     e1 = eur("01", "31", "100.00")
++    world.book("Assets:Multi", "100.00")  # what e1 opens with
+     world.admit(e1)
+     dollars = b.Txn("L-USD", "20260215", "-7.00", currency="USD")
+     e2 = eur("02", "28", "90.00", line("20260210", "-10.00"), dollars)
+@@ -608,6 +625,8 @@ def test_a_currency_a_statement_only_observes_covers_no_day_and_adds_no_line(
+     dollars = b.Txn("L-USD", "20260215", "-7.00", currency="USD")
+     e2 = eur("02", "28", "90.00", line("20260210", "-10.00"), dollars)
+     u3 = usd("03", "31", "488.00", line("20260310", "-5.00"))
++    world.book("Assets:Multi", "493.00", "USD")  # what u3 opens with
++    world.book("Assets:Multi", "100.00")  # and e2
+     for data in (u3, u1, e2):
+         world.admit(data)
+     assert recorded(world, e2) == NO_PREDECESSOR
+@@ -721,6 +740,7 @@ def test_a_periodless_chain_resumes_once_the_missing_statement_is_admitted(
+ 
+ 
+ def test_a_periodless_statement_before_the_sources_first_is_out_of_order(world: World) -> None:
++    world.book("Assets:Old", "-10.00")  # P2 opens with 990.00
+     world.admit(P2)
+     assert reasons(world, P1) == [OUT_OF_ORDER]
+     assert holds(world) == []
+diff --git a/tests/test_match_existing.py b/tests/test_match_existing.py
+index 351d001..ff1eaa4 100644
+--- a/tests/test_match_existing.py
++++ b/tests/test_match_existing.py
+@@ -252,6 +252,7 @@ class World:
+                 settlement_accounts=(),
+                 known_currencies=("EUR", "USD"),
+                 settlement_windows=(),
++                balance_queries=(),
+             )
+         )
+         # A directive that does not count would let a bookmark test pass for no reason.
+@@ -1307,6 +1308,7 @@ def test_a_line_near_an_end_of_the_calendar_is_searched(
+             settlement_accounts=(),
+             known_currencies=("EUR",),
+             settlement_windows=(),
++            balance_queries=(),
+         )
+     )
+     (candidate,) = existing.candidates[0].candidates
+diff --git a/tests/test_staging.py b/tests/test_staging.py
+index 95e2a9d..2c8a8dd 100644
+--- a/tests/test_staging.py
++++ b/tests/test_staging.py
+@@ -255,6 +255,8 @@ def test_separate_currency_statements_of_one_month_are_both_admitted(
+ ) -> None:
+     euros = st("20260301", "20260331", SHOP, balance="90.00", **POUNDS)
+     pounds = st("20260301", "20260331", SHOP, balance="40.00", curdef="GBP", **POUNDS)
++    world.book("Assets:Pounds", "100.00")  # what each of the two opens with
++    world.book("Assets:Pounds", "50.00", "GBP")
+     admit(world, *((euros, pounds) if first == "EUR" else (pounds, euros)))
+     assert proposals(world) == 2
+     assert set(keys(world, euros)).isdisjoint(keys(world, pounds))
+@@ -529,6 +531,7 @@ def test_a_periodless_chain_refuses_a_known_bank_id_on_a_new_day(world: World) -
+     first = st(
+         "20260110", "20260131", bank("F-1", "20260110", "-5.00"), balance="95.00", **CHAINED
+     )
++    world.book("Assets:Chained", "100.00")  # what ``first`` opens with
+     admit(world, first)
+     again = st(
+         "20260210", "20260228", bank("F-1", "20260210", "-5.00"), balance="90.00", **CHAINED
+@@ -621,6 +624,7 @@ FEBRUARY = st("20260201", "20260228", txn("20260210", "-15.00"), balance="1000.0
+ 
+ def test_the_balance_check_counts_each_overlapped_line_once(world: World) -> None:
+     newer = late_march(SHOP, CAFE, APRIL, balance="928.00")
++    world.book("Assets:Checking", "15.00")  # FEBRUARY opens with 1015.00
+     admit(world, FEBRUARY, MARCH, newer)
+     row = world.statement(newer)
+     assert (row["balance_check"], row["balance_anchor"], row["opening_balance"]) == (
+@@ -637,11 +641,13 @@ def test_a_line_dropped_from_the_newer_export_is_not_supplied_by_the_older(
+     world: World,
+ ) -> None:
+     # Its balance is the one the older export's line would make add up.
++    world.book("Assets:Checking", "15.00")  # FEBRUARY opens with 1015.00
+     admit(world, FEBRUARY, MARCH)
+     assert propose(world, late_march(SHOP, APRIL, balance="928.00")) == INCOMPLETE
+ 
+ 
+ def test_a_later_statement_counts_a_line_two_exports_hold_once(world: World) -> None:
++    world.book("Assets:Checking", "15.00")  # FEBRUARY opens with 1015.00
+     admit(world, FEBRUARY, MARCH, exported_again(MARCH))
+     # Anchored on February, its interval crosses March, which two statements hold.
+     both = st("20260325", "20260430", SHOP, CAFE, APRIL, balance="928.00")
+diff --git a/tests/test_store_binding.py b/tests/test_store_binding.py
+index dd35ee0..942c580 100644
+--- a/tests/test_store_binding.py
++++ b/tests/test_store_binding.py
+@@ -478,6 +478,13 @@ def test_decide_on_a_new_unbound_store_does_not_bind_it(
+     cli = importlib.import_module("autobook.cli")
+     statement = tmp_path / "jan.ofx"
+     statement.write_bytes(base.JAN)
++    # What JAN implies the account held before it (proposal 0005 section 5).
++    with (tmp_path / "ledger.beancount").open("a", encoding="utf-8") as ledger:
++        ledger.write(
++            "2020-01-01 open Equity:Synthetic\n"
++            '2020-01-02 * "SYNTHETIC OPENING"\n'
++            "  Assets:Checking  1000.00 EUR\n  Equity:Synthetic\n"
++        )
+     assert cli.main(["propose", "--config", str(first), str(statement)]) == 0
+     capsys.readouterr()
+     assert cli.main(["propose", "--config", str(other), str(statement)]) == 2
+diff --git a/tests/test_transfer_screen.py b/tests/test_transfer_screen.py
+index ace149e..9fb5c5c 100644
+--- a/tests/test_transfer_screen.py
++++ b/tests/test_transfer_screen.py
+@@ -120,6 +120,7 @@ class World:
+                 settlement_accounts=(),
+                 known_currencies=("EUR", "USD"),
+                 settlement_windows=settlement,
++                balance_queries=(),
+             )
+         )
+ 
+diff --git a/tests/test_opening_balance.py b/tests/test_opening_balance.py
+new file mode 100644
+index 0000000..f3e8b71
+--- /dev/null
++++ b/tests/test_opening_balance.py
+@@ -0,0 +1,502 @@
++"""Opening against the ledger, through ``autobook propose`` (proposal 0005 section 5).
++
++The world (ledger, ``config.toml``, store, all in ``tmp_path``) is
++``tests/test_admission.py``'s, and every statement is built by
++``tests/fixtures/synthetic/ofx_builder.py``: everything is invented. Nothing of Autobook
++is imported at module scope.
++"""
++
++from __future__ import annotations
++
++import importlib
++import json
++from pathlib import Path
++from typing import Any
++
++import pytest
++
++from tests import test_admission as base
++from tests import test_decide
++from tests.fixtures.synthetic import ofx_builder as b
++
++World = base.World
++# Assigned, not imported by name: pytest finds the fixtures in this module's namespace.
++world = base.world
++descriptor_1_restored = base.descriptor_1_restored
++
++MISMATCH = "opening balance does not match the ledger"
++NOT_CENTS = "the ledger's balance is not a whole number of cents"
++MISSING = "previous statement not admitted"
++NO_PREDECESSOR = ("not_possible", "no_predecessor", None, None)
++
++OLD = {"bankid": "333000", "acctid": "ACCT-0004"}  # Assets:Old, periodless
++
++ACCOUNTS = """\
++2020-01-01 open Equity:Opening
++2020-01-01 open Assets:Checking:Pocket
++"""
++
++
++# --- the ledger and the statements --------------------------------------------------------
++
++
++def ledger(world: World, *entries: str) -> None:
++    text = base.ACCOUNTS + ACCOUNTS + "".join(entries)
++    (world.root / "ledger.beancount").write_text(text, encoding="utf-8")
++
++
++def txn(
++    day: str,
++    amount: str,
++    currency: str = "EUR",
++    account: str = "Assets:Checking",
++    other: str = "Equity:Opening",
++) -> str:
++    return f'{day} * "SYNTHETIC"\n  {account}  {amount} {currency}\n  {other}\n'
++
++
++def line(day: str, amount: str) -> b.Txn:
++    return b.Txn(f"L-{day}-{amount}", day, amount, memo=f"synthetic {day}")
++
++
++def st(start: str, end: str, balance: str | None, *txns: b.Txn, **kw: Any) -> bytes:
++    """A statement of Assets:Checking (or of the account ``kw`` names)."""
++    return b.ofx(b.Stmt(start=start, end=end, balance=balance, txns=list(txns), **kw))
++
++
++def january(balance: str | None, *txns: b.Txn, **kw: Any) -> bytes:
++    """January 2026 with one line of -15.00 unless ``txns`` says otherwise."""
++    return st("20260101", "20260131", balance, *(txns or (line("20260103", "-15.00"),)), **kw)
++
++
++def february(balance: str | None, **kw: Any) -> bytes:
++    return st("20260201", "20260228", balance, line("20260203", "-20.00"), **kw)
++
++
++def old(day: str, amount: str, closes: str, balance: str) -> bytes:
++    """A statement of the periodless source, from its line to its closing date."""
++    return st(day, closes, balance, line(day, amount), **OLD)
++
++
++# --- what became of a file ------------------------------------------------------------------
++
++
++def hand_over(world: World, *files: bytes) -> tuple[list[str | None], str]:
++    """Hand ``files`` over in one call with ``--json``; each one's reason (None where it was
++    admitted), and standard error. A rejected file has nothing staged, and neither its
++    stored reason nor the report holds more than the fixed text."""
++    result = world.propose(*(world.put(f) for f in files), as_json=True)
++    report = json.loads(result.out)
++    assert result.code == (7 if any(r["reason"] for r in report) else 0), result.err
++    for data, entry in zip(files, report, strict=True):
++        assert set(entry) == {"position", "checksum", "status", "reason"}
++        row = world.statement(data)
++        assert (row["status"], row["reason"]) == (entry["status"], entry["reason"])
++        if entry["status"] == "rejected":
++            assert world.staged(data) == (0, 0)
++            assert entry["reason"] in (MISMATCH, NOT_CENTS, MISSING)
++        else:
++            assert world.staged(data)[1] > 0
++    return [r["reason"] for r in report], result.err
++
++
++def admitted(world: World, data: bytes) -> None:
++    reasons, err = hand_over(world, data)
++    assert reasons == [None], err
++
++
++def rejected(world: World, data: bytes, reason: str = MISMATCH) -> str:
++    reasons, err = hand_over(world, data)
++    assert reasons == [reason], err
++    return err
++
++
++def shown(
++    account: str, day: str, in_ledger: str, opening: str, difference: str, currency: str = "EUR"
++) -> str:
++    """The line on standard error of a mismatch where no earlier entry was taken out."""
++    return (
++        f"error: file 1: rejected: {MISMATCH} ({account} at the end of {day}: the ledger has "
++        f"{in_ledger} {currency}, the statement opens with {opening} {currency}, difference "
++        f"{difference} {currency})"
++    )
++
++
++def check_record(world: World, data: bytes) -> tuple[Any, ...]:
++    row = world.statement(data)
++    return (
++        row["balance_check"],
++        row["balance_check_reason"],
++        row["balance_anchor"],
++        row["opening_balance"],
++    )
++
++
++# --- 1 and 2: a mismatch, and a match -------------------------------------------------------
++
++
++def test_a_first_statement_over_a_ledger_that_disagrees_is_rejected(world: World) -> None:
++    ledger(world)
++
++    err = rejected(world, january("985.00"))
++
++    assert shown("Assets:Checking", "2025-12-31", "0.00", "1000.00", "1000.00") in err
++    assert world.query("SELECT * FROM proposals") == []
++
++
++def test_the_balances_are_shown_with_their_signs(world: World) -> None:
++    ledger(world, txn("2025-12-30", "-5.05", account="Liabilities:Card"))
++    card = base.card_file(start="20260101", end="20260131")
++
++    err = rejected(world, card)
++
++    assert shown("Liabilities:Card", "2025-12-31", "-5.05", "0.00", "5.05") in err
++
++
++def test_a_first_statement_over_a_ledger_that_agrees_is_admitted(world: World) -> None:
++    ledger(world, txn("2025-12-01", "1000.00"))
++
++    admitted(world, january("985.00"))
++
++    assert check_record(world, january("985.00")) == NO_PREDECESSOR
++
++
++def test_an_account_without_postings_has_a_balance_of_zero(world: World) -> None:
++    ledger(world)
++
++    admitted(world, january("-15.00"))
++
++
++# --- 3: what counts in the ledger -----------------------------------------------------------
++
++OPENED = txn("2025-12-01", "1000.00")
++
++
++@pytest.mark.parametrize(
++    ("entries", "counted"),
++    [
++        pytest.param(OPENED + txn("2026-01-01", "-7.00"), "1000.00", id="on-the-first-day"),
++        pytest.param(OPENED + txn("2025-12-31", "-7.00"), "993.00", id="the-day-before"),
++        pytest.param(
++            OPENED + txn("2025-12-31", "-7.00", "GBP"), "1000.00", id="another-currency"
++        ),
++        pytest.param(
++            OPENED + txn("2025-12-31", "-7.00", account="Assets:Checking:Pocket"),
++            "1000.00",
++            id="a-sub-account",
++        ),
++        pytest.param(
++            "2025-12-01 pad Assets:Checking Equity:Opening\n"
++            "2025-12-02 balance Assets:Checking 1000.00 EUR\n",
++            "1000.00",
++            id="filled-in-by-pad",
++        ),
++    ],
++)
++def test_what_counts_in_the_ledgers_balance(world: World, entries: str, counted: str) -> None:
++    ledger(world, entries)
++    whole = int(counted.removesuffix(".00"))
++
++    # One euro off either way is refused, the counted balance itself admitted.
++    for off in (whole - 1, whole + 1):
++        rejected(world, january(f"{off - 15}.00"))
++    admitted(world, january(f"{whole - 15}.00"))
++
++
++# --- 4: which statement is judged -----------------------------------------------------------
++
++
++def test_an_older_month_is_not_judged_where_a_later_one_states_a_balance(world: World) -> None:
++    ledger(world, txn("2025-12-01", "985.00"))
++    admitted(world, february("965.00"))
++
++    # January would have to open with 1000.00, which the ledger does not have.
++    admitted(world, january("985.00"))
++
++
++def test_an_older_month_is_judged_where_no_admitted_one_states_a_balance(world: World) -> None:
++    ledger(world, txn("2025-12-01", "1000.00"))
++    admitted(world, february(None))
++
++    err = rejected(world, january("900.00"))
++
++    assert shown("Assets:Checking", "2025-12-31", "1000.00", "915.00", "-85.00") in err
++    admitted(world, january("985.00"))
++
++
++BOOKMARK = """\
++2025-12-31 custom "autobook-reconciled" Assets:Checking 5.00 {currency}
++  autobook-ledger-balance: 5.00 {currency}
++  autobook-statement: "{statement}"
++"""
++
++
++def test_an_account_with_a_bookmark_is_not_judged(world: World) -> None:
++    ledger(world, BOOKMARK.format(currency="EUR", statement="0" * 64))
++
++    admitted(world, january("985.00"))
++
++
++@pytest.mark.parametrize(
++    "bookmark",
++    [
++        pytest.param(BOOKMARK.format(currency="GBP", statement="0" * 64), id="of-another"),
++        pytest.param(BOOKMARK.format(currency="EUR", statement="none"), id="invalid"),
++    ],
++)
++def test_only_a_valid_bookmark_of_the_currency_exempts(world: World, bookmark: str) -> None:
++    ledger(world, bookmark)
++
++    rejected(world, january("985.00"))
++
++
++# --- 5: the one adjustment ------------------------------------------------------------------
++
++# Paid on 3 January by the bank, dated 30 December by the user.
++EARLY = txn("2025-12-30", "-15.00", other="Expenses:Food")
++
++
++def test_an_entry_dated_before_the_period_is_taken_out(world: World) -> None:
++    ledger(world, OPENED, EARLY)
++
++    # The ledger has 985.00 at the end of the year; without that payment, 1000.00.
++    err = rejected(world, january("970.00"))
++    assert (
++        "the ledger has 985.00 EUR (1000.00 EUR without the earlier entries that its lines "
++        "book), the statement opens with 985.00 EUR, difference -15.00 EUR" in err
++    )
++    admitted(world, january("985.00"))
++
++
++def test_a_line_with_two_such_entries_adjusts_nothing(world: World) -> None:
++    ledger(world, OPENED, EARLY, txn("2025-12-31", "-15.00", other="Expenses:Food"))
++
++    rejected(world, january("985.00"))  # as if one of the two were taken out
++    admitted(world, january("955.00"))
++
++
++# The same payment written as a conversion: the search queues a line it fits for the user
++# rather than claiming the entry for it, so a second line finds the entry too.
++CONVERTED = (
++    '2025-12-30 * "SYNTHETIC"\n'
++    "  Assets:Checking  -15.00 EUR @ 1.10 USD\n"
++    "  Expenses:Food     16.50 USD\n"
++)
++
++
++@pytest.mark.parametrize("entry", [EARLY, CONVERTED], ids=["claimed", "queued"])
++def test_an_entry_is_taken_out_once_however_many_lines_fit_it(world: World, entry: str) -> None:
++    ledger(world, OPENED, entry)
++    lines = (line("20260102", "-15.00"), line("20260103", "-15.00"))
++
++    rejected(world, january("985.00", *lines))  # as if it were taken out twice
++    admitted(world, january("970.00", *lines))
++
++
++def test_the_lines_of_a_source_with_several_currencies_are_searched(world: World) -> None:
++    multi = "Assets:Multi"
++    ledger(
++        world,
++        txn("2025-12-01", "1000.00", account=multi),
++        txn("2025-12-30", "-15.00", account=multi, other="Expenses:Food"),
++    )
++
++    rejected(world, january("970.00", **base.MULTI))
++    admitted(world, january("985.00", **base.MULTI))
++
++
++# --- 6 and 11: a first statement without a closing balance ----------------------------------
++
++
++def test_the_later_statement_is_judged_over_both_and_rejected(world: World) -> None:
++    ledger(world, txn("2025-12-01", "900.00"))
++    admitted(world, january(None))
++
++    err = rejected(world, february("965.00"))
++
++    assert shown("Assets:Checking", "2025-12-31", "900.00", "1000.00", "100.00") in err
++    assert world.statement(january(None))["status"] == "admitted"
++    ledger(world, OPENED)
++    admitted(world, february("965.00"))
++    assert check_record(world, february("965.00")) == NO_PREDECESSOR
++
++
++def test_a_line_two_statements_hold_is_counted_once(world: World) -> None:
++    ledger(world, OPENED)
++    late = line("20260120", "-4.00")
++    admitted(world, january(None, late))
++    both = st("20260115", "20260228", "976.00", late, line("20260203", "-20.00"))
++
++    admitted(world, both)
++
++
++def test_an_earlier_match_does_not_hide_its_own_entry(world: World) -> None:
++    ledger(world, OPENED, EARLY)
++    admitted(world, january(None))
++    (row,) = world.query("SELECT disposition, matched_entry FROM proposals")
++    assert row["disposition"] == "match_existing"
++    assert row["matched_entry"] is not None
++
++    admitted(world, february("965.00"))
++
++
++def test_a_match_the_user_approved_is_still_taken_out(
++    world: World, capsys: pytest.CaptureFixture[str]
++) -> None:
++    ledger(world, OPENED, EARLY)
++    admitted(world, january(None))
++    cli = importlib.import_module("autobook.cli")
++    assert cli.main(["review-file", "--config", str(world.config)]) == 0
++    text = capsys.readouterr().out
++    (row,) = world.query("SELECT proposal_id FROM proposals")
++    line_id = test_decide._id(text, row["proposal_id"])
++    saved = world.root / "saved.review"
++    saved.write_text(test_decide._edit(text, line_id, status="a"), encoding="utf-8")
++    saved.chmod(0o600)
++    assert cli.main(["decide", "--from", str(saved), "--config", str(world.config)]) == 0
++    capsys.readouterr()
++    (row,) = world.query("SELECT status, matched_entry FROM proposals")
++    assert (row["status"], row["matched_entry"] is not None) == ("approved", True)
++
++    # The approved line keeps its claim on the entry, which is still its own.
++    admitted(world, february("965.00"))
++
++
++def test_a_pending_match_of_a_line_outside_the_run_does_not_hold_the_entry(
++    world: World,
++) -> None:
++    # A statement of 3 and 4 January, admitted first, has its line matched to the entry.
++    # propose searches that row again, after an earlier line, so it holds nothing against
++    # the line of 1 January: a statement of that day alone agrees with the ledger.
++    ledger(world, OPENED, EARLY)
++    admitted(world, st("20260103", "20260104", None, line("20260103", "-15.00")))
++    (row,) = world.query("SELECT disposition FROM proposals")
++    assert row["disposition"] == "match_existing"
++
++    admitted(world, st("20260101", "20260101", "985.00", line("20260101", "-15.00")))
++
++
++# --- 7: a periodless source -----------------------------------------------------------------
++
++
++def test_a_periodless_first_call_is_rejected_whole_on_a_mismatch(world: World) -> None:
++    # The second file alone agrees with the ledger the day before it starts.
++    ledger(
++        world,
++        txn("2025-12-01", "500.00", account="Assets:Old"),
++        txn("2026-01-20", "485.00", account="Assets:Old"),
++    )
++    first = old("20260105", "-15.00", "20260131", "985.00")
++    second = old("20260203", "-20.00", "20260228", "965.00")
++
++    reasons, err = hand_over(world, first, second)
++
++    assert reasons == [MISMATCH, MISSING], err
++    assert shown("Assets:Old", "2026-01-04", "500.00", "1000.00", "500.00") in err
++    assert world.query("SELECT * FROM proposals") == []
++
++
++def test_a_periodless_first_statement_that_agrees_is_admitted(world: World) -> None:
++    ledger(world, txn("2025-12-01", "1000.00", account="Assets:Old"))
++    first = old("20260105", "-15.00", "20260131", "985.00")
++    second = old("20260203", "-20.00", "20260228", "965.00")
++
++    reasons, err = hand_over(world, first, second)
++
++    assert reasons == [None, None], err
++    assert check_record(world, first) == NO_PREDECESSOR
++
++
++# --- 8: again after a correction ------------------------------------------------------------
++
++
++def test_the_rejected_file_is_admitted_once_the_ledger_agrees(world: World) -> None:
++    ledger(world)
++    rejected(world, january("985.00"))
++
++    ledger(world, OPENED)
++
++    admitted(world, january("985.00"))
++
++
++# --- 9: a balance dated after the period ----------------------------------------------------
++
++# 1 to 10 February, its balance dated the 20th: it takes in the -5.00 of the 15th.
++AFTER = st("20260201", "20260210", "975.00", line("20260203", "-20.00"), asof="20260220")
++REST = st(
++    "20260211", "20260228", "974.00", line("20260215", "-5.00"), line("20260225", "-1.00")
++)
++
++
++def test_a_balance_dated_after_its_period_waits_for_the_whole_run(world: World) -> None:
++    ledger(world)
++    admitted(world, AFTER)  # days 11 to 20 are not covered: nothing is compared
++
++    err = rejected(world, REST)
++
++    assert shown("Assets:Checking", "2026-01-31", "0.00", "1000.00", "1000.00") in err
++    ledger(world, OPENED)
++    admitted(world, REST)
++
++
++def test_it_is_judged_at_once_where_the_later_days_are_covered(world: World) -> None:
++    ledger(world)
++    admitted(world, st("20260211", "20260220", None, line("20260215", "-5.00")))
++
++    rejected(world, AFTER)
++
++    ledger(world, OPENED)
++    admitted(world, AFTER)
++
++
++# --- 10: a balance that is not whole cents --------------------------------------------------
++
++SUB_CENT = txn("2025-06-01", "10.005")
++
++
++def test_a_balance_that_is_not_whole_cents_rejects_the_statement(world: World) -> None:
++    ledger(world, SUB_CENT)
++
++    err = rejected(world, january("-4.99"), NOT_CENTS)
++
++    assert f"rejected: {NOT_CENTS} (Assets:Checking at the end of 2025-12-31)\n" in err
++
++
++def test_a_statement_that_is_not_judged_needs_no_balance_in_cents(world: World) -> None:
++    ledger(world, SUB_CENT)
++
++    admitted(world, january(None))
++
++
++# --- the balance through the contract -------------------------------------------------------
++
++
++def test_the_balance_crosses_the_boundary_as_a_contract(tmp_path: Path) -> None:
++    reader = importlib.import_module("autobook.book.reader")
++    contracts = importlib.import_module("autobook.contracts")
++    main = tmp_path / "ledger.beancount"
++    main.write_text(
++        base.ACCOUNTS
++        + ACCOUNTS
++        + txn("2025-12-01", "1000.00")
++        + txn("2026-01-02", "-0.005", "GBP"),
++        encoding="utf-8",
++    )
++    day = importlib.import_module("datetime").date
++    account = ("Assets", "Checking")
++    queries = (
++        contracts.BalanceQuery(account, "EUR", day(2025, 11, 30)),
++        contracts.BalanceQuery(account, "EUR", day(2025, 12, 1)),
++        contracts.BalanceQuery(account, "GBP", day(2026, 1, 2)),
++    )
++    reading = reader.read(main, (account,))
++
++    existing = reading.existing(contracts.ExistingRequest((), (), (), (), (), (), queries))
++
++    assert [r.query for r in existing.balances] == list(queries)
++    assert [r.balance_cents for r in existing.balances] == [0, 100000, None]
++    assert contracts.existing_from_json(contracts.existing_to_json(existing)) == existing
++    document = contracts.serialise_existing(existing)
++    document["balances"][0]["balance_cents"] = 1.0
++    with pytest.raises(contracts.ContractError, match="expected an integer"):
++        contracts.parse_existing(document)

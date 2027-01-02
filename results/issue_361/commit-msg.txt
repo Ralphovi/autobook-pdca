@@ -1,0 +1,17 @@
+fix(propose): decide by the rules file as read under the staging lock
+
+`autobook propose` read the rules file before it took the staging lock and
+never looked at it again. Run while `autobook rules accept` was working, it
+could classify a transaction by a rule whose acceptance then failed and was
+taken back, or miss a rule accepted while it waited for the lock.
+
+`propose` now reads the rules file again once it holds the lock, and that
+content decides every row and is what `classifier_version` records. A file
+that is refused at that point ends the call with exit 2 and nothing
+recorded, although the staging store has by then been made or upgraded.
+
+This does not close every case: a block left in the file by a killed or
+failed `rules accept`, the short gap after a full disk releases the lock,
+and an editor saving the file can still be read.
+
+Fixes #361

@@ -1,0 +1,17 @@
+fix(propose): do not match a row its source account cannot book
+
+If the source account was closed before a line's date, or no longer declared
+its currency, `propose` could still match the line to a ledger entry. The row
+then claimed the entry, keeping it from other lines, and `a` in the review
+approved it.
+
+`propose` now queues such a row with the reason, without a match, and leaves
+the entry free. Once the ledger is put back, the next `propose` matches it
+again. Run that before approving: `a` on the queued row after the ledger is
+corrected, but without a new `propose`, approves a create beside the entry.
+
+The opening-balance check at admission uses the same search, so an older
+line held this way no longer claims an entry there either. This can change
+whether a newer statement is admitted.
+
+Fixes #373

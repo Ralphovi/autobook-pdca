@@ -1,0 +1,13 @@
+{
+  "mode": "stacked-pr",
+  "branch": "fix/361-rules-read-under-the-staging-lock",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/378",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-31",
+  "id_pending": false,
+  "patch_digest": "c11ff128d7f59c95f38873d9358a3b881e489f8451cee0fb198f28e798755300",
+  "cut_from": "b997eff97e068bbbd72a58ee8ccdec4eccf53f84",
+  "stacks_on": []
+}

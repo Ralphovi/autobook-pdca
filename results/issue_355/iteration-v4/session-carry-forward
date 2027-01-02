@@ -1,0 +1,12 @@
+Human's decision: rebuild to remove the defect below. Keep the rest of the approach.
+
+Defect: the opening check ignores decisions the user already saved in review. `_booked_later` (src/autobook/pipeline/admission.py:1450, staged rows at :1470-1478) searches every staged row and never looks at its decision, so a line the user booked as its own entry still takes the early entry out of the ledger's balance.
+Reproduction: ledger +1000.00 on 2025-12-01 and -15.00 on 2025-12-30 (985.00 at year end). January has no closing balance and one -15.00 line on 3 January; in review the user types Expenses:Other over the proposed match and approves it. February (-20.00) closing at 950.00 is right but rejected; 965.00 is wrong but admitted.
+Change: leave out staged rows whose saved decision creates an entry (see `Store.claims`, src/autobook/staging.py, for how to recognise them), and still-pending rows whose kept edit passes the candidate over (`passed_over` in src/autobook/pipeline/disposition.py), as `propose` does. Also correct the text in 05-building-block-view.md and any docstring that says every line counts.
+Tests, through `autobook propose`, each with both closing balances (950.00 admitted, 965.00 rejected): the approved row above; the row approved as a create before the December entry is added to the ledger; the pending row with a kept edit.
+
+Also open from this round's Check (reviewer findings, small):
+- The guard `line.key not in known` (admission.py:1481) has no test. Case: ledger +1000.00 and -15.00 on 2025-12-30; a 1-5 January statement without a balance has a -15.00 line on 3 January, its match approved; a second -15.00 dated 2025-12-31 is then added. The whole of January, repeating that line, must be admitted at 955.00 and rejected at 970.00.
+- C3 FAIL: 06-runtime-view.md:239 and 10-quality-risks-glossary.md:96 do not state the covered-day deferral and the adjustment for payments dated before the period.
+
+Not decided by the human, so do not change: a line with two candidates where the user chose one; the strict adjustment when the unadjusted balances already agree; the exemption once a later month with a balance is admitted.

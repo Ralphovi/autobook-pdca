@@ -1,0 +1,19 @@
+fix(review-file): decide the offer by the FX-leg gate in force
+
+`autobook review-file` showed and recorded the FX-leg gate's result that the
+last `propose` had stored, although it loads the current ledger and
+configuration. After a changed `open` directive or source currency, a row
+could still ask for a confirmation when nothing was left to confirm, or show
+no warning when the gate now held it and leave an `a` out with exit 0.
+
+The warning, the offer and the review record now follow the ledger and
+configuration the review was written from, so an unchanged `a` into an
+account the gate now excludes is refused. Where the only matching entry no
+longer needs confirming, the comment says to run `propose` again.
+
+A kept edit into an account that is not open is still reviewed as proposed
+while nothing about it has changed. To tell, `propose` now records more in
+the staging column `fx_gate`, without a schema version bump, so an older
+Autobook should not be used on the same store.
+
+Fixes #370
