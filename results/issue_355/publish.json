@@ -1,0 +1,13 @@
+{
+  "mode": "stacked-pr",
+  "branch": "enhancement/355-first-statement-against-the-ledger",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/377",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-31",
+  "id_pending": false,
+  "patch_digest": "ed1d12cd1d8da805f57417db2a0061ff308367cbf76b0bec9b0841d4ae39febd",
+  "cut_from": "e5b61f86c031e7abdf82d76ade6aeb9f28a8e8de",
+  "stacks_on": []
+}

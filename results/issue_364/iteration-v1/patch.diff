@@ -1,0 +1,488 @@
+diff --git a/.oss-scanner/threat_model.md b/.oss-scanner/threat_model.md
+index b0952a4..46e3001 100644
+--- a/.oss-scanner/threat_model.md
++++ b/.oss-scanner/threat_model.md
+@@ -707,12 +707,18 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+     entry in the ledger may already be are counted apart, and a line that an approved row
+     books from its other side is queued instead: one line for each approved row, and a held
+     one only where no better one is there. Any other held row is queued, and `decide`
+-    refuses `a` on an excluded leg (*Review file*, below). A row with one candidate whose
++    refuses `a` on an excluded leg (*Review file*, below). An excluded leg into another of
++    the user's accounts also queues every opposite-signed line of that account within five
++    days, in any currency and at any amount, as "counterpart not bookable", so that the
++    other side of the transfer is not proposed as a create beside the entry the user
++    writes by hand; no rate is read out of the two amounts. A line that has a result of
++    its own keeps it, and a matched one stays matched. A row with one candidate whose
+     postings, or its own, the gate holds, or that moves more than one currency, is not
+     matched; `decide` refuses to create beside that entry. Limits: a row with several
+     candidates can be created beside them, which the review shows under it; apply does not
+     run the gate yet (#38), so a change of the ledger after `decide` is not seen; clearing
+-    accounts are not held (#127); a row approved before the gate stays approved.
++    accounts are not held (#127); a row approved before the gate, or before the line that
++    would hold it was there, stays approved.
+   - Before it classifies, `propose` searches the ledger for every pending row but a trade
+     line, finding its own earlier matches again from nothing. A row of a source that is not
+     configured is never matched: its search only tells whether an entry may be its line, so
+diff --git a/docs/design/architecture/05-building-block-view.md b/docs/design/architecture/05-building-block-view.md
+index bc3a75e..958f82c 100644
+--- a/docs/design/architecture/05-building-block-view.md
++++ b/docs/design/architecture/05-building-block-view.md
+@@ -1004,6 +1004,15 @@ reason, or does not decide it:
+   queued ("counterpart not bookable"). So is a row that would reserve the line of a
+   row the gate holds and has no counterpart in that account, whatever the held row
+   posts: the two may be one transfer, and then one of them names the wrong account.
++- Where a held row's own posting is an *FX leg* or *two currencies* into another of the
++  user's accounts (*FX-leg gate*), every opposite-signed line of that account within ±5
++  days is queued ("counterpart not bookable"), in whatever currency and at whatever
++  amount, also where the line has its own other side in a third account (proposal 0005
++  §7). The two are no pair, and only their signs and dates are compared: no rate is read
++  out of their amounts. A line the pairing would decide and gives no reason of its own
++  gets this one, with or without a proposal; it is then not kept and reserves nothing. A
++  line the gate holds itself, one the search queued and one queued with a proposal keep
++  their result, but a row with a kept edit is told of this too (*Disposition*).
+ - A kept row holds one reservation in `transfers_pending` for each other account of
+   the user's that it posts into: the net amount there, the currency and ±5 days. An
+   amount that no statement line can have (outside 64-bit cents) is not reserved. A
+@@ -1844,6 +1853,17 @@ add up to zero in one move nothing there.
+   a changed rule or chart takes it out. Every `propose` that leaves such rows says on
+   standard error how many bank lines the user has to book by hand, and separately how
+   many an entry in the ledger may already be; nothing lists them.
++- **The other side in another currency.** An *FX leg* or *two currencies* into an imported
++  account says that money arrives there or leaves it, but no amount on this statement
++  tells which line of that account is the other side. So every opposite-signed line of
++  that account within ±5 days is queued, "counterpart not bookable", and keeps its
++  proposal where it has one (*Correlator*, above): the entry the user writes by hand books
++  both sides, and neither line is to be proposed as a create beside it. This goes by the
++  held row's own postings, a discarded destination's among them, not by those of an entry
++  that may be its line. A leg of *unknown* currency names no imported account. A held row
++  whose line an approved row books holds nothing. Once no leg leads there any more, the
++  next `propose` decides those lines as before. A line whose result changes gets a new
++  revision, so no review written before can approve it.
+ - **A held line booked from its other side.** The rule or guess that leads a line into a
+   held account may be wrong, and the line be the other side of a transfer that a row of
+   another account books. Where that row is pending, it is queued ("counterpart not
+diff --git a/docs/design/architecture/14-threat-model.md b/docs/design/architecture/14-threat-model.md
+index 6ab79f6..967946d 100644
+--- a/docs/design/architecture/14-threat-model.md
++++ b/docs/design/architecture/14-threat-model.md
+@@ -87,7 +87,7 @@ driver hands over.
+ | A posting pair off by less than Beancount's tolerance (half a cent) | Integrity, accidental | Autobook's own exact-sum check on every row: whole cents, summing to exactly zero, every posting with an explicit amount |
+ | A line matches a posting with the same number in another currency, on an account that holds several | Integrity, accidental | `match_existing` requires amount and currency to be equal, in the candidate search and again in the read-back |
+ | A matched entry is moved outside the date window, or otherwise stops qualifying, between proposal and apply | Integrity, accidental | The search is run again at apply and in the read-back; exactly one candidate must remain and it must be the recorded entry, otherwise the row is queued — also when a second candidate appeared |
+-| A transfer booked twice across two batches | Integrity, accidental | Source-account `match_existing` before classification; `transfers_pending`; an unmatched second side queues |
++| A transfer booked twice across two batches | Integrity, accidental | Source-account `match_existing` before classification; `transfers_pending`; an unmatched second side queues. Where the FX-leg gate holds one side for moving money into an imported account, every opposite-signed line of that account in the match window queues, in any currency (proposal 0005 §7) |
+ | A matched entry is edited afterwards, and a later line with the same amount and currency would match it as its only candidate | Integrity, accidental | While the statement is open, the row returns to `pending` and is searched again; two lines on one entry leave the account short, so its closing balance is not asserted and the statement cannot complete. An entry on or before the account's bookmark is never a candidate; after completion `autobook status` reports a changed reconciled period |
+ | A classifier (or an untrusted model backend) proposes the source account as the destination, so the row nets to zero and the bank movement is absent while every balance check passes | Integrity, accidental or hostile backend | A created row may not post to its source account except through the source posting: such a proposal is queued, the parser rejects such an edit (exit 5), apply queues the row, and the read-back requires exactly one posting in the source account |
+ | The exchange makes the private ledger world-readable: the scratch file's inode, created under a `022` umask, replaces the owned file | Confidentiality | The scratch file is created `0600` and given the owned file's mode before the exchange, checked with `fstat` with the owner; an owned file with an ACL or extended attributes is refused; journal and staging are `0600` in a `0700` directory |
+diff --git a/src/autobook/pipeline/correlator.py b/src/autobook/pipeline/correlator.py
+index 9fada54..e4f53ad 100644
+--- a/src/autobook/pipeline/correlator.py
++++ b/src/autobook/pipeline/correlator.py
+@@ -385,8 +385,10 @@ class TransferRow:
+     ``approved`` row the ones the user saved, else the proposed ones. ``eligible`` says
+     whether the row may be booked as it stands. ``gate_held`` is set on one that may not
+     because the FX-leg gate holds its postings, or those of an entry that may be its line.
+-    ``matched`` says that the row is resolved as ``match_existing``. No result depends on
+-    ``status``."""
++    ``held_into`` holds, on a ``gate_held`` row, the accounts, colon-form, that a leg of the
++    row's own postings moves money into and that Autobook cannot book (*FX leg* or *two
++    currencies*). ``matched`` says that the row is resolved as ``match_existing``. No result
++    depends on ``status``."""
+ 
+     proposal_id: str
+     source_account: str
+@@ -398,6 +400,7 @@ class TransferRow:
+     eligible: bool = True
+     matched: bool = False
+     gate_held: bool = False
++    held_into: frozenset[str] = frozenset()
+ 
+ 
+ @dataclass(frozen=True)
+@@ -437,6 +440,11 @@ def correlate_transfers(
+       The other side of its pair, and any line it would have reserved, is queued. The line
+       of a ``gate_held`` row counts as the other side of a transfer whatever the row posts:
+       a row that would reserve it, with no counterpart in that account, is queued too.
++    * A row of an account that a ``gate_held`` row is ``held_into`` is queued where the two
++      have opposite signs and are within five days, whatever their currencies and amounts
++      and whatever other side the row has elsewhere: it may be the other side of a transfer
++      that Autobook cannot book. The two are no pair, and no amount of one is read as an
++      amount of the other.
+     * A kept row reserves the line it expects in every other account it posts into, and
+       a row that matches is queued, whatever it posts.
+ 
+@@ -561,15 +569,33 @@ def _pair_reasons(
+                 reasons[pid] = _PENDING_TRANSFER
+     # A line the gate holds may be a row's other side all the same: where its own rule or
+     # guess leads elsewhere, one of the two is wrong, and the user has to say which. Not where
+-    # the row has its other side in that account.
++    # the row has its other side in that account. And a held line that moves money into the
++    # row's account may be the row's other side in another currency, wherever else the row
++    # has one.
++    holding = [row for row in rows.values() if row.held_into]
+     for pid in decidable - reasons.keys():
+         there = {other.source_account for other in partners[pid]}
+         held = {rows[line].source_account for line in expects[pid] if rows[line].gate_held}
+-        if held - there:
++        if held - there or _held_into_account_of(rows[pid], holding):
+             reasons[pid] = _NOT_BOOKABLE
+     return reasons
+ 
+ 
++def _held_into_account_of(line: TransferRow, rows: Iterable[TransferRow]) -> bool:
++    """Whether ``line`` may be the other side of one of ``rows`` that the gate holds for
++    moving money into the line's account: their signs are opposite and their dates within the
++    window. Their currencies and amounts are not compared, for a conversion changes both
++    (proposal 0005 section 7)."""
++    return any(
++        row.gate_held
++        and line.source_account in row.held_into
++        # Opposite signs: one account's money leaves and the other's arrives.
++        and line.amount_cents * row.amount_cents < 0
++        and abs(line.post_date - row.post_date) <= _WINDOW
++        for row in rows
++    )
++
++
+ def _expected(reservations: Iterable[Reservation], lines: _Lines) -> set[str]:
+     """The proposal IDs of the lines that ``reservations`` are for."""
+     return {
+diff --git a/src/autobook/pipeline/disposition.py b/src/autobook/pipeline/disposition.py
+index 0033019..7e61967 100644
+--- a/src/autobook/pipeline/disposition.py
++++ b/src/autobook/pipeline/disposition.py
+@@ -37,8 +37,11 @@ edit leaves an entry to other lines. In order (proposal 0005 section 7):
+    ``approved`` row (:func:`autobook.pipeline.correlator.correlate_transfers`), which
+    replaces ``transfers_pending``, the one thing this module writes. A held row's line
+    counts as a counterpart wherever the row leads, for its rule or guess may be the one
+-   that is wrong. An approved row is the user's decision: its reservations stand whatever
+-   the pairing says of it, and a pending row that would book the same movement is queued.
++   that is wrong. Where a leg of its own leads into an account and Autobook cannot book
++   it, every opposite-signed line of that account within five days is queued too, whatever
++   its currency and amount. An approved row is the user's decision: its reservations stand
++   whatever the pairing says of it, and a pending row that would book the same movement is
++   queued.
+ 4. **Screen** the creates that remain against the entries Autobook has booked
+    (:func:`autobook.pipeline.correlator.screen_creates`).
+ 
+@@ -167,7 +170,7 @@ __all__ = [
+ ]
+ 
+ # Raise it when the code changes what is decided for a row.
+-CLASSIFIER_VERSION: Final = 4
++CLASSIFIER_VERSION: Final = 5
+ 
+ # Answers one request of the `existing` contract, on the load of the ``coa`` and the
+ # ``corpus``.
+@@ -538,6 +541,14 @@ def disposition_rows(
+         for pid in by_id
+         if pid not in matched and (gated(pid).legs or pid in searched.gate_held)
+     }
++    # Where a leg of the row's own postings that Autobook cannot book leads: a line of such
++    # an account may be the row's other side, in whatever currency.
++    held_into = {
++        pid: frozenset(
++            ":".join(leg.account) for leg in gated(pid).legs if fx_gate.excludes((leg,))
++        )
++        for pid in gate_held
++    }
+     # What speaks against its line being the other side of an approved row, the stronger
+     # first: an entry that may be the line already, and a deciding rule that leads elsewhere.
+     against = {
+@@ -566,7 +577,7 @@ def disposition_rows(
+     )
+     told = edits.keys() - matched
+     reasons = _transfer_reasons(
+-        _transfer_rows(records, results, held, gate_held, taken, currencies),
++        _transfer_rows(records, results, held, gate_held, held_into, taken, currencies),
+         told,
+         taken,
+         searched.free,
+@@ -1329,6 +1340,7 @@ def _transfer_rows(
+     results: Mapping[str, ProposalColumns],
+     held: Set[str],
+     gate_held: Mapping[str, _Postings],
++    held_into: Mapping[str, frozenset[str]],
+     taken: Set[str],
+     currencies: Mapping[str, Set[str]],
+ ) -> list[correlator.TransferRow]:
+@@ -1336,8 +1348,9 @@ def _transfer_rows(
+     pending one with what this run is about to stage for it (``results``), an approved one
+     with what the user approved. A row of ``held`` is not eligible, with a proposal or
+     without. Nor is a row of ``gate_held``, which counts as a counterpart with the postings
+-    given there, a discarded destination's among them. One of ``taken`` besides is nobody's
+-    counterpart any more: the approved row is its."""
++    given there, a discarded destination's among them, and holds the lines of the accounts
++    that ``held_into`` gives for it. One of ``taken`` besides is nobody's counterpart any
++    more: the approved row is its."""
+     rows = []
+     for record in records:
+         proposal_id = record.proposal_id
+@@ -1349,6 +1362,7 @@ def _transfer_rows(
+                 eligible=False,
+                 matched=proposal_id in taken,
+                 gate_held=True,
++                held_into=held_into[proposal_id],
+             )
+         rows.append(row)
+     return rows
+@@ -1541,8 +1555,9 @@ def _beside(
+     decidable: Set[str],
+ ) -> Iterator[str]:
+     """What the one reason that the pairing gives ``row`` can hide, by the pairing's own
+-    rules. "Counterpart not bookable": a row that is not decided would book its line, or the
+-    line it would book is one that the gate holds. "Pending transfer": a row that is to be
++    rules. "Counterpart not bookable": a row that is not decided would book its line, the
++    line it would book is one that the gate holds, or the gate holds a line of another
++    account for moving money into the row's. "Pending transfer": a row that is to be
+     booked, one of ``kept``, would book its line, or the line it would book is approved. The
+     pairing keeps no row of which either is true. ``unmatched`` are the rows without an entry;
+     ``row`` can be among them, but is never its own other side."""
+@@ -1569,7 +1584,11 @@ def _beside(
+         )
+     }
+     held = {r.proposal_id for r in unmatched if r.gate_held and r.source_account not in sides}
+-    if leading - decidable or expected & held:
++    if (
++        leading - decidable
++        or expected & held
++        or correlator._held_into_account_of(row, unmatched)
++    ):
+         yield correlator._NOT_BOOKABLE
+     if leading & kept or expected & approved:
+         yield correlator._PENDING_TRANSFER
+diff --git a/tests/test_correlator.py b/tests/test_correlator.py
+index afa2865..a8de2e8 100644
+--- a/tests/test_correlator.py
++++ b/tests/test_correlator.py
+@@ -57,7 +57,7 @@ def row(
+     offset: int = 0,
+     currency: str = "EUR",
+     status: str = "pending",
+-    **flags: bool,
++    **flags: Any,
+ ) -> Any:
+     """A ``TransferRow``; ``postings`` are its destinations, the source posting left out."""
+     return correlator.TransferRow(
+diff --git a/tests/test_fx_gate.py b/tests/test_fx_gate.py
+index d3a6e4d..9d174b6 100644
+--- a/tests/test_fx_gate.py
++++ b/tests/test_fx_gate.py
+@@ -3140,3 +3140,217 @@ def test_lines_of_a_source_of_two_currencies_stay_queued(world: Books) -> None:
+     assert world.legs("GROCER ONE") == []
+     world.recorded(world.mark(text, "GROCER ONE", "a"))
+     assert world.row("GROCER ONE")["status"] == "approved"
++
++
++# --- 14. the other side in another currency ----------------------------------------------
++
++INCOMING = rule("incoming", "INCOMING", INCOME)
++
++
++def _pounds(world: Books, *lines: tuple[str, str]) -> str:
++    """A statement of G, which is a source in GBP."""
++    return world.statement(*lines, source=G, currency="GBP")
++
++
++@pytest.mark.parametrize("allows", ["GBP", "EUR,GBP"], ids=["discarded", "proposed"])
++@pytest.mark.parametrize(
++    ("auto", "found"),
++    [("true", ("out_of_scope", None)), ("false", ("queue", POSSIBLE))],
++    ids=["rule", "guess"],
++)
++def test_a_line_that_may_be_the_other_side_in_another_currency_is_queued(
++    world: Books, allows: str, auto: str, found: tuple[str, str | None]
++) -> None:
++    """Also one that nothing is proposed for. Nothing is paired or reserved, though a line
++    of G states the very number of A's. G is a source in GBP either way: where its ``open``
++    names GBP only, validation discards it as A's destination."""
++    world.open(G, allows)
++    world.rules(TO_POUND + f"auto = {auto}\n" + INCOMING)
++    world.proposed(
++        world.statement(("OVER ONE", "-100.00")),
++        _pounds(world, ("INCOMING ONE", "85.00"), ("ZQXV ONE", "100.00")),
++    )
++    assert world.disposed("OVER ONE") == found
++    assert world.legs("OVER ONE") == [(G, "EUR", FX)]
++    assert world.disposed("INCOMING ONE") == ("queue", NOT_BOOKABLE)
++    assert world.row("INCOMING ONE")["proposed_account"] == INCOME
++    assert world.disposed("ZQXV ONE") == ("queue", NOT_BOOKABLE)
++    assert world.sql("SELECT * FROM transfers_pending") == []
++
++
++def test_every_line_in_the_window_that_may_be_the_other_side_is_queued(world: Books) -> None:
++    """A's line is of day 7, and G has a line on each day up to day 13."""
++    world.rules(TO_POUND + INCOMING)
++    days = range(1, 14)
++    world.proposed(
++        world.statement(*_on_day(7, "OVER ONE", "-100.00")),
++        _pounds(world, *((f"INCOMING {day}", "85.00") for day in days)),
++    )
++    for day in days:
++        held = ("queue", NOT_BOOKABLE) if 2 <= day <= 12 else ("create", None)
++        assert world.disposed(f"INCOMING {day}") == held, day
++
++
++@pytest.mark.parametrize(("currency", "result"), [("GBP", FX), ("EUR", TWO)])
++def test_a_held_line_of_a_source_of_two_currencies_holds_its_other_side_too(
++    world: Books, currency: str, result: str
++) -> None:
++    """B's line is of another currency, or of M's currency at another amount."""
++    world.rules(rule("over", "OVER", B) + INCOMING)
++    world.proposed(
++        world.statement(("OVER ONE", "-100.00"), source=M, currency=currency),
++        world.statement(("INCOMING ONE", "98.00"), source=B),
++    )
++    assert world.legs("OVER ONE") == [(B, currency, result)]
++    assert world.disposed("OVER ONE") == ("queue", MULTI_REASON)
++    assert world.disposed("INCOMING ONE") == ("queue", NOT_BOOKABLE)
++    assert world.sql("SELECT * FROM transfers_pending") == []
++
++
++def test_a_line_of_the_same_sign_or_of_an_account_no_leg_names_is_not_held(
++    world: Books,
++) -> None:
++    world.rules(TO_POUND + INCOMING)
++    world.proposed(
++        world.statement(("OVER ONE", "-100.00")),
++        _pounds(world, ("INCOMING ONE", "-85.00"), ("ZQXV ONE", "-85.00")),
++        world.statement(("INCOMING TWO", "98.00"), source=B),
++    )
++    assert world.disposed("INCOMING ONE") == ("create", None)
++    assert world.disposed("ZQXV ONE") == ("queue", "no-match")
++    assert world.disposed("INCOMING TWO") == ("create", None)
++
++
++def test_of_a_held_split_only_a_held_parts_account_is_held_at_any_amount(
++    world: Books,
++) -> None:
++    """1.00 goes to B, which the gate passes, and the rest to G."""
++    world.rules(split_rule("part", "PART", B, G) + INCOMING)
++    world.proposed(
++        world.statement(("PART ONE", "-10.00")),
++        world.statement(("INCOMING ONE", "1.00"), ("INCOMING TWO", "5.00"), source=B),
++        _pounds(world, ("INCOMING SIX", "7.00")),
++    )
++    world.assert_out_of_scope("PART ONE")
++    assert world.disposed("INCOMING ONE") == ("queue", NOT_BOOKABLE)
++    assert world.disposed("INCOMING TWO") == ("create", None)
++    assert world.disposed("INCOMING SIX") == ("queue", NOT_BOOKABLE)
++
++
++def test_a_line_staged_first_is_queued_once_the_held_line_is_there(world: Books) -> None:
++    world.rules(TO_POUND + INCOMING)
++    world.proposed(_pounds(world, ("INCOMING ONE", "85.00")))
++    assert world.disposed("INCOMING ONE") == ("create", None)
++    revision = world.row("INCOMING ONE")["revision"]
++
++    euros = world.statement(("OVER ONE", "-100.00"))
++    world.proposed(euros)
++    assert world.disposed("INCOMING ONE") == ("queue", NOT_BOOKABLE)
++    assert world.row("INCOMING ONE")["revision"] == revision + 1
++
++    world.rules(rule("over", "OVER", FOOD) + INCOMING)
++    world.proposed(euros)
++    assert world.disposed("INCOMING ONE") == ("create", None)
++
++
++def test_two_held_lines_of_two_currencies_both_stay_out_of_scope(world: Books) -> None:
++    world.rules(TO_POUND + BACK)
++    result = world.propose(
++        world.statement(("OVER ONE", "-100.00")), _pounds(world, ("BACK ONE", "85.00"))
++    )
++    assert result.err == BOOK_THEM.format(2)
++    world.assert_out_of_scope("OVER ONE")
++    world.assert_out_of_scope("BACK ONE")
++
++
++def test_a_line_with_a_result_of_its_own_keeps_it_beside_a_held_line(world: Books) -> None:
++    """Each line of G is opposite to A's. One entry is the first one's, two may be the
++    second's, and the gate holds the other two itself."""
++    for narration, amount in (("one", "30.00"), ("two", "40.00"), ("three", "40.00")):
++        world.write("2026-01-02", narration, f"{G}  {amount} GBP", f"{INCOME}  -{amount} GBP")
++    world.rules(
++        TO_POUND
++        + INCOMING
++        + rule("maybe", "MAYBE", A)
++        + "auto = false\n"
++        + rule("loose", "LOOSE", LOOSE)
++    )
++    world.proposed(
++        world.statement(("OVER ONE", "-100.00")),
++        _pounds(
++            world,
++            ("INCOMING ONE", "30.00"),
++            ("INCOMING TWO", "40.00"),
++            ("MAYBE ONE", "85.00"),
++            ("LOOSE ONE", "86.00"),
++        ),
++    )
++    assert world.disposed("INCOMING ONE") == ("match_existing", None)
++    assert world.disposed("INCOMING TWO") == ("queue", AMBIGUOUS)
++    assert world.disposed("MAYBE ONE") == ("queue", POSSIBLE)
++    assert world.disposed("LOOSE ONE") == ("queue", UNKNOWN)
++
++
++@pytest.mark.parametrize(
++    ("first", "of_g", "of_b"),
++    [
++        pytest.param(B, ("queue", PENDING), ("create", None), id="the-other-side-is-kept"),
++        pytest.param(
++            G, ("queue", NOT_BOOKABLE), ("queue", PENDING), id="the-line-would-be-kept"
++        ),
++    ],
++)
++def test_a_line_that_is_half_of_a_transfer_in_its_own_currency(
++    world: Books, first: str, of_g: tuple[str, str | None], of_b: tuple[str, str | None]
++) -> None:
++    """B is a source in GBP here, and the configuration order says which side is kept."""
++    world.open(B, "GBP")
++    world.configure(A, first, G if first == B else B, currencies={B: ("GBP",)})
++    world.rules(TO_POUND + rule("move", "MOVE", B) + rule("back", "BACK", G))
++    world.proposed(
++        world.statement(("OVER ONE", "-100.00")),
++        _pounds(world, ("MOVE ONE", "85.00")),
++        world.statement(("BACK ONE", "-85.00"), source=B, currency="GBP"),
++    )
++    world.assert_out_of_scope("OVER ONE")
++    assert world.disposed("MOVE ONE") == of_g
++    assert world.disposed("BACK ONE") == of_b
++    reserved = [held["proposal_id"] for held in world.sql("SELECT * FROM transfers_pending")]
++    assert reserved == ([world.row("BACK ONE")["proposal_id"]] if first == B else [])
++
++
++def test_a_held_line_that_an_approved_row_books_holds_no_other_currency(
++    world: Books,
++) -> None:
++    _approve_back(world, TO_POUND + INCOMING)
++    world.proposed(
++        world.statement(("OVER ONE", "-10.00")), _pounds(world, ("INCOMING ONE", "8.50"))
++    )
++    assert world.disposed("OVER ONE") == ("queue", PENDING)
++    assert world.disposed("INCOMING ONE") == ("create", None)
++
++
++@pytest.mark.parametrize(
++    ("typed", "told"),
++    [
++        # The gate holds the edit, so the row is told what would be said of it if let in.
++        pytest.param(LOOSE, f"{UNKNOWN}; {NOT_BOOKABLE}; {PENDING}", id="queued-by-the-gate"),
++        # The pairing queues the row for B's line, and tells of A's too.
++        pytest.param(B, f"{PENDING}; {NOT_BOOKABLE}", id="queued-by-the-pairing"),
++    ],
++)
++def test_a_row_with_a_kept_edit_is_told_of_a_held_line_in_another_currency(
++    world: Books, typed: str, told: str
++) -> None:
++    world.open(B, "GBP")
++    world.configure(A, B, G, currencies={B: ("GBP",)})
++    world.rules(INCOMING + rule("back", "BACK", G))
++    back = world.statement(("BACK ONE", "-85.00"), source=B, currency="GBP")
++    world.proposed(_pounds(world, ("INCOMING ONE", "85.00")), back)
++    world.recorded(world.mark(world.review(), "INCOMING ONE", "a", typed))
++    assert world.row("INCOMING ONE")["status"] == "pending"
++
++    world.rules(INCOMING + rule("back", "BACK", G) + TO_POUND)
++    world.proposed(world.statement(("OVER ONE", "-100.00")))
++    assert world.disposed("INCOMING ONE") == ("queue", told)
++    assert world.row("INCOMING ONE")["proposed_account"] == typed

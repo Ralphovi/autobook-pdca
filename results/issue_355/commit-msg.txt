@@ -1,0 +1,19 @@
+feat(propose): reject a first statement the ledger disagrees with
+
+propose admitted an account's first statement even when the balance it opens
+with differed from the ledger's, and proposed its lines on top. A missing or
+doubled earlier payment would then surface only after the lines were booked.
+
+Such a statement is now rejected whole, with exit 7 and nothing staged, so
+the ledger can be corrected and the file handed over again. An earlier entry
+that matches a later bank line is taken into account, and so are decisions
+already made in review.
+
+The recorded reason is fixed text. The account, the day and the balances are
+printed on standard error only, so whoever keeps that output keeps them too.
+A ledger balance that is not a whole number of cents also rejects the
+statement.
+
+The existing contract goes from version 4 to 5 to carry ledger balances.
+
+Fixes #355

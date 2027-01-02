@@ -1,0 +1,13 @@
+{
+  "mode": "stacked-pr",
+  "branch": "fix/373-match-needs-a-usable-source-account",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/381",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-31",
+  "id_pending": false,
+  "patch_digest": "f46a2631043859deaeb353471f6e8bfb10bfab071e8933d5f45a1819a2dbd81f",
+  "cut_from": "8bb0bca8631c20882b5f188cdd64e0af73eccc0d",
+  "stacks_on": []
+}

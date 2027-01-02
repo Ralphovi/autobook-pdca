@@ -1,0 +1,12 @@
+{
+  "mode": "new-pr",
+  "branch": "fix/289-private-directory-before-the-command",
+  "pr_url": "https://github.com/Ralphovi/autobook/pull/376",
+  "base": "main",
+  "repo": "Ralphovi/autobook",
+  "by": "Eduard Ralph",
+  "date": "2026-12-31",
+  "id_pending": false,
+  "patch_digest": "e87fb33f3c3214f64e45af47e062fa19ae183d9e8dce372e04503aa40c69829e",
+  "cut_from": "7d10819c207fb8b28b3364eea6638298e7627e55"
+}

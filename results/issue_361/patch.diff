@@ -1,0 +1,302 @@
+diff --git a/.oss-scanner/threat_model.md b/.oss-scanner/threat_model.md
+index 7d9882e..b0952a4 100644
+--- a/.oss-scanner/threat_model.md
++++ b/.oss-scanner/threat_model.md
+@@ -671,7 +671,15 @@ those (proposal 0005 §1, §4, §12; chapter 14 §14.2). The one program Autoboo
+   - It reads the `[knn]` thresholds, the rules file and the normaliser profiles before it
+     opens the staging store and before the ledger loads. One that is not accepted ends the
+     call with exit 2 and the store untouched (an older one is not upgraded, a missing one
+-    is not made); a refused profile is not quoted. The index holds the `corpus` of the loaded
++    is not made); a refused profile is not quoted. It reads the rules file again, first in
++    the transaction of the call, and that read decides every row and is the one
++    `classifier_version` names, so that a `rules accept` that still holds its transaction
++    is not half done in it. A file refused then ends the call with exit 2, nothing
++    recorded and the store made or upgraded. Limits: a `rules accept` whose transaction
++    SQLite itself ended (a full disk) has given the lock up with its block still in the
++    file until it takes the lock again; a block left in the file, by a kill or a call that
++    could not take it back, is read; an editor is bound by no lock; and the profiles are
++    not read again. The index holds the `corpus` of the loaded
+     ledger and the rows of staging that review corrected.
+   - A `pending` row for which the user typed an account or split that `decide` kept (#317)
+     is proposed with it, in place of what the rules and kNN say; only the trade rules are
+diff --git a/docs/design/architecture/05-building-block-view.md b/docs/design/architecture/05-building-block-view.md
+index 41482fd..bc3a75e 100644
+--- a/docs/design/architecture/05-building-block-view.md
++++ b/docs/design/architecture/05-building-block-view.md
+@@ -1660,6 +1660,19 @@ take out what a row without a kept edit no longer needs (*A kept edit*, below).
+   upgraded, and a missing one is not made. A refused rules file is told in the
+   engine's own words, which quote no pattern, account or amount; for a refused profile
+   the normaliser's words, which can quote paths and patterns, are not passed on.
++- **The rules file, read again under the staging lock** (#361). First in the transaction
++  of the call, before the ledger loads, `propose` reads it again. That read decides every
++  row of the call and is the one `classifier_version` names; the first read decides none.
++  `rules accept` holds the lock from before its append until its records are committed or
++  its block is taken back (*`autobook rules accept`*), so no such call that still holds its
++  transaction is half done in what is read. A file that is there and is not accepted
++  then is exit 2 in the same words, whether or not the ledger loads, with nothing
++  recorded; opening the store has by then made or upgraded it. The normaliser profiles are
++  not read again: no Autobook command writes them. Limits: a `rules accept` whose
++  transaction SQLite itself ended (a full disk) has given the lock up with its block still
++  in the file until it takes the lock again for the take-back, and a `propose` in that gap
++  can read the block. A block left in the file, by a kill or by a call that could not take
++  it back, is read with the rest of the file. An editor is bound by no lock.
+ - **The cascade.** Each row goes through `rules.classify` with its kNN result and, as
+   `not_auto`, the stale rules of the store (`rule_staleness.stale_from`). The kNN index is
+   built only where the configuration sets `[knn]` (ch.8 section 8.8), from the `corpus`
+@@ -3201,8 +3214,10 @@ autobook propose [--config PATH] [--producer FILE STRING]… [--originals-from -
+ 
+ It reads the configuration (`$XDG_CONFIG_HOME/autobook/config.toml`, or `--config`), the
+ rules file and the normaliser profiles, opens the staging store
+-(`$XDG_DATA_HOME/autobook/staging.sqlite3`), checks that the store belongs to the
+-configuration's owned file, binding one that is unbound (*One store per owned file*),
++(`$XDG_DATA_HOME/autobook/staging.sqlite3`), begins the transaction of the call and reads
++the rules file again under its lock (*Disposition*, *As built*), checks that the store
++belongs to the configuration's owned file, binding one that is unbound (*One store per
++owned file*),
+ loads the ledger the configuration names through the reader as `export` does (for the
+ `coa`, the `corpus` and `existing`), admits each `FILE` as *Admission and dedup* describes,
+ makes the `skipped` rows `pending` again, and then, for the pending rows, searches the
+@@ -3247,9 +3262,10 @@ never the ledger. It starts no editor or other program.
+   to another owned file, for a ledger that does not load (provisional, above), and for one
+   the search or the screen cannot be answered from (*Disposition*). In
+   exit 2 the store's rows are left as they were (an older store may already have been
+-  upgraded, *Staging store*, but not where the configuration, the rules file or a profile
+-  is refused). On a refused store nothing is printed on
+-  standard output, with `--json` too.
++  upgraded, *Staging store*, but not where the configuration, or the rules file or a
++  profile at its first read, is refused; a rules file refused only when it is read again
++  under the lock leaves the store made or upgraded). On a refused store nothing is printed
++  on standard output, with `--json` too.
+ 
+ ### `autobook export`
+ 
+diff --git a/docs/design/architecture/14-threat-model.md b/docs/design/architecture/14-threat-model.md
+index b14c8db..6ab79f6 100644
+--- a/docs/design/architecture/14-threat-model.md
++++ b/docs/design/architecture/14-threat-model.md
+@@ -78,7 +78,7 @@ driver hands over.
+ | `trial mine --out` replaces the user's rules file or the staging store | Integrity, accidental | Refused before anything is written when `--out` leads to the same file (device and inode) as the rules file, the default rules file or the store |
+ | A mined rule reaches the rules file without the user's decision | Integrity, accidental or hostile counterparty | The only route is a line marked `a` in the candidate file that `autobook rules accept` takes back, checked as the review file is (§12) and refused whole on any bad line. The rule is `auto` only where the held-out numbers of that rule alone meet both bars, and never with an edited target. Memo text goes into the rules file as TOML strings with non-showing characters escaped, so a memo cannot add a table or a key, and a pattern is the literal form of its token. A saved offer of an accepted rule is refused. A rule review corrected since its acceptance loses `auto` without the file being edited (proposal 0004 §4): it is offered again only on a line flagged `stale:N:C`, bound by the check value to its acceptance count and its correction count, on numbers that count each correction as a miss; accepting it again appends nothing where the file holds the rule, lifts the suspension only where those numbers meet both bars and never raises a written `auto = false`. Such a line is refused where the rule has been accepted or corrected since it was written, was accepted and is no longer in the file, or differs there from the mined rule, where its target was edited, and where a bar in the file's header is below the one the rule's latest acceptance was held to, so a saved offer cannot recreate a deleted rule or lift a suspension on numbers that never saw a later correction, and bars lowered once a miss was seen cannot lift it either. An unflagged line of a rule review has corrected is refused whether or not the file holds the rule, so neither the replay that records a rule a kill left nor one that appends it again after the user took it out puts it in force on numbers that never saw the correction: such a rule is offered flagged `stale:0:C`, and appended from that line only where the file lacks it and it was never accepted. No acceptance of such a rule lifts its suspension, and one appended from that line is `auto = false`: with no acceptance record there were no bars to hold that line to, and each later acceptance is held to the bars of that one, which were chosen with the corrections in view, so bars lowered once a miss was seen cannot lift it in one step or two. The two messages of `rules accept` that name a rule, the notes that a rule written `auto = false` meets both bars and that a rule review corrected before any acceptance meets them but stays suspended, name a mined rule's ID, a hash only |
+ | An editor saves the rules file while `rules accept` appends to it | Integrity, accidental | One `O_APPEND` write, one call and never a second for the rest, never a rewrite or a rename; after it the descriptor is read with `pread` alone, so nothing but the write moves its offset. Before the write, the path must name the descriptor's file and hold the bytes read. Before the commit, the path is asked and then the content read in one `pread`, the last call on the file: a save in place before that read, or by rename before the path is asked, exits 2 and records nothing. A call that does not commit takes its write back, under the staging lock, only where the path still names the file it wrote to and that file holds exactly the bytes read and the part of the block the descriptor's offset says the write got in. Anything else is left: a save made after the write is never cut, and where the bytes are ambiguous the save wins. Four windows stay open, W1 to W4, and no planned mechanism closes them, see 14.4 |
+-| A second `rules accept`, a Ctrl-C, SIGTERM, SIGHUP or a kill leaves the rules file and staging out of step | Integrity, accidental | The write is inside one staging transaction, which a second run cannot take (exit 2), and each line is decided from the acceptance records read under its lock. A record is committed only for a rule the final check found in the file. SIGTERM and SIGHUP are handled as Ctrl-C from just before the write until `COMMIT` has returned or the take-back has finished: the same take-back, `interrupted`, exit 128 and the signal's number; a further signal once a take-back has begun is dropped, and one handled after `COMMIT` returned changes nothing; one handled once the records and the final check are done, with `COMMIT` next, is held, never raised, so that it changes nothing where `COMMIT` returns and ends the call `interrupted` only once the take-back of a failed `COMMIT` is done. What can be left is a rule at the end of the file without a record, which the same candidate file records when run again, appending only the rules the file lacks, if each rule in the file equals the one it would append field for field; the exit-2 message says when rules of the block may have been left, from what the rules path names at the end, and says to fix or remove the end of the file first where it does not load. The append is taken back only under the staging lock: where an error such as a full disk ends the transaction and gives the lock up, the lock is taken again first, and where another run recorded one of the rules meanwhile, the append stays. The acceptance records are looked at before the rules are compared, so a saved offer of an accepted rule is refused as accepted, also after the user edited the rule. A kill no handler sees after the write (W3) can leave the start of a rule, written so that it does not load as a rule with a field missing (14.4) |
++| A second `rules accept`, a Ctrl-C, SIGTERM, SIGHUP or a kill leaves the rules file and staging out of step | Integrity, accidental | The write is inside one staging transaction, which a second run cannot take (exit 2), and each line is decided from the acceptance records read under its lock. `propose` reads the rules file it decides by under that lock, so no row is classified by the block of a call that still holds its transaction. It can read the block where the lock is gone and the block is not: after a full disk ended the transaction, until the lock is taken again, or where the block stays (a kill, a take-back that was not made). A record is committed only for a rule the final check found in the file. SIGTERM and SIGHUP are handled as Ctrl-C from just before the write until `COMMIT` has returned or the take-back has finished: the same take-back, `interrupted`, exit 128 and the signal's number; a further signal once a take-back has begun is dropped, and one handled after `COMMIT` returned changes nothing; one handled once the records and the final check are done, with `COMMIT` next, is held, never raised, so that it changes nothing where `COMMIT` returns and ends the call `interrupted` only once the take-back of a failed `COMMIT` is done. What can be left is a rule at the end of the file without a record, which the same candidate file records when run again, appending only the rules the file lacks, if each rule in the file equals the one it would append field for field; the exit-2 message says when rules of the block may have been left, from what the rules path names at the end, and says to fix or remove the end of the file first where it does not load. The append is taken back only under the staging lock: where an error such as a full disk ends the transaction and gives the lock up, the lock is taken again first, and where another run recorded one of the rules meanwhile, the append stays. The acceptance records are looked at before the rules are compared, so a saved offer of an accepted rule is refused as accepted, also after the user edited the rule. A kill no handler sees after the write (W3) can leave the start of a rule, written so that it does not load as a rule with a field missing (14.4) |
+ | A split row is approved with postings the user never saw | Integrity, accidental | Every posting of a `create_split` row is stored in staging and shown in the review file; the parser checks that all postings, the source posting included, sum to exactly zero |
+ | A written batch that does not load as intended | Integrity, accidental | Read-back: the ledger is loaded again and every created row's proposal ID must appear exactly once with the approved date, accounts and amounts, and every matched row's recorded entry must still be present; no new load error; no byte before the appended entries and no other file changed; balances moved by exactly the sum of the postings written. On failure the previous file is restored (exit 6) and nothing is marked applied |
+ | A row approved without the user seeing it | Integrity, accidental | Only rows marked `a` in the saved review file are written, as shown; large-language-model (LLM) rows are never pre-marked before their precision is measured |
+diff --git a/src/autobook/cli.py b/src/autobook/cli.py
+index 29a548c..00582c1 100644
+--- a/src/autobook/cli.py
++++ b/src/autobook/cli.py
+@@ -500,7 +500,8 @@ def _propose(args: argparse.Namespace) -> int:
+         try:
+             config = configuration.load(args.config)
+             # Before the store is opened, which makes or upgrades it, and before the ledger
+-            # loads: a rules file or a profile that is refused leaves the store as it was.
++            # loads: a rules file or a profile that is refused here leaves the store as it
++            # was. `_admit` reads the rules file again, and decides by that read.
+             inputs = disposition.load_inputs(config.knn)
+             store = staging.open_store()
+         except (
+@@ -513,6 +514,7 @@ def _propose(args: argparse.Namespace) -> int:
+             outcomes, unbookable = _admit(store, config, inputs, handed)
+         except (
+             configuration.ConfigError,
++            disposition.InputError,
+             staging.StoreError,
+             _Refused,
+             admission.GateRefused,  # raised in the transaction, which rolls back
+@@ -555,6 +557,11 @@ def _admit(
+     from autobook.pipeline import disposition  # noqa: PLC0415 - see `main`
+ 
+     with store.transaction():
++        # Under the lock, which `rules accept` holds from before its append until its
++        # records are committed or the block is taken back: what was read before the lock
++        # may hold a rule that was never accepted, or lack one accepted since (#361). First,
++        # so that a refused rules file is told before the ledger's plugins run.
++        inputs = disposition.reload_rules(inputs, config.knn)
+         # Before the ledger is loaded and any row is read: a store of another owned
+         # file is refused, and an unbound one is bound if the call commits.
+         store.bind_owned_file(config.owned)
+diff --git a/src/autobook/pipeline/disposition.py b/src/autobook/pipeline/disposition.py
+index efc64a3..0033019 100644
+--- a/src/autobook/pipeline/disposition.py
++++ b/src/autobook/pipeline/disposition.py
+@@ -7,8 +7,10 @@ What is built: the disposition of pending rows, which ``autobook propose`` runs
+ admission. It makes every ``skipped`` row ``pending`` before that
+ (:meth:`autobook.staging.Store.return_skipped`), so that such a row is decided here like any
+ other. :func:`load_inputs` reads the rules file and the normaliser profiles, before
+-the staging store is opened and the ledger loads; :func:`disposition_rows` decides each
+-row it is given and returns what to stage, without writing it
++the staging store is opened and the ledger loads; :func:`reload_rules` reads the rules file
++again under the staging lock, and that content is the one that decides;
++:func:`disposition_rows` decides each row it is given and returns what to stage, without
++writing it
+ (:meth:`autobook.staging.Store.classify_row` does). Two parts of step 1 answer admission,
+ which compares an account's first statement with the ledger: :func:`claims_before` runs it
+ over the older rows of the account alone, and :func:`passed_over` tells whether a row's kept
+@@ -161,6 +163,7 @@ __all__ = [
+     "disposition_rows",
+     "load_inputs",
+     "passed_over",
++    "reload_rules",
+ ]
+ 
+ # Raise it when the code changes what is decided for a row.
+@@ -284,11 +287,7 @@ def load_inputs(knn: KnnThresholds | None) -> Inputs:
+ 
+     :raises InputError: either is there and is not accepted.
+     """
+-    try:
+-        content = _rules_content(rules.default_path())
+-        loaded = rules.loads(_NO_RULES if content is None else content)
+-    except rules.RulesError as exc:
+-        raise InputError(str(exc)) from None
++    loaded, version = _load_rules(knn)
+     try:
+         profiles = normaliser.load()
+     except (ValueError, RecursionError, OverflowError):
+@@ -297,7 +296,30 @@ def load_inputs(knn: KnnThresholds | None) -> Inputs:
+             "the normaliser profiles or accounts.toml in the user configuration directory "
+             "are not accepted; nothing was recorded"
+         ) from None
+-    return Inputs(loaded, profiles, _classifier_version(content, knn))
++    return Inputs(loaded, profiles, version)
++
++
++def reload_rules(inputs: Inputs, knn: KnnThresholds | None) -> Inputs:
++    """``inputs`` with the rules file read again, and the ``classifier_version`` of what
++    was read. ``autobook propose`` calls it under the staging lock, so that the rules that
++    decide are not those of a ``rules accept`` that still holds its transaction. The
++    normaliser profiles are kept: no Autobook command writes them.
++
++    :raises InputError: the rules file is there and is not accepted.
++    """
++    loaded, version = _load_rules(knn)
++    return replace(inputs, rules=loaded, classifier_version=version)
++
++
++def _load_rules(knn: KnnThresholds | None) -> tuple[rules.Rules, str]:
++    """The rules of one read of the rules file, and the ``classifier_version`` of the same
++    bytes."""
++    try:
++        content = _rules_content(rules.default_path())
++        loaded = rules.loads(_NO_RULES if content is None else content)
++    except rules.RulesError as exc:
++        raise InputError(str(exc)) from None
++    return loaded, _classifier_version(content, knn)
+ 
+ 
+ def _rules_content(path: Path) -> bytes | None:
+diff --git a/tests/test_propose_classify.py b/tests/test_propose_classify.py
+index 571293e..e90ec8f 100644
+--- a/tests/test_propose_classify.py
++++ b/tests/test_propose_classify.py
+@@ -14,6 +14,7 @@ fail a test, not the collection.
+ 
+ from __future__ import annotations
+ 
++import contextlib
+ import importlib
+ import os
+ import re
+@@ -21,7 +22,7 @@ import shlex
+ import sqlite3
+ import subprocess
+ import sys
+-from collections.abc import Iterator
++from collections.abc import Callable, Iterator
+ from pathlib import Path
+ from typing import Any, NamedTuple
+ 
+@@ -1432,6 +1433,91 @@ def test_a_faulty_input_makes_no_store(world: World, spoil: Any, named: str) ->
+     assert not world.store.parent.exists()
+ 
+ 
++# --- 11a. the rules file is read again under the staging lock (#361) -----------------------
++
++
++def _once_the_lock_is_held(
++    monkeypatch: pytest.MonkeyPatch, change: Callable[[], None]
++) -> list[bool]:
++    """Run ``change`` in the next staging transaction, once ``BEGIN IMMEDIATE`` has
++    succeeded and before the body of the transaction runs: what another run did to the
++    rules file between ``propose``'s first read and the lock. The list returned is empty
++    until it has run."""
++    staging = importlib.import_module("autobook.staging")
++    transaction = staging.Store.transaction
++    ran: list[bool] = []
++
++    @contextlib.contextmanager
++    def changed(store: Any) -> Iterator[Any]:
++        with transaction(store) as held:
++            if not ran:
++                ran.append(True)
++                change()
++            yield held
++
++    monkeypatch.setattr(staging.Store, "transaction", changed)
++    return ran
++
++
++@pytest.mark.parametrize(
++    ("before", "after", "decided"),
++    [
++        pytest.param(RULES, BUNDLE, ("queue", "no-match", None, None), id="a-rule-lost"),
++        pytest.param(
++            BUNDLE, RULES, ("create", None, "Expenses:Food", "grocer"), id="a-rule-gained"
++        ),
++    ],
++)
++def test_the_rules_file_as_it_stands_under_the_lock_decides(
++    world: World,
++    monkeypatch: pytest.MonkeyPatch,
++    before: str,
++    after: str,
++    decided: tuple[str, str | None, str | None, str | None],
++) -> None:
++    columns = ("disposition", "queue_reason", "proposed_account", "rule_id")
++    world.rules(before)
++    ran = _once_the_lock_is_held(monkeypatch, lambda: world.rules(after))
++
++    world.proposed(world.statement(("GROCER ONE", "-10.00")))
++
++    assert ran
++    first = world.row("GROCER ONE")
++    assert tuple(first[c] for c in columns) == decided
++    # A run on the file as it now stands stores what this one stored, the version included.
++    world.again()
++    assert world.row("GROCER ONE") == first
++
++
++@pytest.mark.parametrize("ledger_loads", [True, False], ids=["ledger", "no-ledger"])
++@pytest.mark.parametrize(
++    "spoil", [_bad_rules, _public_rules, _dangling_rules, _rules_out_of_reach]
++)
++def test_a_rules_file_refused_under_the_lock_records_nothing(
++    world: World, monkeypatch: pytest.MonkeyPatch, spoil: Any, ledger_loads: bool
++) -> None:
++    staging = importlib.import_module("autobook.staging")
++    staging.open_store().close()
++    empty = world.snapshot()
++    files = world.statement(("GROCER ONE", "-10.00"))
++    if not ledger_loads:
++        world.ledger.write_text("this is no ledger\n", encoding="utf-8")
++    ran = _once_the_lock_is_held(monkeypatch, lambda: spoil(world))
++
++    late = world.propose(files)
++
++    assert ran
++    assert (late.code, late.out) == (2, "")
++    # No statement, row, hold or owned-file binding.
++    assert world.snapshot() == empty
++    # The reason is the one given for such a file at the first read, which the next run
++    # makes; the rules file's, whether the ledger loads or not.
++    early = world.propose(files)
++    assert (early.code, late.err) == (2, early.err)
++    assert "rules file" in late.err or "rule[1]" in late.err
++    assert "load error" not in late.err
++
++
+ # --- 12. the review file ------------------------------------------------------------------
+ 
+ 

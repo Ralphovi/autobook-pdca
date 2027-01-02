@@ -1,0 +1,18 @@
+fix(propose): queue the possible other side of a held FX transfer
+
+When `autobook propose` held a bank line because it moves money into another
+imported account in another currency, the matching line on that account could
+still be proposed as a new entry. The user was told to book the held line by
+hand, which covers both sides, so approving the other line as well booked the
+same money twice, for example a second time as income.
+
+`propose` now queues, as "counterpart not bookable", every line of that
+account within five days that moves it the same way as the held line does,
+whatever its currency and amount. Only direction and date are compared, no
+exchange rate is derived, and no pair is made. Lines that already have a
+result of their own, matched lines and approved ones are left as they are.
+
+This errs towards review: an unrelated line in the window is queued too. A
+line approved before the held line was staged stays approved.
+
+Fixes #364

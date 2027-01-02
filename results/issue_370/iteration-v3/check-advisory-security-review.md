@@ -1,0 +1,18 @@
+Attacker-reachable inputs this diff touches: none directly from a counterparty (no memo, FITID, IBAN, document or model text enters a changed line). It does touch ledger and configuration changes made between `propose`, `review-file` and `decide` (the accident and "other writers" causes), and the handed-back review file, through the recorded baseline `decide` compares with.
+
+**No finding.** Nothing here needs a human decision.
+
+What I checked, by reading the source and the frozen gate logs:
+
+- **Approval without the user seeing the result: not reachable.** `review-file` now records the legs it computes (`src/autobook/pipeline/review_file.py:1446-1459`), and the `FX gate:` comment and the record are both written from that one `row.fx_legs` (`:872`, `:1115`). `decide` still runs the gate itself on the saved postings under its own ledger load (`src/autobook/pipeline/review_parser.py:944`) and refuses an excluded leg (`:956`). A wrong baseline can therefore turn a refusal into "left as it was", or the reverse, but cannot approve an excluded leg. The one newly accepted `a` is into a "destination currency unknown" account, which the file now shows.
+- **Same inputs on both sides.** `review-file` and `decide` build the gate's accounts the same way: staging's held currencies, plus the configured ones, plus the chart (`src/autobook/pipeline/review_file.py:1421-1424`; `load_facts` in `src/autobook/pipeline/decide.py`).
+- **Legs left out of the baseline.** A passed-over leg is hidden only while account, currency and result are identical and the account is still not open (`src/autobook/pipeline/review_file.py:1381-1386`). `decide` then finds a difference and leaves the row pending. Each account of a split is filtered separately, so a closed part does not hide another. A kept edit staged before this patch has no marker, so its leg is shown and `a` is refused: the safe direction.
+- **Double booking beside a possible match.** `match_held` still refuses every create in `decide`, whatever the new legs say. Where the gate no longer holds the row, `m` is withdrawn and the comment points to `propose`, or to the configuration first (`src/autobook/pipeline/review_file.py:771-782`).
+- **Pre-marking.** `gates.fx_leg` is recomputed with the legs, and stays unset where staging has no result (`:1451`). `may_premark` also bars any row with a leg (`:432`), so the change cannot pre-mark a row the gate holds.
+- **Stored value.** `passed_over` must be a real boolean, and any other value is an error, not "no leg held" (`src/autobook/staging.py:616-635`). `load_fx_gate` excludes the marked legs, so its callers in `disposition.py` do not take them for held ones.
+- **Row forgery, privacy, money.** Account, currency and result still pass through the existing escaping when written. No new log, model or network path. Amounts stay integer cents; the placeholder amount `1` (`src/autobook/pipeline/review_file.py:1373`) only makes the gate judge the account and is never booked.
+- **Tests cover the harmful cases, not only the friendly path.** They include `a` into an account excluded since, closed since, or given two currencies; the same for a split part; a kept split with one closed part; `a` and `m` refused with one unconfirmed entry; and a malformed `passed_over`.
+
+Evidence limits: I could not run the ledger-backed tests, because `beancount` is not installed in this sandbox. For test results I rely on `gate-logs/C4-ci.log` (5048 passed) and `gate-logs/C4-verify.log` (28 of 304 red without the fix, all 304 green with it). No suspected finding is left unconfirmed by this.
+
+<!-- pdca:leaf-complete -->
