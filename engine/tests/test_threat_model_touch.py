@@ -35,7 +35,7 @@ class ThreatModelTouch(unittest.TestCase):
                               env={**os.environ, "PDCA_BUNDLE": str(self.bundle)})
 
     def test_unrelated_change_passes(self) -> None:
-        r = self._run(["src/autobook/normalise.py", "tests/test_normalise.py"])
+        r = self._run(["tests/test_normaliser.py", "docs/design/architecture/05-building-block-view.md"])
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertIn("no security-relevant path", r.stdout)
 
@@ -54,6 +54,19 @@ class ThreatModelTouch(unittest.TestCase):
             with self.subTest(path=path):
                 r = self._run([path])
                 self.assertEqual(r.returncode, 77, r.stdout)
+
+    def test_every_file_of_the_package_counts(self) -> None:
+        # The first four are what the old list of names missed; the last is a module no rule names.
+        for path in ("src/autobook/pipeline/handback.py", "src/autobook/pipeline/profiles/sepa.toml",
+                     "src/autobook/pipeline/rule_pattern.py", "src/autobook/cli.py",
+                     "src/autobook/__init__.py", "src/autobook/book/__init__.py",
+                     "src/autobook/pipeline/brand_new.py"):
+            with self.subTest(path=path):
+                r = self._run([path, "tests/test_normaliser.py"])
+                self.assertEqual(r.returncode, 77, r.stdout)
+                self.assertIn(path, r.stdout)
+                r = self._run([path, ".oss-scanner/threat_model.md"])
+                self.assertEqual(r.returncode, 0, r.stdout)
 
     def test_security_change_with_threat_model_passes(self) -> None:
         r = self._run(["src/autobook/adapter/redact.py", ".oss-scanner/threat_model.md"])
